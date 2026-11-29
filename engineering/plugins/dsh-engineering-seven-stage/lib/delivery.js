@@ -23,8 +23,13 @@ export function deliveryTopics(s, role, step) {
         ? '。子查询='+JSON.stringify(order.queryParts)+'，用内置 web_search 的 queries 参数集中执行。'
         : '。用内置 web_search 执行。')
       +'合并来源后只调用一次 search_fill，query 保留工单原文。'));
-    if (s.question) items.push(make('question:'+s.question.id,
-      '真人问题 '+s.question.id+'：'+s.question.question+'。说明依据：'+s.question.why+'。答复到达后调用 capture。'));
+    if (s.question) {
+      const {id,question,why,items:form}=s.question;
+      items.push(make('question:'+id+(form ? ':'+form.map(q=>q.key).join(',') : ''),
+        '真人问题 '+id+'：'+question+'。说明依据：'+why+'。'
+        +(form ? '读取 status.question.items，一次用 ask_user_question 询问本批；保留题目 ID 和原文，允许真人自填，工具返回后调用 capture。'
+          : '答复到达后调用 capture。')));
+    }
   } else if (role==='planner') {
     if (s.phase==='setup' && !Object.keys(s.invitations ?? {}).length && !s.failures.planner)
       items.push(make('launch','绑定已落盘。调用 launch 启动岗位。'));

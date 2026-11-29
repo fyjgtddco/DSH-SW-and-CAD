@@ -1144,8 +1144,25 @@ window.__ModuleLoader__.load({
       .eng-flow-stage.is-complete { background: var(--sv-paper); }
       .eng-flow-stage[aria-expanded='true'] { outline: 1px solid var(--sv-accent); outline-offset: -2px; }
       .eng-flow-steps { margin: 12px 0 0; padding: 0; list-style: none; }
-      .eng-flow-steps li { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--sv-border); color: var(--sv-muted); font-size: 12px; }
-      .eng-flow-steps li[aria-current='step'] { color: var(--sv-accent); font-weight: 650; }
+      .eng-flow-steps > li { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--sv-border); color: var(--sv-muted); font-size: 12px; }
+      .eng-flow-steps > li[aria-current='step'] { color: var(--sv-accent); font-weight: 650; }
+      .eng-flow-section { min-width: 0; margin: 8px 0; border: 1px solid var(--sv-border); border-radius: 8px; }
+      .eng-flow-section > summary { padding: 10px 12px; cursor: pointer; overflow-wrap: anywhere; }
+      .eng-flow-section > summary:focus-visible, .eng-flow-procedure > summary:focus-visible { outline: 2px solid var(--sv-accent); }
+      .eng-flow-summary { margin-inline-start: 8px; color: var(--sv-muted); }
+      .eng-flow-content { padding: 0 12px 12px; }
+      .eng-flow-content > .eng-flow-steps:first-child { margin-top: 0; }
+      .eng-flow-output, .eng-flow-procedure { grid-column: 2 / -1; min-width: 0; overflow-wrap: anywhere; }
+      .eng-flow-procedure { font-weight: 400; }
+      .eng-flow-procedure summary { cursor: pointer; }
+      .eng-flow-procedure p, .eng-flow-procedure ol { margin-block: 6px; }
+      .eng-flow-procedure ol { padding-inline-start: 22px; list-style: decimal; }
+      .eng-flow-records { margin-top: 8px; border-top: 1px solid var(--sv-border); font-size: 12px; }
+      .eng-flow-records h4 { margin: 8px 0; }
+      .eng-flow-records ul { margin: 0; padding: 0; list-style: none; }
+      .eng-flow-records li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 8px; padding: 5px 0; }
+      .eng-flow-records small { grid-column: 1 / -1; color: var(--sv-muted); overflow-wrap: anywhere; }
+      .eng-flow-files { margin: 0; padding: 10px 16px 10px 34px; overflow-wrap: anywhere; }
       .eng-sv-cards, .eng-sv-home-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
       .eng-sv-cards { padding: 16px; }
       .eng-sv-cast {
@@ -1249,23 +1266,24 @@ window.__ModuleLoader__.load({
       .eng-mlog-detail { color: var(--sv-muted); font-size: 13px; }
       .eng-mlog-warn { display: grid; gap: 3px; padding: 7px 10px; border-radius: 7px;
         background: #fdf6ec; border: 1px solid #f0d9b5; color: #7a4b12; font-size: 12px; }
-      .eng-mlog-list { display: grid; gap: 1px; max-height: 340px; overflow: auto;
-        border: 1px solid var(--sv-border); border-radius: 8px; }
-      .eng-mlog-row { display: grid; grid-template-columns: 128px minmax(140px, 1fr) 1.4fr;
-        gap: 8px; padding: 5px 9px; font-size: 12px; align-items: baseline;
-        background: var(--sv-paper); border-bottom: 1px solid var(--sv-grid); }
-      .eng-mlog-row:last-child { border-bottom: none; }
-      .eng-mlog-row.err { background: #fdf0ee; }
-      .eng-mlog-row.warn { background: #fdf8ec; }
-      .eng-mlog-time { color: var(--sv-muted); white-space: nowrap; }
-      .eng-mlog-code { font-family: ui-monospace, Consolas, monospace; color: var(--sv-ink); }
-      .eng-mlog-row.err .eng-mlog-code { color: #a3231a; font-weight: 640; }
-      .eng-mlog-bits { color: var(--sv-muted); }
       .eng-mlog-empty { padding: 14px 16px; border-radius: 8px; background: var(--sv-canvas);
         color: var(--sv-muted); font-size: 13px; display: grid; gap: 4px; }
       .eng-mlog-empty.err { background: #fdf0ee; color: #a3231a; }
       .eng-mlog-empty.off { background: #f4f2f0; color: #6b625c; }
       .eng-mlog-empty.off strong { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+      .eng-mlog-dashboard { display: grid; gap: 12px; }
+      .eng-mlog-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px),1fr)); gap: 8px; }
+      .eng-mlog-metric { display: grid; align-content: start; gap: 3px; padding: 10px 12px; border: 1px solid var(--sv-border); border-radius: 8px; background: var(--sv-canvas); overflow-wrap: anywhere; }
+      .eng-mlog-metric span, .eng-mlog-metric small { color: var(--sv-muted); font-size: 12px; }
+      .eng-mlog-block { display: grid; gap: 8px; border-top: 1px solid var(--sv-border); padding-top: 12px; }
+      .eng-mlog-head input, .eng-mlog-head select { border: 1px solid var(--sv-border); border-radius: 7px; padding: 5px 8px; color: var(--sv-ink); background: var(--sv-paper); font: inherit; max-width: 100%; }
+      .eng-mlog-parts, .eng-mlog-events { margin: 0; padding: 0; list-style: none; border: 1px solid var(--sv-border); border-radius: 8px; max-height: 340px; overflow: auto; }
+      .eng-mlog-parts li, .eng-mlog-events li { display: grid; grid-template-columns: minmax(0, 170px) minmax(0, 1fr); gap: 2px 14px; padding: 8px 10px; font-size: 12px; overflow-wrap: anywhere; }
+      .eng-mlog-parts li + li, .eng-mlog-events li + li { border-top: 1px solid var(--sv-border); }
+      .eng-mlog-parts small { grid-column: 1 / -1; }
+      .eng-mlog-events code, .eng-mlog-events p, .eng-mlog-event-time, .eng-mlog-parts small { color: var(--sv-muted); }
+      .eng-mlog-event-time { display: grid; align-content: start; }
+      @container (max-width: 430px) { .eng-mlog-events li { grid-template-columns: minmax(0, 1fr); } .eng-mlog-event-time { display: flex; gap: 8px; } }
       ` +
 
 
@@ -4549,6 +4567,7 @@ window.__ModuleLoader__.load({
       var query = new URLSearchParams();
       query.set('limit', String(opts.limit || 100));
       if (opts.sinceSeq) query.set('since_seq', String(opts.sinceSeq));
+      if (opts.rootSessionId) query.set('rootSessionId', opts.rootSessionId);
       if (opts.download === true) query.set('download', '1');
       return fetch(MONITOR_LOG_ROUTE + '?' + query.toString(), {
         method: 'GET',
@@ -4561,162 +4580,160 @@ window.__ModuleLoader__.load({
       });
     }
 
-    /** 严重度 → 徽标配色（与零件看板的 eng-pb-stat 同一套语义）。 */
-    function monitorLevelClass(level) {
-      if (level === 'error') return 'err';
-      if (level === 'warn') return 'warn';
-      if (level === 'unavailable') return 'off';
-      if (level === 'empty') return 'idle';
-      return 'ok';
+    var monitorPartLabel = {
+      not_started: '未开始', queued: '排队', building: '建模中', validating: '待核验',
+      done: '通过', failed: '失败', blocked: '受阻', stale: '待复核', disconnected: '连接中断',
+    };
+    var monitorCheckLabel = { PASS: '通过', BLOCK: '未通过', UNSUPPORTED: '不支持', NOT_REQUIRED: '不要求', NOT_APPLICABLE: '不适用' };
+    var monitorEventTitles = {
+      MONITOR_STARTED_COM: 'COM 监控服务已启动', MONITOR_STARTED_COORDINATOR: '协调服务已启动',
+      COM_WORKER_START_FAILED: 'COM 工作进程未能启动', COM_WORKER_BUSY: 'COM 工作进程正忙',
+      HOST_ATTACHED: 'DSH 已接管监控器', HOST_RECOVERED: '宿主连接已恢复',
+      HOST_HEARTBEAT_RESUMED: '宿主心跳已恢复', HOST_HEARTBEAT_EXPIRED: '宿主心跳超时',
+      HOST_ATTACH_QUARANTINED: '接管进入隔离', REVIEW_BLOCKED: '验收被拦截',
+      COM_CALL_FAILED: 'SolidWorks COM 调用失败', COM_TIMEOUT: 'COM 命令执行超时',
+      SAVE_NOT_CONFIRMED: '未取得保存确认', COM_BUILD_FAILED: 'COM 建模失败',
+    };
+
+    function monitorTime(value) {
+      var date = new Date(value);
+      return value && Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '—';
     }
 
     function EngMonitorLog(props) {
-      // ⚠️ hooks 必须在所有早退分支之前（与 EngRunLog 同一条红线）。
-      var intervalMs = (props && props.intervalMs) || 5000;
-      var dataState = useState({ ok: true, status: null, events: [], warnings: [], err: null, ts: 0 });
-      var D = dataState[0];
-      var setD = dataState[1];
-      var busyState = useState(false);
-      var busy = busyState[0];
-      var setBusy = busyState[1];
-
+      var interval = props.intervalMs || 5000;
+      var sid = props.rootSessionId;
+      var data = useState(null);
+      var loading = useState(false);
+      var refresh = useState(0);
+      var filter = useState('all');
+      var search = useState('');
+      var cursor = useState(0);
+      var exporting = useState(false);
+      var exportError = useState('');
       useEffect(function () {
-        var alive = true;
-        var controller = null;
-        var timer = null;
-        var pull = function () {
-          if (!alive) return;
-          // 页面不可见时不拉：这块面板 5s 一次，后台常驻没必要。
-          try { if (typeof document !== 'undefined' && document.hidden) return; } catch (e) {}
-          try { if (controller) controller.abort(); } catch (e) {}
-          controller = new AbortController();
-          loadMonitorLog({ signal: controller.signal, limit: 100 })
-            .then(function (json) {
+        var alive = true, timer;
+        var control = new AbortController();
+        function pull() {
+          if (document.hidden) { timer = setTimeout(pull, interval); return; }
+          loading[1](true);
+          loadMonitorLog({ rootSessionId: sid, sinceSeq: cursor[0], limit: 100, signal: control.signal })
+            .then(function (value) { if (alive) data[1](value); })
+            .catch(function (error) {
+              if (alive) data[1]({ ok: false, error: error.message });
+            }).finally(function () {
               if (!alive) return;
-              setD({
-                ok: json && json.ok !== false,
-                status: (json && json.status) || null,
-                events: Array.isArray(json && json.events) ? json.events : [],
-                warnings: Array.isArray(json && json.warnings) ? json.warnings : [],
-                counts: (json && json.counts) || null,
-                err: null,
-                ts: Date.now(),
-              });
-            })
-            .catch(function (e) {
-              if (!alive || (e && e.name === 'AbortError')) return;
-              // 网络层失败 ≠ 没有日志 —— 必须整块变色并显示原因。
-              setD({
-                ok: false, status: null, events: [], warnings: [], counts: null,
-                err: String((e && e.message) || e), ts: Date.now(),
-              });
+              loading[1](false);
+              timer = setTimeout(pull, interval);
             });
-        };
-        pull();
-        timer = setInterval(pull, intervalMs);
-        return function () {
-          alive = false;
-          if (timer) clearInterval(timer);
-          try { if (controller) controller.abort(); } catch (e) {}
-        };
-      }, [intervalMs]);
-
-      /** 下载 JSON：走后端 download=1（全量分页，后端限 10000 条并标 truncated）。 */
-      function download() {
-        if (busy) return;
-        setBusy(true);
-        loadMonitorLog({ download: true })
-          .then(function (json) {
-            var task = (json && json.task) || 'no-task';
-            var stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-            var blob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json;charset=utf-8' });
-            var url = URL.createObjectURL(blob);
-            var a = document.createElement('a');
-            a.href = url;
-            a.download = 'DSH-监控器诊断日志-' + task + '-' + stamp + '.json';
-            document.body.appendChild(a);
-            a.click();
-            setTimeout(function () {
-              try { a.remove(); } catch (e) {}
-              try { URL.revokeObjectURL(url); } catch (e) {}
-              setBusy(false);
-            }, 0);
-          })
-          .catch(function (e) {
-            setBusy(false);
-            setD(function (prev) {
-              var n = {}; for (var k in prev) if (Object.prototype.hasOwnProperty.call(prev, k)) n[k] = prev[k];
-              n.err = '下载失败：' + ((e && e.message) || e);
-              return n;
-            });
-          });
-      }
-
-      var st = D.status || null;
-      var level = st ? st.level : (D.err ? 'unavailable' : 'idle');
-      var label = st ? st.label : (D.err ? '读取失败' : '读取中…');
-      var detail = st ? st.detail : (D.err || '');
-      var events = D.events || [];
-
-      var head = h('div', { className: 'eng-mlog-head' },
-        h('span', { className: 'eng-mlog-title' }, '外部监控插件 · 诊断日志'),
-        h('span', { className: 'eng-pb-stat ' + monitorLevelClass(level) }, label),
-        st && st.task ? h('span', { className: 'eng-mlog-meta' }, '任务 ' + st.task) : null,
-        h('span', { className: 'eng-mlog-spacer' }),
-        h('button', {
-          type: 'button', className: 'eng-sv-back', disabled: busy,
-          title: '下载本次可读取的全部诊断事件（JSON，交给 AI 排查）',
-          onClick: download,
-        }, busy ? '正在打包…' : '下载日志 JSON'));
-
-      var summary = detail ? h('p', { className: 'eng-mlog-detail' }, detail) : null;
-
-      var warnBox = (D.warnings && D.warnings.length)
-        ? h('div', { className: 'eng-mlog-warn' },
-            D.warnings.map(function (w, i) { return h('p', { key: 'w' + i }, w); }))
-        : null;
-
-      // 事件表：失败置顶视觉，时间倒序（最新在上，与压缩历史一致）。
-      var rows = events.slice(0, 200).map(function (e, i) {
-        var sev = String(e.severity || 'info');
-        var when = e.at || e.iso || '';
-        if (!when && e.ts) {
-          try { when = new Date(Number(e.ts) * 1000).toLocaleString('zh-CN', { hour12: false }); } catch (err) {}
         }
-        var bits = [];
-        if (e.op) bits.push(e.op);
-        if (e.room) bits.push('房间 ' + e.room);
-        if (e.part) bits.push('零件 ' + e.part);
-        if (e.stage) bits.push('阶段 ' + e.stage);
-        if (e.step != null) bits.push('步 ' + e.step);
-        if (e.hresult) bits.push(e.hresult);
-        return h('div', { className: 'eng-mlog-row ' + sev, key: 'e' + (e.seq != null ? e.seq : i) },
-          h('span', { className: 'eng-mlog-time' }, when || '—'),
-          h('span', { className: 'eng-mlog-code' }, e.code || '(无故障码)'),
-          h('span', { className: 'eng-mlog-bits' }, bits.join(' · ')));
-      });
+        pull();
+        return function () { alive = false; clearTimeout(timer); control.abort(); };
+      }, [sid, cursor[0], refresh[0], interval]);
 
-      var body;
-      if (D.err) {
-        // 网络层失败：红色整块，绝不显示空列表。
-        body = h('div', { className: 'eng-mlog-empty err' }, '读取失败：' + D.err);
-      } else if (!st) {
-        body = h('div', { className: 'eng-mlog-empty' }, '正在读取监控器诊断…');
-      } else if (level === 'unavailable') {
-        // ★ 历史教训：这里必须显示 code + detail，而不是"暂无记录"。
-        //   监控器没开 / 未 attach 各有明确 code，看 code 就知道该做什么。
-        body = h('div', { className: 'eng-mlog-empty off' },
-          h('strong', null, st.code || 'MONITOR_UNAVAILABLE'),
-          h('span', null, st.detail || '监控器诊断日志当前不可用'));
-      } else if (!rows.length) {
-        body = h('div', { className: 'eng-mlog-empty' },
-          '监控器已接入，但还没有诊断记录。诊断只记录【被判定过的失败】（接管被拒、COM 作业失败、验收阻断等），'
-          + '正常建模与保存不产生条目。');
-      } else {
-        body = h('div', { className: 'eng-mlog-list' }, rows);
+      var D = data[0];
+      var board = D && D.board;
+      var code = D && D.code;
+      var taskLabel = D && D.task ? (D.scope === 'task' ? D.task : D.task + ' · 仅全局日志') : '无本会话任务绑定';
+      function commandButton(text, onClick, disabled) {
+        return h('button', { type: 'button', className: 'eng-sv-back', onClick: onClick, disabled: disabled }, text);
+      }
+      function download() {
+        exporting[1](true);
+        exportError[1]('');
+        loadMonitorLog({ rootSessionId: sid, download: true }).then(function (json) {
+          if (!json.ok) throw new Error(json.error || json.code || '日志不可用');
+          var blob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json;charset=utf-8' });
+          var url = URL.createObjectURL(blob), a = document.createElement('a');
+          a.href = url;
+          a.download = 'DSH-SW-COM-' + (json.scope === 'task' ? json.task : 'global') + '-' + Date.now() + '.json';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 0);
+        }).catch(function (error) { exportError[1](error.message); }).finally(function () { exporting[1](false); });
       }
 
-      return h('div', { className: 'eng-mlog' }, head, summary, warnBox, body);
+      var hint = !D ? '正在读取服务和本会话的任务状态。'
+        : !D.ok ? D.hint || D.error || '诊断日志暂不可读。'
+        : D.taskCode === 'TASK_UNKNOWN' ? '监控器尚未登记本任务。请核对方案交接与房间编制。'
+        : D.taskCode === 'HOST_EPOCH' ? '监控器进程已更换，请检查 DSH 接管状态。'
+        : !D.attached ? '监控器服务可达，DSH 尚未接管。确认没有旧 SolidWorks 命令在运行后，到工程模式设置检查接管。'
+        : !D.task ? '当前会话没有可关联的工程任务。这里显示监控器的全局事件。'
+        : board && board.isolated ? '监控器处于隔离状态。先检查失败或告警记录及 SolidWorks 是否仍占用。'
+        : board && !board.pulse ? '未收到有效宿主心跳。请检查 DSH 与监控器连接。'
+        : !board ? '逐件看板暂不可读。请核对任务登记和监控器连接。'
+          + (D.boardCode ? '（' + D.boardCode + '）' : '') : '';
+      var reach = !D ? '读取中' : D.ok ? '可达' : code === 'MONITOR_NOT_ENABLED' ? '未配置' : code === 'MONITOR_UNAVAILABLE' ? '不可达' : '诊断不可读';
+      var owner = !board ? '暂无数据' : !board.owner ? '空闲' : board.owner.other ? '其他任务占用' : board.owner.room || '当前任务占用';
+      var events = D && Array.isArray(D.events) ? D.events : [];
+      var word = search[0].trim().toLowerCase();
+      var rows = events.slice().reverse().filter(function (e) {
+        return (filter[0] === 'all' || e.severity === filter[0]) &&
+          (!word || [e.code, e.room, e.part, e.stage, e.op, monitorEventTitles[e.code]].join(' ').toLowerCase().includes(word));
+      });
+      var diagnostics = D && D.cursor;
+      function metric(label, value, note) {
+        return h('div', { className: 'eng-mlog-metric', key: label }, h('span', null, label),
+          h('strong', null, value), note ? h('small', null, note) : null);
+      }
+      function timestamp(value) { return h('time', { dateTime: value || undefined }, monitorTime(value)); }
+      function listPart(part, i) {
+        return h('li', { key: i }, h('strong', null, part.name || '未命名'),
+          h('span', null, (part.room ? part.room + ' · ' : '') + monitorPartLabel[part.state]),
+          Object.keys(part.checks).length ? h('small', null, Object.keys(part.checks).map(function (key) {
+            return key + '：' + monitorCheckLabel[part.checks[key]];
+          }).join(' · ')) : null);
+      }
+
+      return h('div', { className: 'eng-mlog eng-mlog-dashboard' },
+        h('div', { className: 'eng-mlog-head' },
+          h('h2', { className: 'eng-mlog-title' }, '连接与执行状态'),
+          h('div', { className: 'eng-mlog-spacer' }),
+          commandButton(loading[0] ? '正在刷新…' : '刷新', function () { refresh[1](refresh[0] + 1); }, loading[0]),
+          commandButton(exporting[0] ? '正在导出…' : '下载日志 JSON', download, exporting[0] || !D || !D.ok)),
+        h('div', { className: 'eng-mlog-metrics' },
+          metric('监控服务', reach, D && D.observed_at ? '读于 ' + monitorTime(D.observed_at) : ''),
+          metric('DSH 接管', !D || !D.ok ? '待确认' : D.attached ? '已接管' : '未接管',
+            board ? (board.isolated ? '已隔离' : board.pulse ? '心跳正常' : '心跳不可用') : ''),
+          metric('SolidWorks 使用权', owner, board && board.owner && board.owner.command),
+          metric('逐件验收', board ? (board.counts.done || 0) + ' / ' + board.total + ' 件通过' : '暂无数据',
+            board ? '排队 ' + (board.counts.queued || 0) + ' · 建模 ' + (board.counts.building || 0) + ' · 待验 ' + (board.counts.validating || 0)
+              + ' · 待处理 ' + ((board.counts.blocked || 0) + (board.counts.failed || 0) + (board.counts.stale || 0)) : '接管并登记任务后显示')),
+        h('p', { className: 'eng-mlog-detail' }, taskLabel),
+        hint ? h('p', { className: 'eng-mlog-warn', role: 'status' }, hint) : null,
+        exportError[0] ? h('p', { className: 'eng-mlog-warn', role: 'alert' }, '导出失败：' + exportError[0]) : null,
+        board ? h('section', { className: 'eng-mlog-block' }, h('h3', null, '当前任务队列与零件'),
+          h('p', null, board.queue.length ? board.queue.map(function (item) { return '#' + (item.position || '—') + ' ' + item.room; }).join(' · ') : '本任务暂无排队房间'),
+          h('ul', { className: 'eng-mlog-parts' }, board.parts.map(listPart)),
+          board.total > board.parts.length ? h('p', null, '已展示前 ' + board.parts.length + ' 个零件。') : null) : null,
+        h('section', { className: 'eng-mlog-block' },
+          h('div', { className: 'eng-mlog-head' }, h('h3', null, 'SW / COM 诊断记录'),
+            D && D.scope ? h('span', { className: 'eng-mlog-meta' }, D.scope === 'task' ? '当前任务及全局事件' : '全局事件') : null,
+            h('div', { className: 'eng-mlog-spacer' }),
+            h('input', { type: 'search', value: search[0], 'aria-label': '筛选诊断记录', placeholder: '搜索故障码、房间或零件',
+              onChange: function (event) { search[1](event.target.value); } }),
+            h('select', { value: filter[0], 'aria-label': '严重程度', onChange: function (event) { filter[1](event.target.value); } },
+              [['all', '全部级别'], ['error', '失败'], ['warn', '告警'], ['info', '信息']].map(function (entry) {
+                return h('option', { key: entry[0], value: entry[0] }, entry[1]);
+              }))),
+          h('p', { className: 'eng-mlog-detail' }, D && D.ok ? '本页 ' + rows.length + ' / ' + events.length + ' 条'
+            + (D.counts ? ' · 失败 ' + D.counts.error + ' · 告警 ' + D.counts.warn : '') : '等待可用的诊断数据'),
+          D && D.status && D.status.incomplete ? h('p', { className: 'eng-mlog-warn' }, '监控器诊断有写入失败，记录可能不全。') : null,
+          rows.length ? h('ul', { className: 'eng-mlog-events' }, rows.map(function (e) {
+            var fields = [e.room && '房间 ' + e.room, e.part && '零件 ' + e.part, e.stage && 'COM 阶段 ' + e.stage,
+              e.step && '步骤 ' + e.step, e.hresult && 'HRESULT ' + e.hresult, e.command && '命令 ' + e.command].filter(Boolean);
+            var checks = Object.keys(e.checks || {}).map(function (key) { return key + '：' + monitorCheckLabel[e.checks[key]]; });
+            return h('li', { key: e.seq },
+              h('div', { className: 'eng-mlog-event-time' }, timestamp(e.at), h('small', null,
+                e.severity === 'error' ? '失败' : e.severity === 'warn' ? '告警' : '信息')),
+              h('div', null, h('strong', null, monitorEventTitles[e.code] || e.code),
+                h('p', null, h('code', null, e.code), ' · ', e.op),
+                fields.length ? h('p', null, fields.join(' · ')) : null, checks.length ? h('p', null, checks.join(' · ')) : null));
+          })) : h('p', { className: 'eng-mlog-empty' }, !D ? '正在读取…' : !D.ok ? '诊断不可用' : events.length ? '本页没有符合筛选条件的记录。' : '当前作用域暂无诊断记录。'),
+          h('div', { className: 'eng-mlog-head' },
+            cursor[0] ? commandButton('回第一页', function () { cursor[1](0); }, loading[0]) : null,
+            diagnostics && diagnostics.has_more && diagnostics.next_since_seq > cursor[0]
+              ? commandButton('下一页记录', function () { cursor[1](diagnostics.next_since_seq); }, loading[0]) : null)));
     }
 
     /* ══════════════════════════════════════════════════════════════════
@@ -4732,10 +4749,14 @@ window.__ModuleLoader__.load({
      *     · 渲染容器（填满对话区）。
      *   自己造页签则要复刻以上全部行为，且换 DSH 版本就会错位。
      */
+    var workflowLabels = { active: '进行中', waiting: '等待确认', complete: '已完成', revisit: '待复核',
+      pending: '未开始', partial: '部分完成', blocked: '待处理', skipped: '不要求', unknown: '暂无结论' };
+
     function EngWorkflowProgress(props) {
       var sid = props.sessionId;
       var snapshot = useState(null);
       var selection = useState(null);
+      var analysisOpen = useState(true);
       var state = snapshot[0] && snapshot[0].sid === sid ? snapshot[0] : null;
       useEffect(function () {
         if (!sid) return;
@@ -4743,66 +4764,98 @@ window.__ModuleLoader__.load({
         var controller = new AbortController();
         var timer;
         function poll() {
-          if (document.hidden) {
-            timer = setTimeout(poll, 2500);
-            return;
-          }
+          if (document.hidden) { timer = setTimeout(poll, 2500); return; }
           loadRunLog({ rootSessionId: sid, workflow: true, signal: controller.signal })
             .then(function (data) {
               if (!data.ok) throw new Error(data.error || '读取失败');
               if (alive) snapshot[1]({ sid: sid, data: data });
-            })
-            .catch(function (err) {
-              if (!alive) return;
-              snapshot[1](function (prev) {
+            }).catch(function (err) {
+              if (alive) snapshot[1](function (prev) {
                 return { sid: sid, data: prev && prev.sid === sid ? prev.data : null, error: err.message };
               });
-            })
-            .finally(function () { if (alive) timer = setTimeout(poll, 2500); });
+            }).finally(function () { if (alive) timer = setTimeout(poll, 5000); });
         }
         poll();
-        return function () {
-          alive = false;
-          clearTimeout(timer);
-          controller.abort();
-        };
+        return function () { alive = false; clearTimeout(timer); controller.abort(); };
       }, [sid]);
 
       var data = state && state.data;
       var current = data && data.current;
-      var open = selection[0];
-      var labels = { active: '进行中', waiting: '等待补充', complete: '已完成', revisit: '待复核', pending: '未开始' };
-      var stages = data ? data.stages : [];
-      return h('section', { className: 'eng-sv-box', 'aria-label': '工程流程' },
-        h('h2', null, '工程流程'),
-        h('div', { className: 'eng-flow' },
-          h('div', { className: 'eng-flow-meta', role: 'status' },
-            h('strong', null, state && state.error ? '流程更新失败 · ' + state.error
-              : current ? labels[current.waiting ? 'waiting' : 'active'] + ' · ' + current.id + ' ' + current.title
-              : data ? ({ setup: '正在准备流程', ready: '流程已完成', partial: '流程部分完成' }[data.phase] || '等待开始')
-              : sid ? '正在读取工程流程…' : '正在识别当前会话…'),
-            data ? h('span', null, '已完成 ' + data.completed + ' / ' + data.total + ' 步') : null),
-          data ? h('ol', { className: 'eng-flow-track' }, stages.map(function (stage) {
-            var active = stage.steps.some(function (step) { return step.status === 'active' || step.status === 'waiting'; });
+      var selected = selection[0];
+      var stages = data && data.stages || [];
+      var execution = data && data.execution;
+      var active = execution && execution.stages.filter(function (stage) {
+        return ['active', 'waiting', 'blocked', 'revisit'].includes(stage.status);
+      });
+      var status = state && state.error ? '流程更新失败 · ' + state.error
+        : execution && execution.finished ? '工程任务已归档'
+        : current ? (current.waiting ? '等待补充 · ' : '正在分析 · ') + current.id + ' ' + current.title
+        : active && active.length ? active.map(function (stage) { return stage.title + ' · ' + workflowLabels[stage.status]; }).join(' / ')
+        : data ? ({ setup: '正在准备七阶段分析', ready: '七阶段分析已完成', partial: '七阶段分析部分完成' }[data.phase] ||
+            (execution && execution.hasWorkflow ? '工程任务已登记' : '等待工程任务登记')) : '正在读取工程流程…';
+
+      function executionStage(stage, number) {
+        return h('details', { className: 'eng-flow-section', key: data.taskId + '/' + stage.id },
+          h('summary', null, h('strong', null, number + ' · ' + stage.title),
+            h('small', { className: 'eng-flow-summary' }, workflowLabels[stage.status] + ' · ' + stage.detail)),
+          h('div', { className: 'eng-flow-content' },
+            h('ol', { className: 'eng-flow-steps', 'aria-label': stage.title }, stage.guide.map(function (step, i) {
+              return h('li', { key: step.title },
+                h('span', null, number + '.' + (i + 1)), h('strong', null, step.title), h('span', null),
+                h('small', { className: 'eng-flow-output' }, '产出：' + step.output),
+                h('details', { className: 'eng-flow-procedure' }, h('summary', null, '查看输入、操作与核对要点'),
+                  h('p', null, '输入：' + step.input),
+                  h('ol', null, step.actions.map(function (action) { return h('li', { key: action }, action); })),
+                  h('p', null, '核对与推进：' + step.gate)));
+            })),
+            stage.rows.length ? h('section', { className: 'eng-flow-records' },
+              h('h4', null, '本任务执行记录'), h('ul', null, stage.rows.map(function (row, i) {
+                return h('li', { key: i }, h('strong', null, row.name), h('span', null, workflowLabels[row.status]),
+                  row.detail ? h('small', null, row.detail) : null);
+              }))) : null));
+      }
+
+      var analysis = h('details', { className: 'eng-flow-section', open: analysisOpen[0],
+        onToggle: function (event) { analysisOpen[1](event.currentTarget.open); } },
+        h('summary', null, h('strong', null, '2 · 七阶段设计分析'),
+          stages.length ? h('small', { className: 'eng-flow-summary' }, '已完成 ' + data.completed + ' / ' + data.total + ' 个分析步骤') : null),
+        h('div', { className: 'eng-flow-content' },
+          data && data.analysisError ? h('p', null, data.analysisError) : null,
+          stages.length ? h('ol', { className: 'eng-flow-track' }, stages.map(function (stage) {
+            var running = stage.steps.some(function (step) { return step.status === 'active' || step.status === 'waiting'; });
             var done = stage.steps.filter(function (step) { return step.status === 'complete'; }).length;
-            var status = active ? (current.waiting ? 'waiting' : 'active') : done === stage.steps.length ? 'complete'
-              : stage.steps.some(function (step) { return step.status === 'revisit'; }) ? 'revisit'
+            var stageStatus = running ? (current && current.waiting ? 'waiting' : 'active')
+              : done === stage.steps.length ? 'complete' : stage.steps.some(function (step) { return step.status === 'revisit'; }) ? 'revisit'
               : done ? 'partial' : 'pending';
-            var expanded = !!(open && open.taskId === data.taskId && open.stage === stage.id);
+            var expanded = !!(selected && selected.taskId === data.taskId && selected.stage === stage.id);
             return h('li', { key: stage.id },
-              h('button', {
-                type: 'button', className: 'eng-flow-stage' + (active ? ' is-active' : status === 'complete' ? ' is-complete' : ''),
-                'aria-expanded': expanded, 'aria-current': active ? 'step' : undefined,
+              h('button', { type: 'button', className: 'eng-flow-stage' + (running ? ' is-active' : ''),
+                'aria-expanded': expanded, 'aria-current': running ? 'step' : undefined,
                 onClick: function () { selection[1](expanded ? null : { taskId: data.taskId, stage: stage.id }); },
               }, h('strong', null, stage.id + ' · ' + stage.title),
-              h('small', null, (status === 'partial' ? '已走过' : labels[status]) + ' · ' + done + '/' + stage.steps.length)));
+              h('small', null, workflowLabels[stageStatus] + ' · ' + done + '/' + stage.steps.length)));
           })) : null,
-          open && data && open.taskId === data.taskId ? stages.filter(function (stage) { return stage.id === open.stage; }).map(function (stage) {
+          selected && data && selected.taskId === data.taskId ? stages.filter(function (stage) { return stage.id === selected.stage; }).map(function (stage) {
             return h('ol', { key: stage.id, className: 'eng-flow-steps', 'aria-label': stage.title }, stage.steps.map(function (step) {
               return h('li', { key: step.id, 'aria-current': current && current.id === step.id ? 'step' : undefined },
-                h('span', null, step.id), h('strong', null, step.title), h('span', null, labels[step.status]));
+                h('span', null, step.id), h('strong', null, step.title),
+                h('span', null, step.status === 'waiting' ? '等待补充' : workflowLabels[step.status]),
+                step.outputs && step.outputs.length ? h('small', { className: 'eng-flow-output' }, '产出：' + step.outputs.join('、')) : null,
+                step.procedure ? h('details', { className: 'eng-flow-procedure' }, h('summary', null, '查看操作与核对要点'),
+                  h('div', { className: 'eng-md' }, engSafeMarkdown(step.procedure, 'flow-' + step.id))) : null);
             }));
           }) : null));
+
+      return h(React.Fragment, null,
+        h('section', { className: 'eng-sv-box', 'aria-label': '工程流程' }, h('h2', null, '工程流程'),
+          h('div', { className: 'eng-flow' }, h('div', { className: 'eng-flow-meta', role: 'status' }, h('strong', null, status)),
+            execution ? executionStage(execution.stages[0], 1) : null, analysis,
+            execution ? execution.stages.slice(1).map(function (stage, i) { return executionStage(stage, i + 3); }) : null,
+            execution && execution.monitor ? h('p', null, execution.monitor) : null)),
+        h('section', { className: 'eng-sv-box', 'aria-label': '交付资料' }, h('h2', null, '交付资料'),
+          execution && execution.files.length ? h('ul', { className: 'eng-flow-files' }, execution.files.map(function (name) {
+            return h('li', { key: name }, name);
+          })) : h('p', { className: 'eng-flow-files' }, data ? '暂无本会话已登记的交付资料。' : '正在读取交付登记…')));
     }
 
     function EngSessionViewPage(props) {
@@ -4830,10 +4883,6 @@ window.__ModuleLoader__.load({
         titleRef.current.focus();
       }, [page]);
 
-      function placeholder() {
-        return h('span', { className: 'eng-sv-slot' }, '占符位');
-      }
-
       function entry(id, title, description) {
         return h('button', { className: 'eng-sv-card', type: 'button', onClick: function () { go(id); } },
           h('strong', null, title, h('span', { className: 'eng-sv-card-arrow', 'aria-hidden': 'true' }, '→')),
@@ -4846,7 +4895,6 @@ window.__ModuleLoader__.load({
             h('header', { className: 'eng-sv-home-head' },
               h('h1', { tabIndex: -1, ref: titleRef }, '工程模式'),
               h('p', null, '当前会话的设计工作台')),
-            h(EngWorkflowProgress, { key: sid, sessionId: sid }),
             h('section', { className: 'eng-sv-box', 'aria-label': '栏目入口' },
               h('h2', null, '栏目入口'),
               h('div', { className: 'eng-sv-cards' },
@@ -4854,7 +4902,7 @@ window.__ModuleLoader__.load({
                 //   里面有几项，否则用户点进去才发现还有一层，会觉得点错了。
                 entry('daily', '日常使用', '主对话 / 子代理的压缩历史，各记各的账'),
                 entry('developer', '开发者使用', '七阶段运行日志与外部监控插件诊断，可下载 JSON'))),
-            h('section', { className: 'eng-sv-box', 'aria-label': '交付资料' }, h('h2', null, '交付资料'), placeholder())));
+            h(EngWorkflowProgress, { key: sid, sessionId: sid })));
       }
 
       // ── 【两级导航 · 2026-11-26】开发者使用改成「目录 → 面板」两层 ──────
@@ -4881,7 +4929,7 @@ window.__ModuleLoader__.load({
       var DEV_TABS = [
         { id: 'dev-seven', title: '七阶段运行日志',
           desc: '做到第几步、谁在等谁、哪儿花时间、为什么停住；可下载完整 JSON' },
-        { id: 'dev-monitor', title: '外部监控插件',
+        { id: 'dev-monitor', title: '外部监控插件（SW / COM）',
           desc: 'SW 使用权接管、COM 作业失败、验收阻断等诊断记录；可下载 JSON' }
       ];
       var devTab = null;
@@ -4956,7 +5004,7 @@ window.__ModuleLoader__.load({
       for (var dj = 0; dj < DAILY_TABS.length; dj++) {
         if (DAILY_TABS[dj].id === page) { dailyTab = DAILY_TABS[dj]; break; }
       }
-      var panelTitle = devTab ? devTab.title : (dailyTab ? dailyTab.title : '日常使用');
+      var panelTitle = page === 'dev-monitor' ? '外部监控插件（SW / COM）' : devTab ? devTab.title : (dailyTab ? dailyTab.title : '日常使用');
       var backTo = devTab ? 'developer' : 'daily';
       var backLabel = devTab ? '← 开发者目录' : '← 日常目录';
 
@@ -4978,7 +5026,8 @@ window.__ModuleLoader__.load({
             : h('p', { className: 'eng-cp-empty', role: 'status' }, '正在识别当前会话…'));
       } else if (page === 'dev-monitor') {
         panelBody = h('section', { className: 'eng-sv-box eng-sv-monlog', 'aria-label': '外部监控插件诊断日志' },
-          h(EngMonitorLog, { key: 'monitor' }));
+          sid ? h(EngMonitorLog, { key: 'monitor:' + sid, rootSessionId: sid })
+            : h('p', { className: 'eng-cp-empty' }, '正在识别当前会话…'));
       }
 
       return h('div', { className: 'eng-sv' },

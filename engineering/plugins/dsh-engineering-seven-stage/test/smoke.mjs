@@ -118,9 +118,8 @@ try {
     || gateCandidates[1];
   const python = spawnSync(process.env.DSH_SEVEN_STAGE_PYTHON || 'python', ['-B','-c',
     'import sys; sys.path.insert(0,sys.argv[1]); from seven_stage_gate import read_design as read; '
-    + 'ok=read("job-1","root",include_records=True); assert ok["ok"],ok; '
-    + 'assert read("job-1","root",ok["ticket"])["ok"]; assert not read("job-1","root","old")["ok"]; '
-    + 'assert not read("job-1","wrong-root")["ok"]; assert len(ok["design_record"]["records"])==63',
+    + 'result=read("job-1","root"); assert result.get("code")=="ENGINEERING_PARAMETERS_REQUIRED",result; '
+    + 'assert not read("job-1","wrong-root")["ok"]',
     adapterDir],{env:{...process.env,DSH_SEVEN_STAGE_STATE_DIR:dir},encoding:'utf8'});
   assert.equal(python.status,0,python.error?.message || python.stderr);
 
@@ -162,7 +161,10 @@ try {
     if (!out.ok) throw Object.assign(new Error(out.error || out.code || 'rejected'), {code:out.code});
     return out;
   };
-  await invoke(hr,'attach',{planner:hp.id,messageIds:['user-1']});
+  await invoke(hr,'attach',{planner:hp.id,messageIds:['user-1'],designInputs:{
+    use:{messageId:'user-1',quote:'真人原始任务'},
+    load:{messageId:'user-1',quote:'20 kg'},
+  }});
   await waitBatch();
   assert.match(toolGuard({agent:hr,name:'send_message'}),/SEVEN_STAGE_TOOL_GATE/);
   assert.match(toolGuard({agent:hp,name:'shell'}),/SEVEN_STAGE_TOOL_GATE/);
@@ -183,7 +185,27 @@ try {
     await invoke(hostActors.get(record.childId),'bind',invitation);
   }
   await waitBatch();
-  await invoke(hp,'frame',frame);
+  const intake=(await invoke(hr,'status')).question;
+  assert.deepEqual(intake.items.map(x=>x.key),['load','space','acceptance']);
+  assert.equal((await invoke(hp,'status')).question,null,'问卷只给真实主对话');
+  await assert.rejects(invokeErr(hp,'frame',frame),/USER_INPUT_PENDING/);
+  const answerForm = (items,values,id,name='ask_user_question')=>{
+    const callId='call-'+id;
+    extraUser.push({role:'assistant',content:[{type:'tool-call',id:callId,name,
+      arguments:JSON.stringify({questions:items})}]},
+    {id,role:'tool',toolCallId:callId,source:{kind:'tool',callId},content:[{type:'text',
+      text:JSON.stringify({answers:items.map(q=>({id:q.id,selected:[],custom:values[q.key]}))})}]});
+  };
+  const values={load:'20 kg 含工装',space:'行程 500 mm，固定于工作台',acceptance:'重复定位误差 0.5 mm'};
+  answerForm(intake.items,values,'tool-imposter','unrelated_tool');
+  await assert.rejects(invokeErr(hr,'capture',{messageId:'tool-imposter'}),/ENGINEERING_ANSWERS_REQUIRED/);
+  answerForm(intake.items,values,'engineering-answers');
+  await invoke(hr,'capture',{messageId:'engineering-answers'});
+  await waitBatch();
+  await assert.rejects(invokeErr(hp,'frame',{...frame,humanCheck:{refs:['invented'],why:'检查安装条件'}}),
+    /STEP_HUMAN_EVIDENCE_REQUIRED/);
+  const hostFrame={...frame,humanCheck:{refs:['engineering-answers'],why:'以已确认的载荷及空间界定本步'}};
+  await invoke(hp,'frame',hostFrame);
   await waitBatch();
   let hw=hostActors.get(started[0].childId);
   const job=(await invoke(hw,'status')).job;
@@ -273,7 +295,24 @@ try {
     assert.equal((await invoke(hp,'status')).phase,'commit','详细状态仍然可读');
     for (let i=0;i<steps.length;i++) {
       if (i>0) {
-        await invoke(hp,'frame',frame);
+        let nextFrame=hostFrame;
+        if (i===1) {
+          await invoke(hp,'frame',{...hostFrame,humanCheck:{question:'工作台有多厚？请给台板实测厚度和材料。',
+            why:'台板厚度决定支座可用紧固方式'}});
+          const question=(await invoke(hr,'status')).question;
+          assert.equal(question.step,'1.2');
+          assert.equal((await invoke(hp,'status')).phase,'evidence_wait');
+          await waitBatch();
+          await assert.rejects(invokeErr(hr,'capture',{messageId:'engineering-answers'}),/ENGINEERING_ANSWERS_REQUIRED/);
+          answerForm(question.items,{step:'钢制工作台台板实测 30 mm'},'table-answers');
+          await invoke(hr,'capture',{messageId:'table-answers'});
+          await waitBatch();
+          await invoke(hp,'interpret',{messageId:'table-answers',classification:'fact',parameters:'台板厚 30 mm',
+            conflict:'无冲突',changed:'补充安装界面',impact:'限定紧固件长度',reason:'使用真人实测尺寸'});
+          await assert.rejects(invokeErr(hp,'frame',hostFrame),/STEP_ANSWER_REQUIRED/);
+          nextFrame={...hostFrame,humanCheck:{refs:['table-answers'],why:'用台板尺寸选择紧固件'}};
+        }
+        await invoke(hp,'frame',nextFrame);
         await waitBatch();
         if (i===1) {
           const ids=['batch-note-1','batch-note-2'];
@@ -319,9 +358,32 @@ try {
         await deliverHost(hw,{content:'检索证据',sources:[{id:search.hits[0].id,
           location:'第 1 页',applicability:'受控回放样本'}],gaps:[]});
         await waitBatch();
-        await deliverHost(hDesign,{content:'候选设计结果',evidence:'模拟计算记录',gaps:[]});
+        if (i===1) {
+          const {job}=await invoke(hDesign,'status');
+          assert.deepEqual(job.facts.map(f=>f.id),['table-answers']);
+          const fact=await invoke(hDesign,'read',{part:'facts',messageId:'table-answers'});
+          assert.match(JSON.stringify(fact),/30 mm/);
+        }
+        const designPayload={content:'候选设计结果',evidence:'模拟计算记录',gaps:[]};
+        if (steps[i].id==='7.12') {
+          const {job}=await invoke(hDesign,'status');
+          await assert.rejects(invokeErr(hDesign,'submit',{jobId:job.id,...designPayload}),/CAD_SPEC_INVALID/);
+          designPayload.cadSpec={parts:[{id:'DSH_底座',geometry:'矩形板，中心开安装槽',materialOrModel:'6061-T6',
+            dimensions:[{name:'板厚',value:12,unit:'mm',basis:'载荷与刚度约束'}]}],
+          placement:[{part:'DSH_底座',to:'ground',datum:'底面中心',position_mm:[0,0,0],rotation_deg:[0,0,0]}]};
+        }
+        await deliverHost(hDesign,designPayload);
         await waitBatch();
-        await deliverHost(hReview,{content:'独立复审结论',verdict:'pass',issues:[],closed:[]});
+        const reviewPayload={content:'独立复审结论',verdict:'pass',issues:[],closed:[]};
+        if (designPayload.cadSpec) {
+          const {job}=await invoke(hReview,'status');
+          await assert.rejects(invokeErr(hReview,'submit',{jobId:job.id,...reviewPayload}),/CAD_REVIEW_MISMATCH/);
+          reviewPayload.cadSpecHash=job.design.cadSpecHash;
+          await assert.rejects(invokeErr(hReview,'submit',{jobId:job.id,...reviewPayload}),/CAD_SPEC_READ_REQUIRED/);
+          const manifest=await invoke(hReview,'read',{step:'7.12',part:'cadSpec'});
+          assert.match(JSON.stringify(manifest),/DSH_底座/);
+        }
+        await deliverHost(hReview,reviewPayload);
         await waitBatch();
       }
       if (i===61) {
@@ -357,8 +419,8 @@ try {
       assert.equal(plan.delivery.recipients.knowledge.attempted,i===0 ? 3 : 2);
       assert.equal(plan.delivery.recipients.design.attempted,1);
       assert.equal(plan.delivery.recipients.review.attempted,i===0 ? 2 : 1);
-      assert.equal(plan.delivery.recipients.root.attempted,1);
-      assert.equal(plan.delivery.recipients.planner.attempted,i<=1 ? 2 : 1);
+      assert.equal(plan.delivery.recipients.root.attempted,i<=1 ? 2 : 1);
+      assert.equal(plan.delivery.recipients.planner.attempted,i===1 ? 3 : i===0 ? 2 : 1);
       const committed = await invoke(hp,'commit',{jobId:plan.current.review.id,
         scope:'工程范围',basis:'独立复审证据',conditions:'保留实机验证条件',
         outputs:Object.fromEntries(steps[i].outputs.map(k=>[k,'模拟交付 '+k]))});
@@ -366,6 +428,24 @@ try {
     }
     await waitBatch();
     assert.equal((await invoke(hp,'status')).phase,'ready');
+    const proposal={rooms:[{name:'结构房间',type:'structural',parts:['DSH_底座'],
+      why:'结构范围',depends_on:[]}],rationale:'按真实零件分配',scope:'工位A'};
+    await assert.rejects(invokeErr(hp,'propose_rooms',{...proposal,rooms:[{...proposal.rooms[0],parts:['dummy']}]}),
+      /CAD_ROOM_PARTS_MISMATCH/);
+    await invoke(hp,'propose_rooms',proposal);
+    for (const agent of [hw,hDesign,hReview,hp,hr]) await invoke(agent,'end',{kind:'complete',reason:'模拟已完成独立职责'});
+    const handoff=spawnSync(process.env.DSH_SEVEN_STAGE_PYTHON || 'python',['-B','-c',
+      'import sys; sys.path.insert(0,sys.argv[1]); from seven_stage_gate import read_design as read; '
+      + 'r=read("host-job","dsh-root"); assert r["ok"],r; '
+      + 'assert read("host-job","dsh-root",r["ticket"])["ok"]; assert not read("host-job","dsh-root","old")["ok"]; '
+      + 'assert r["cad_spec"]["parts"][0]["id"]=="DSH_底座" and r["design_inputs"]["use"]["answerId"]=="user-1"; '
+      + 'import mode2_flow as m; from pathlib import Path; import json; '
+      + 'm._workflow_state=lambda:json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")); '
+      + 'p=m.register_design_plan(work_dir=sys.argv[3]); assert p["ok"],p; '
+      + 'saved=json.loads(Path(p["plan_file"]).read_text(encoding="utf-8"))["seven_stage"]; '
+      + 'assert saved["cad_spec"]==r["cad_spec"] and saved["design_inputs"]==r["design_inputs"]',
+      adapterDir,workflowFile,dir],{env:{...process.env,DSH_SEVEN_STAGE_STATE_DIR:join(dir,'host-state'),PYTHONIOENCODING:'utf8'},encoding:'utf8'});
+    assert.equal(handoff.status,0,handoff.error?.message || handoff.stderr);
     assert.match(toolGuard({agent:hr,name:'send_message'} ) ?? '',/^$/); // after final delivery
     const book = openDeliveryBook(join(dir,'host-state'));
     const propose = exception => () => ({sid:'role-fixture',keys:['sample'],exception});

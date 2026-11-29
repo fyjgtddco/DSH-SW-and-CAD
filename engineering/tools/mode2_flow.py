@@ -1317,6 +1317,7 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
     if not draft.get("ok"):
         return {"ok": False,
                 "gate": draft.get("gate") or "SEVEN_STAGE_HANDOFF_REQUIRED",
+                **{k: draft[k] for k in ("code", "step", "missing_inputs") if k in draft},
                 "error": draft.get("error") or "七阶段凭证不可用。",
                 "how": ["真实根会话：engineering_seven_stage action=attach 绑定总计子代理；",
                         "总计子代理：action=launch 启动知识/设计/反驳三个角色；",
@@ -1339,6 +1340,8 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
         "revision": revision,
         "analyst_session_id": analyst,
         "scope": draft.get("scope"),
+        "design_inputs": draft["design_inputs"],
+        "cad_spec": draft["cad_spec"],
         "registered_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "registered_by": actor or "root",
     }

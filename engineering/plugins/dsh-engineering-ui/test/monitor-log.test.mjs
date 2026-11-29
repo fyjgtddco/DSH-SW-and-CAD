@@ -233,6 +233,30 @@ test('bridge: missing config reports MONITOR_NOT_ENABLED', async () => {
   }
 });
 
+test('before attach: read and export global diagnostics while SW operations remain gated', async () => {
+  const { MonitorBridge } = await import('../lib/sw-monitor.js');
+  const bridge = new MonitorBridge();
+  bridge.enabled = () => true;
+  bridge.currentTask = () => 'A';
+  bridge.host = { async rpc(op, payload) {
+    assert.equal(op, 'diagnostics');
+    assert.equal(Object.hasOwn(payload, 'task'), false);
+    return { events: [START], latest_seq: 1, next_since_seq: 1 };
+  } };
+  bridge.connect = async () => bridge.host;
+  await assert.rejects(bridge.call('plan'), { code: 'MONITOR_NOT_ATTACHED' });
+  const handler = createMonitorLogHandler({ bridge, send, queryOf: req => query(req.qs) });
+  for (const qs of ['', 'download=1']) {
+    const res = response();
+    await handler({ method: 'GET', qs }, res);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.scope, 'global');
+    assert.equal(res.body.attached, false);
+    assert.equal(res.body.events[0].code, START.code);
+    if (qs) assert.match(res.headers['content-disposition'], /^attachment; filename="monitor-log-global-/);
+  }
+});
+
 // ── 路由 ────────────────────────────────────────────────────────────────
 test('route: bridge down degrades with a code', async () => {
   const handler = createMonitorLogHandler({ bridge: null, send, queryOf: (req) => query(req.qs) });

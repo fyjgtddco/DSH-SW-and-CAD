@@ -23,6 +23,8 @@
 
 import {
   buildMonitorLog,
+  projectMonitorBoard,
+  machineCode,
   parseMonitorLogQuery,
   exportFilename,
   DOWNLOAD_PAGE,
@@ -38,7 +40,7 @@ import {
  * @param {(req:any)=>URLSearchParams} deps.queryOf
  * @returns {(req:any, res:any)=>Promise<void>}
  */
-export function createMonitorLogHandler({ bridge, send, queryOf }) {
+export function createMonitorLogHandler({ bridge, send, queryOf, sessionTask, readBoard }) {
   // 允许传实例或取值函数：传实例时行为不变（既有单测就是这么用的）。
   const bridgeOf = typeof bridge === 'function' ? bridge : () => bridge;
   const safeBridge = () => {
@@ -57,6 +59,7 @@ export function createMonitorLogHandler({ bridge, send, queryOf }) {
       res.setHeader('cross-origin-resource-policy', 'same-origin');
       res.setHeader('x-content-type-options', 'nosniff');
       res.setHeader('referrer-policy', 'no-referrer');
+      res.setHeader('cache-control', 'no-store');
     } catch (e) {}
 
     const bridge = safeBridge();
@@ -72,7 +75,12 @@ export function createMonitorLogHandler({ bridge, send, queryOf }) {
       return send(res, 200, buildMonitorLog(payload));
     }
 
-    const parsed = parseMonitorLogQuery(queryOf(req));
+    const query = queryOf(req);
+    const sid = query.get('rootSessionId');
+    if (sid && !/^[A-Za-z0-9_.:-]{1,128}$/.test(sid)) {
+      return send(res, 400, { ok: false, code: 'BAD_SESSION_ID' });
+    }
+    const parsed = parseMonitorLogQuery(query);
     if (!parsed.ok) {
       return send(res, 400, buildMonitorLog({
         ok: false,
@@ -86,7 +94,8 @@ export function createMonitorLogHandler({ bridge, send, queryOf }) {
     // 任务绑定只有一个权威来源：宿主读 workflow_state.json。
     let task = null;
     try {
-      task = bridge.currentTask() || null;
+      const hostTask = bridge.currentTask() || null;
+      task = sid && sessionTask?.(sid) !== hostTask ? null : hostTask;
     } catch (e) {
       task = null;
     }
@@ -103,16 +112,23 @@ export function createMonitorLogHandler({ bridge, send, queryOf }) {
       }));
     }
 
+    const boardPromise = !parsed.download && task && bridge.attached && readBoard
+      ? readBoard(task).then(board => ({ board: projectMonitorBoard(board), boardCode: board ? '' : 'BOARD_UNAVAILABLE' }),
+          error => ({ board: null, boardCode: machineCode(error?.code) || 'BOARD_UNAVAILABLE' }))
+      : Promise.resolve({ board: null, boardCode: '' });
+    async function readPage(since_seq, limit, scopeTask) {
+      const page = await bridge.readDiagnostics({ since_seq, limit, task: scopeTask });
+      if (scopeTask && ['TASK_UNKNOWN', 'HOST_EPOCH'].includes(page.code)) {
+        const global = await bridge.readDiagnostics({ since_seq: 0, limit, task: null });
+        return { ...global, task: scopeTask, taskCode: page.code };
+      }
+      return page;
+    }
+
     if (!parsed.download) {
-      const raw = await bridge.readDiagnostics({
-        since_seq: parsed.since_seq,
-        limit: parsed.limit,
-        task,
-      });
-      return send(res, 200, buildMonitorLog(Object.assign({}, raw, {
-        since_seq: parsed.since_seq,
-        limit: parsed.limit,
-      })));
+      const [raw, board] = await Promise.all([readPage(parsed.since_seq, parsed.limit, task), boardPromise]);
+      return send(res, 200, { ...buildMonitorLog({ ...raw, since_seq: raw.taskCode ? 0 : parsed.since_seq, limit: parsed.limit }),
+        ...board, taskCode: raw.taskCode || '' });
     }
 
     // ── download=1：分页拉全量（有上限，绝不无限循环）──────────────────
@@ -124,17 +140,25 @@ export function createMonitorLogHandler({ bridge, send, queryOf }) {
     let failure = null;
     let pages = 0;
     let truncated = false;
+    let scope = task ? 'task' : 'global';
+    let attached = false;
+    let queryTask = task;
     while (hasMore && !failure) {
       pages += 1;
       if (pages > Math.ceil(MAX_DOWNLOAD_EVENTS / DOWNLOAD_PAGE) + 2) {
         truncated = true;
         break;
       }
-      const page = await bridge.readDiagnostics({
-        since_seq: cursor,
-        limit: DOWNLOAD_PAGE,
-        task,
-      });
+      const page = await readPage(cursor, DOWNLOAD_PAGE, queryTask);
+      if (page.scope === 'global') {
+        if (queryTask && pages > 1) {
+          failure = { ok: false, code: 'TASK_CHANGED', error: '导出期间任务日志作用域发生变化' };
+          break;
+        }
+        scope = 'global';
+        queryTask = null;
+      }
+      attached = page.attached === true;
       if (page.ok !== true) {
         failure = page;
         break;
@@ -162,8 +186,8 @@ export function createMonitorLogHandler({ bridge, send, queryOf }) {
     const payload = {
       ok: true,
       task,
-      scope: task ? 'task' : 'global',
-      attached: true,
+      scope,
+      attached,
       events,
       since_seq: parsed.since_seq,
       limit: DOWNLOAD_PAGE,
@@ -177,7 +201,7 @@ export function createMonitorLogHandler({ bridge, send, queryOf }) {
     };
     try {
       res.setHeader('content-disposition',
-        'attachment; filename="' + exportFilename(task) + '"');
+        'attachment; filename="' + exportFilename(scope === 'task' ? task : null) + '"');
     } catch (e) {}
     return send(res, 200, buildMonitorLog(payload));
   };

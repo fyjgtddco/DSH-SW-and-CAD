@@ -364,3 +364,32 @@ export function exportFilename(task, now = new Date()) {
   const scope = task && TASK_RE.test(task) ? task : 'global';
   return 'monitor-log-' + scope + '-' + stamp + '.json';
 }
+
+/** 只投影看板的显示字段，不传原始文件路径、凭据、票据或 COM 参数。 */
+export function projectMonitorBoard(board) {
+  if (!board || !Array.isArray(board.parts)) return null;
+  const states = new Set(['not_started', 'queued', 'building', 'validating', 'done', 'failed', 'blocked', 'stale', 'disconnected']);
+  const verdicts = new Set(['PASS', 'BLOCK', 'UNSUPPORTED', 'NOT_REQUIRED', 'NOT_APPLICABLE']);
+  const counts = {};
+  const parts = [];
+  for (const entry of board.parts) {
+    if (!entry || !states.has(entry.state)) continue;
+    counts[entry.state] = (counts[entry.state] || 0) + 1;
+    if (parts.length === 500) continue;
+    const checks = {};
+    for (const [name, result] of Object.entries(entry.checks || {})) {
+      if (REVIEW_CHECKS.has(name) && verdicts.has(result?.status)) checks[name] = result.status;
+    }
+    parts.push({ name: cleanText(entry.name, 128), room: cleanText(entry.room, 128), state: entry.state, checks });
+  }
+  const owner = board.sw?.owner;
+  const sameTask = row => row && cleanText(row.task, 128) === board.task;
+  return {
+    counts, parts, total: Object.values(counts).reduce((sum, n) => sum + n, 0),
+    pulse: board.pulse_alive === true, isolated: board.quarantined === true,
+    owner: owner ? (sameTask(owner) ? { room: cleanText(owner.room, 128), command: cleanText(owner.command, 128) } : { other: true }) : null,
+    queue: (Array.isArray(board.sw?.queue) ? board.sw.queue : []).filter(sameTask).slice(0, 100)
+      .map(row => ({ room: cleanText(row.room, 128), position: Number.isSafeInteger(row.position) ? row.position : null })),
+    at: isoOf(board.generated_at),
+  };
+}

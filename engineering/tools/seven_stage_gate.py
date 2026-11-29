@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -69,6 +70,51 @@ _SPEC_HASH = "9f68011877d0c8f74971de4ad837d227ba71da2e3076b02268712e4e8ebdfdae"
 _ROLES = ("knowledge", "design", "review", "planner", "root")
 _STEPS = [f"{stage}.{n}" for stage, count in enumerate((6, 6, 8, 10, 9, 12, 12), 1)
           for n in range(1, count + 1)]
+_INPUT_KEYS = ("use", "load", "space", "acceptance")
+
+
+def _has_confirmed_input(facts, key, item):
+    answer = facts.get(item["answerId"]) or {}
+    if answer.get("source") == "user":
+        return bool(item["value"].strip()) and item["value"] in answer["text"]
+    question = answer.get("question") or {}
+    prefix = re.escape(f"[{item['questionId']}] ")
+    value = re.escape(item["value"])
+    return (answer.get("source") == "user-question" and bool(item["value"].strip())
+            and question.get("designIntake") is True
+            and any(q["key"] == key and q["id"] == item["questionId"] for q in question["items"])
+            and bool(re.search(r"(?:^|\n)" + prefix + r"(?:[^\n]+ / )?" + value + r"(?:\n|$)", answer["text"])))
+
+
+def _cad_part_ids(cad):
+    parts, placement = cad["parts"], cad["placement"]
+    ids = {p["id"] for p in parts}
+    if not ids or len(ids) != len(parts) or len(placement) != len(parts):
+        return set()
+    def number(value):
+        return type(value) in (int, float) and math.isfinite(value)
+    for part in parts:
+        dimensions = part["dimensions"]
+        if (not part["geometry"].strip() or not part["materialOrModel"].strip()
+                or not any(d["unit"] == "mm" for d in dimensions)
+                or not all(d["name"].strip() and d["basis"].strip()
+                           and number(d["value"]) and d["value"] > 0
+                           and d["unit"] in ("mm", "deg") for d in dimensions)):
+            return set()
+    if {p["part"] for p in placement} != ids:
+        return set()
+    for pos in placement:
+        if (pos["to"] not in ids | {"ground"} or not pos["datum"].strip()
+                or not all(len(pos[key]) == 3 and all(number(v) for v in pos[key])
+                           for key in ("position_mm", "rotation_deg"))):
+            return set()
+    links = {p["part"]: p["to"] for p in placement}
+    for part in ids:
+        for _ in ids:
+            part = links.get(part, part)
+        if part != "ground":
+            return set()
+    return ids
 
 
 def _workflow_state_path():
@@ -148,7 +194,24 @@ def read_design(task_id, root_session_id, sealed_ticket=None, *, include_records
             return denied("七阶段小步记录缺失或无序。",
                           steps_done=len(records), steps_total=len(_STEPS),
                           state_dir_source=source)
+        if state.get("cadContract") != 1:
+            return denied("旧七阶段凭证缺工程输入和实体建模规格，不能登记 SolidWorks 编制。",
+                          code="ENGINEERING_PARAMETERS_REQUIRED")
+        inputs = state.get("designInputs") or {}
+        facts = {f["id"]: f for f in state["facts"]}
+        missing = [key for key in _INPUT_KEYS if key not in inputs
+                   or not _has_confirmed_input(facts, key, inputs[key])]
+        if missing:
+            return denied("缺少从主对话问卷采集的工程输入。", code="ENGINEERING_PARAMETERS_REQUIRED",
+                          missing_inputs=missing)
         for row in records:
+            step_check = (row.get("frame") or {}).get("humanCheck") or {}
+            refs = step_check.get("refs")
+            if (not refs or not str(step_check.get("why") or "").strip()
+                    or any((facts.get(ref, {}).get("interpretation") or {}).get("classification")
+                           not in ("fact", "preference", "estimate", "authorization") for ref in refs)):
+                return denied(f"步骤 {row['step']} 未核对适用的真人输入。",
+                              code="STEP_HUMAN_EVIDENCE_REQUIRED", step=row["step"])
             review, design, knowledge = row["review"], row["design"], row["knowledge"]
             if (not row["outputs"] or not knowledge["searches"] or not knowledge["sources"]
                     or review["verdict"] not in ("pass", "conditional") or review["kind"] != "review"
@@ -161,6 +224,13 @@ def read_design(task_id, root_session_id, sealed_ticket=None, *, include_records
         if records[-1]["review"]["verdict"] != "pass":
             return denied("最终设计规格没有独立审查通过。",
                           final_verdict=records[-1]["review"]["verdict"])
+        design = records[-1]["design"]
+        cad = design.get("cadSpec") or {}
+        cad_parts = _cad_part_ids(cad) if "parts" in cad and "placement" in cad else set()
+        spec_hash = design.get("cadSpecHash")
+        if not cad_parts or not spec_hash or spec_hash != records[-1]["review"].get("cadSpecHash"):
+            return denied("最终规格缺实体、尺寸、装配定位或对应版本的独立复审。",
+                          code="CAD_SPEC_NOT_REVIEWED")
         members = state["members"] | {"planner": state["planner"], "root": state["root"]}
         if set(members) != set(_ROLES) or len(set(members.values())) != len(_ROLES):
             return denied("会话身份链不完整。", members=sorted(members))
@@ -172,11 +242,14 @@ def read_design(task_id, root_session_id, sealed_ticket=None, *, include_records
         if (proposal["actor"] != members["planner"] or proposal["revision"] != state["revision"]
                 or not proposal["rooms"]):
             return denied("房间草案不属于当前已审设计版本。")
+        room_parts = [p for room in proposal["rooms"] for p in room["parts"]]
+        if len(room_parts) != len(cad_parts) or set(room_parts) != cad_parts:
+            return denied("房间零件未完整覆盖通过复审的实体规格。", code="CAD_ROOM_PARTS_MISMATCH")
         proof = {
             "task_id": task_id, "root": members["root"], "analyst": members["planner"],
             "revision": state["revision"], "spec_hash": _SPEC_HASH, "members": members,
             "requirements": state["requirements"], "facts": state["facts"],
-            "records": records, "proposal": proposal,
+            "records": records, "proposal": proposal, "design_inputs": inputs,
         }
         ticket = hashlib.sha256(json.dumps(
             proof, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -190,6 +263,7 @@ def read_design(task_id, root_session_id, sealed_ticket=None, *, include_records
             "analyst_session_id": members["planner"], "rooms": proposal["rooms"],
             "rationale": proposal["rationale"], "scope": proposal["scope"],
             "final_spec": records[-1]["outputs"],
+            "design_inputs": inputs, "cad_spec": cad,
             "state_dir_source": source,
         }
         if include_records:

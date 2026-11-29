@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { INPUT_FIELDS, checkCadSpec, inputQuestion, missingInputs } from './cad-contract.js';
 
 const spec = JSON.parse(readFileSync(new URL('./steps.json', import.meta.url), 'utf8'));
 
@@ -235,6 +236,7 @@ const userRecord = item => {
   return {...fields(item, ['id','text']), source: src};
 };
 const stepIndex = s => steps.findIndex(x => x.id === s);
+const humanGap = g => g.blocking && ['human','user','root','真人','用户'].includes(g.owner.toLowerCase());
 const actorRole = (s, a) => {
   if (a.id === s.root && a.parent === null) return 'root';
   if (a.id === s.planner && a.parent === s.root) return 'planner';
@@ -266,7 +268,11 @@ const advance = (s, phase, role) => {
 const hasPending = s => s.facts.some(x => !x.interpretation);
 const validReady = s => s.phase === 'ready' && !s.question && !hasPending(s)
   && s.records.length === steps.length && s.records.every((r,i) => r.step === steps[i].id)
-  && Object.keys(s.failures).length === 0;
+  && Object.keys(s.failures).length === 0
+  && (s.cadContract!==1 || (!missingInputs(s.designInputs).length &&
+    s.records.every(r=>r.frame?.humanCheck?.refs.length) &&
+    !!s.records.at(-1)?.design?.cadSpecHash &&
+    s.records.at(-1).review.cadSpecHash===s.records.at(-1).design.cadSpecHash));
 const audit = (s, actor, action, detail = {}) => s.log.push({
   at:new Date().toISOString(), actor, action, revision:s.revision, step:steps[s.cursor]?.id ?? null, ...detail
 });
@@ -276,6 +282,7 @@ function makeResult(s) {
     specVersion:spec.version, specHash:specHash, phase:s.phase, revision:s.revision,
     ready:validReady(s), requirements:s.requirements, facts:s.facts, question:s.question, explorations:s.explorations ?? [],
     records:s.records, activeStep:steps[s.cursor]?.id ?? null, pendingReview:s.slot?.review ?? null,
+    ...(s.cadContract===1 ? {designInputs:s.designInputs} : {}),
     history:s.history, waitReason:s.waitReason, failures:s.failures, log:s.log,
     completions:[...Object.values(s.ended)], roomProposal:s.roomProposal ?? null, resultHash:digest(s.records)
   };
@@ -374,6 +381,7 @@ const bodyRef = (x, part, step) => x ? {
   ...(Array.isArray(x.sources) ? {sources: x.sources.length} : {}),
   ...(Array.isArray(x.gaps) ? {gaps: x.gaps.length} : {}),
   ...(Array.isArray(x.evidence) ? {evidenceChars: String(x.evidence).length} : {}),
+  ...(x.cadSpecHash ? {cadSpecHash:x.cadSpecHash,geometry:'read {step:"7.12",part:"cadSpec"}'} : {}),
   body: 'read {step:"' + step + '", part:"' + part + '"}',
 } : null;
 
@@ -381,6 +389,8 @@ function workPacket(s, role) {
   const job = s.jobs[role];
   if (!job) return null;
   const blind = s.phase === 'preflight';
+  const facts = s.facts.filter(x=>x.interpretation);
+  const refs = s.slot?.frame?.humanCheck?.refs ?? [];
   return { ...job, instruction: role === 'knowledge'
     ? '围绕当前决策和 searchTopic 提交公开通用检索词，用 action=search 发布检索工单。'
       + '插件自己不联网：工单由真实主对话用宿主内置 web_search 执行后经 action=search_fill 回填，'
@@ -396,8 +406,17 @@ function workPacket(s, role) {
         + '使用已登记依据，保留假设、工况和边界。',
     // s.slot 在 reopen 恢复到 frame 阶段时可能为 null，这里必须用可选链，
     // 否则 planner 一 status 就抛 TypeError（宿主只看到 "tool failed"）。
+    ...(s.cadContract===1 && steps[s.cursor]?.id==='7.12' ?
+      {cadHandoff:role==='design'
+        ? 'submit.cadSpec={parts:[{id,geometry,materialOrModel,dimensions:[{name,value,unit:"mm|deg",basis}]}],placement:[{part,to,datum,position_mm:[x,y,z],rotation_deg:[x,y,z]}]}；每件有可建模毫米尺寸，装配定位链相对 ground。'
+        : role==='review' ? '用 read {step:"7.12",part:"cadSpec"} 逐件复审实际尺寸、材料与定位。submit 抄入本版 design.cadSpecHash。'
+        : undefined} : {}),
     stepContract:steps[s.cursor], frame:s.slot?.frame,
-    requirements:s.requirements, facts:s.facts.filter(x=>x.interpretation),
+    requirements:s.requirements,
+    facts:s.cadContract===1 ? facts.filter(f=>refs.includes(f.id)).map(f=>({
+      id:f.id,text:f.text.slice(0,350),source:f.source,classification:f.interpretation.classification
+    })) : facts,
+    ...(s.cadContract===1 ? {factsRef:'真人原话与解释：read {part:"facts",messageId:"答复 ID"}。省略 ID 可分段读取全部。'} : {}),
     // 【2026-11-19】priorRecords 必须【截断】。旧实现把每个已 commit 小步的
     //   scope+basis 全文塞进任务包 —— 第 1 步时才 2 字符，到第 60 步会滚到几十 KB，
     //   于是"越往后越容易触发 pruner 中间裁剪"，而这正是本插件最需要长期稳定的阶段。
@@ -630,6 +649,9 @@ function nextText(s, role) {
     return '还差 ' + open.join('、') + ' 登记结束（end，写清 kind 和 reason）。'
       + (mine ? '' : '当前不在等你；等 ' + open.join('、') + ' 完成后本条会更新。');
   }
+  if (s.question?.items)
+    return role==='root' ? '按 question.items 调用 ask_user_question，然后 capture 真人答复。'
+      : '等待主对话采集影响本步的真人输入。';
   return {
     // ══ 【BUG-002 修复 · 现场 2026-11-26】不能再让 next 指到 invite ══════
     // 现场：setup 阶段 next 写的是 "invite → 为每个角色创建独立二级子代理"，
@@ -1011,7 +1033,10 @@ function view(s, role) {
       issues:Object.values(s.slot?.issues ?? {}).map(x=>({
         key:x.key, owner:x.owner, kind:x.kind, object:x.object})),
     } : {step:step?.id},
-    job:workPacket(s,role), question:['planner','root'].includes(role) ? s.question : null,
+    job:workPacket(s,role),
+    question:role==='root' || (role==='planner' && !s.question?.items) ? s.question : null,
+    ...(s.cadContract===1 && ['root','planner'].includes(role) ?
+      {designInputs:s.designInputs,nextInput:'缺新工况或接口才问；每小步 frame.humanCheck 引用真人证据并说明适用性。'} : {}),
     newFacts:role === 'planner' ? s.facts.filter(x=>!x.interpretation) : [],
     requirements:role === 'planner' ? s.requirements : [],
     dispatch:role === 'planner' ? dispatchMatrix(s) : undefined,
@@ -1029,7 +1054,8 @@ function view(s, role) {
         ended:s.ended, waitReason:s.waitReason,
     roomProposal:role==='planner'||role==='root' ? s.roomProposal ?? null : undefined,
     actionHelp:{
-      frame:'{object,decision,boundaries,searchTopic,verification,assumptions,prior,blockedBy:[]}',
+      frame:'{object,decision,boundaries,searchTopic,verification,assumptions,prior,blockedBy:[],humanCheck:{refs:[真人答复ID],why:本步适用性}}。'
+        + '有影响落地的新未知时用 humanCheck:{question,why} 交主对话追问；已有适用证据则复用。',
       // 【BUG-11 修复】query 有宿主硬上限，必须在 help 里写死，否则知识会发 560 字的单。
       search:'{jobId,query} 或 {jobId,queryParts:[…]}，发布检索工单（插件不联网）。'
         + '⚠️ 单条 query 最多 500 字符（宿主 web_search 硬上限，超了直接 HTTP 400）；'
@@ -1071,7 +1097,7 @@ function view(s, role) {
       read:'{step?,part?,offset?,limit?}。不带 part 返回该小步的「目录」（各部分字数）；'
         + '带 part 返回正文分段（≤6000 字/次，超长用 nextOffset 续读）。'
         + '已 commit 的小步与【未 commit 的当前小步】都能读。'
-        + 'part：frame|knowledge|design|review|issues|outputs|searches|scope；'
+        + 'part：frame|knowledge|design|cadSpec|review|issues|outputs|searches|scope；'
         + 'read {what:"rules"} 可重读八条规则。',
       question:'{decision,question,why,unknownPath}',
       // 【2026-11-19】capture 必须回执 record.id —— 否则 interpret 只能靠猜。
@@ -1383,8 +1409,12 @@ export function openFlow(stateDir) {
       if (s.cursor === 0 && !s.slot.preflight) advance(s,'preflight','review');
       else advance(s,'design','design');
     } else if (role === 'design') {
+      const gaps = parseGaps(data.gaps);
+      const cadSpec = s.cadContract===1 && job.step==='7.12' && !gaps.some(humanGap)
+        ? checkCadSpec(data.cadSpec) : null;
       s.slot.design = {id:job.id, revision:s.revision, content,
-        evidence:named(data.evidence,'evidence'), gaps:parseGaps(data.gaps), calculations:job.calculations};
+        evidence:named(data.evidence,'evidence'), gaps, calculations:job.calculations,
+        ...(cadSpec ? {cadSpec,cadSpecHash:digest(cadSpec)} : {})};
       advance(s,'review','review');
     } else {
       // ══ 【2026-11-19 · 现场 20261119_173044】review 提交必须逐项定位错误 ═══
@@ -1539,8 +1569,16 @@ export function openFlow(stateDir) {
         + '当前 issues 的 kind：' + JSON.stringify(issues.map(x=>x.kind)) + '。'
         + '如果只是"通过但有条件要补"，用 conditional + condition 项；'
         + '如果全部通过，用 pass 并把 issues 留空。');
+      const cadSpecHash = s.slot.design?.cadSpecHash;
+      if (s.cadContract===1 && job.step==='7.12' && verdict==='pass') {
+        check(cadSpecHash && data.cadSpecHash===cadSpecHash,
+          'CAD_REVIEW_MISMATCH: 请读取 7.12 的 cadSpec，复审后提交该版本的 cadSpecHash。');
+        check(job.cadReadHash===cadSpecHash,
+          'CAD_SPEC_READ_REQUIRED: 反驳需从 offset=0 读完本版 cadSpec，再登记通过。');
+      }
       const entry = { id:job.id, revision:s.revision, kind:job.kind, verdict, content, issues, closed, calculations:job.calculations,
         knowledgeId:s.slot.knowledge?.id, designId:s.slot.design?.id,
+        ...(cadSpecHash && data.cadSpecHash===cadSpecHash ? {cadSpecHash} : {}),
         // 【Bug B 留痕】把"哪条异议被从 hard/unknown 降级成了 condition"记在案上。
         // 不改变任何判定，只让降级事后可查（谁、哪一步、从什么降成什么）。
         ...(downgrades.length ? {downgrades} : {})};
@@ -1590,6 +1628,14 @@ export function openFlow(stateDir) {
   function frameFields(d) {
     return {...fields(d,['object','decision','boundaries','searchTopic','verification','assumptions','prior']),
       blockedBy:list(d.blockedBy,'blockedBy').map(x=>named(x,'dependency'))};
+  }
+
+  function askStep(s, data) {
+    const id = 'eng_'+randomUUID().replaceAll('-','');
+    const question = {id,revision:s.revision,step:steps[s.cursor].id,
+      ...fields(data,['decision','question','why','unknownPath'])};
+    if (s.cadContract===1) question.items=[{key:'step',id,header:'工程条件',question:question.question}];
+    s.question=question;
   }
 
   function call(a, task, action, d = {}) {
@@ -1675,9 +1721,22 @@ export function openFlow(stateDir) {
       check(!trackedActor(a) && !tracked().some(x=>x.planner===d.planner), 'ACTIVE_BINDING_EXISTS');
       const requirements = list(d.requirements,'requirements',32).map(userRecord);
       check(requirements.length > 0, 'ORIGINAL_USER_REQUIREMENT_REQUIRED');
+      const designInputs={};
+      const facts=[];
+      if (d.cadContract===1) for (const [key] of INPUT_FIELDS) {
+        const candidate=d.designInputs?.[key];
+        if (!candidate || typeof candidate.quote!=='string') continue;
+        const source=requirements.find(r=>r.id===candidate.messageId && r.source==='user');
+        const item={value:candidate.quote.trim(),answerId:source?.id};
+        if (!source?.text.includes(item.value) || missingInputs({[key]:item}).includes(key)) continue;
+        designInputs[key]=item;
+        if (!facts.some(f=>f.id===source.id)) facts.push({...source,at:new Date().toISOString(),
+          interpretation:{classification:'fact',reason:'设计输入引用了真人消息中的原文。'}});
+      }
       s = {schema:'dsh-engineering/seven-stage-state@1', specHash:specHash,
+        ...(d.cadContract===1 ? {cadContract:1,designInputs} : {}),
         taskId:task, root:a.id, planner:d.planner, members:{}, invitations:{}, childForRole:{}, revision:1,
-        cursor:0, phase:'setup', requirements, facts:[], records:[], history:[], log:[],
+        cursor:0, phase:'setup', requirements, facts, records:[], history:[], log:[],
         jobs:{}, slot:null, question:null, ended:{}, failures:{}, turns:{}, waitReason:null,
         // 载荷工况文件路径（由 index.js 从 workflow_state.load_case_file 取来）。
         // 存进状态文件而不是每步去读 workflow_state：分析期间状态目录可能用
@@ -1750,7 +1809,10 @@ export function openFlow(stateDir) {
       }
       s.members[role2] = a.id;
       delete s.invitations[role2];
-      if (roles.every(r=>s.members[r])) s.phase = 'frame';
+      if (roles.every(r=>s.members[r])) {
+        s.phase = 'frame';
+        if (s.cadContract===1 && missingInputs(s.designInputs).length) s.question=inputQuestion(s);
+      }
       audit(s,a.id,action,{role:role2}); save(s);
       return view(s,role2);
     }
@@ -1841,8 +1903,11 @@ export function openFlow(stateDir) {
           JSON.stringify(s.requirements.map(x=>({id:x.id, text:x.text, source:x.source})), null, 2))};
       }
       if (wantedPart === 'facts') {
-        return {part:'facts', count:s.facts.length, ...slice(
-          JSON.stringify(s.facts.map(x=>({id:x.id, text:x.text, source:x.source,
+        const messageId = compact(d.messageId);
+        const facts = messageId ? s.facts.filter(f=>f.id===messageId) : s.facts;
+        check(!messageId || facts.length, 'HUMAN_FACT_NOT_FOUND: 未找到此真人答复 ID。');
+        return {part:'facts', count:facts.length, ...slice(
+          JSON.stringify(facts.map(x=>({id:x.id, text:x.text, source:x.source,
             interpretation:x.interpretation ?? null})), null, 2))};
       }
       if (wantedPart === 'step') {
@@ -1871,6 +1936,7 @@ export function openFlow(stateDir) {
       add('design', rec.design && {id:rec.design.id ?? null,
         revision:rec.design.revision ?? null, content:rec.design.content,
         evidence:rec.design.evidence, gaps:rec.design.gaps});
+      add('cadSpec', rec.design?.cadSpec);
       const asVerdict = x => x && {id:x.id ?? null, kind:x.kind ?? null,
         verdict:x.verdict ?? null, content:x.content, issues:x.issues, closed:x.closed};
       // 第 1 小步同时有 preflight（盲审）与 review（正式复审）两份结论，分开给。
@@ -1920,8 +1986,15 @@ export function openFlow(stateDir) {
       }
       const text = typeof parts[wantedPart] === 'string'
         ? parts[wantedPart] : JSON.stringify(parts[wantedPart]);
+      const page = slice(text);
+      const reviewJob = role==='review' && isCurrent && wantedPart==='cadSpec' ? s.jobs.review : null;
+      if (reviewJob && !reviewJob.cadReadHash && page.offset===(reviewJob.cadReadOffset ?? 0)) {
+        if (page.nextOffset===null) reviewJob.cadReadHash=rec.design.cadSpecHash;
+        else reviewJob.cadReadOffset=page.nextOffset;
+        save(s);
+      }
       return {step:stepId, pending:!committed, revision:rec.revision ?? s.revision,
-        part:wantedPart, ...slice(text)};
+        part:wantedPart, ...page};
     }
     if (action === 'export') {
       check(['planner','root'].includes(role), 'EXPORT_DENIED');
@@ -1976,6 +2049,33 @@ export function openFlow(stateDir) {
         //   否则 blockedBy 一旦写进去就永远清不掉（配合 BUG-16 的同步清理）。
         as('planner'); at('frame', 'evidence_wait');
         check(!s.question, 'USER_INPUT_PENDING');
+        let humanCheck;
+        if (s.cadContract===1) {
+          if (missingInputs(s.designInputs).length) {
+            s.question=inputQuestion(s);
+            out.next='工程输入缺失，已派主对话向真人采集。';
+            break;
+          }
+          const h = d.humanCheck ?? {};
+          const why = named(h.why,'humanCheck.why');
+          if (h.question) {
+            askStep(s,{decision:d.decision,question:h.question,why,
+              unknownPath:'这项现实条件未确认时保留缺口，暂停受影响的设计。'});
+            evidenceWait(s,why);
+            out.next='已派主对话询问实际运行条件。收到真人答复后解释并引用，再继续当前小步。';
+            break;
+          }
+          const refs = list(h.refs,'humanCheck.refs',16);
+          const grounded = s.facts.filter(f=>f.interpretation &&
+            !['unknown','no_change'].includes(f.interpretation.classification));
+          const recent=s.facts.findLast(f=>f.question?.items && !f.question.designIntake
+            && f.question.step===steps[s.cursor].id);
+          check(!recent || (grounded.includes(recent) && refs.includes(recent.id)),
+            'STEP_ANSWER_REQUIRED: 本步已发起的现实问题仍缺有效答复，或提交未引用该答复。');
+          check(refs.length && refs.every(x=>grounded.some(f=>f.id===x)),
+            'STEP_HUMAN_EVIDENCE_REQUIRED: 引用适用于本步的真人答复 ID；缺新事实就提交 humanCheck.question。');
+          humanCheck = {refs:[...new Set(refs)],why};
+        }
         // ══ 【2026-11-20 · 报告 Bug F】重写 frame 必须【保留异议台账】 ══════════
         // 现场（20261120_174510_D364ACCE，revision 2）：
         //   rework(owner=planner) → phase=frame → planner 调 frame 重写本步对象/边界，
@@ -2042,6 +2142,7 @@ export function openFlow(stateDir) {
         } : {issues:{}, reviews:[], preflight:null, rework:0,
           searches:[], calculations:[], reframes:0};
         s.slot = {frame:frameFields(d), ...carried};
+        if (humanCheck) s.slot.frame.humanCheck=humanCheck;
         // 【2026-11-25】把 planner 声明已解决的依赖，从【新写入的】blockedBy 里剔除。
         //   注意是对 s.slot.frame（刚建好的）操作，不是对旧 frame。
         if (dropDeps.length) {
@@ -2182,10 +2283,25 @@ export function openFlow(stateDir) {
         // 旧写法直接丢弃返回值 → 模型只能看到 phase 变了，不知道"我的拒绝被受理了"。
         const receipt = finishPacket(s,d,role);
         if (receipt && typeof receipt === 'object') Object.assign(out, receipt);
+        if (s.cadContract===1) {
+          const gaps=role==='review'
+            ? s.slot.review.issues.filter(issue=>issue.owner==='human' && serious(issue))
+              .map(issue=>({...issue,obtain:issue.needed}))
+            : s.slot[role].gaps.filter(humanGap);
+          if (gaps.length) {
+            evidenceWait(s,'已有影响实际设计且需由真人确认的缺口。');
+            askStep(s,{decision:s.slot.frame.decision,
+              question:gaps.map(g=>g.object+'：'+g.obtain).join('\n').slice(0,1200),
+              why:gaps.map(g=>g.impact).join('\n').slice(0,1200),
+              unknownPath:'关键输入缺失时暂停受影响的小步。'});
+          }
+        }
         break;
       }
       case 'commit': {
         as('planner'); at('commit');
+        if (s.cadContract===1) check(!missingInputs(s.designInputs).length && s.slot.frame.humanCheck?.refs.length,
+          'STEP_HUMAN_EVIDENCE_REQUIRED');
         const {review, design, knowledge, issues} = s.slot;
         check(review?.id===d.jobId && review.designId===design?.id
           && review.knowledgeId===knowledge?.id && review.revision===s.revision, 'REVISION_REVIEW_REQUIRED');
@@ -2209,6 +2325,8 @@ export function openFlow(stateDir) {
         }
         const step = steps[s.cursor];
         check(step.id!=='7.12' || review.verdict==='pass','FINAL_REVIEW_MUST_PASS');
+        if (s.cadContract===1 && step.id==='7.12')
+          check(design.cadSpecHash && review.cadSpecHash===design.cadSpecHash,'CAD_REVIEW_MISMATCH');
         const outputs = fields(d.outputs,step.outputs);
         check(new Set(Object.values(outputs)).size===step.outputs.length, 'DUPLICATE_OUTPUT_CONTENT');
         s.records.push({step:step.id, revision:s.revision, ...fields(d,['scope','basis','conditions']),
@@ -2279,12 +2397,36 @@ export function openFlow(stateDir) {
       case 'question':
         as('planner');
         check(!terminal.has(s.phase) && !s.question && Object.keys(s.jobs).length===0, 'QUESTION_OUTSIDE_SAFE_POINT');
-        s.question = { id:randomUUID(), revision:s.revision, step:steps[s.cursor].id,
-          ...fields(d,['decision','question','why','unknownPath']) };
+        askStep(s,d);
         break;
       case 'capture': {
         as('root');
         check(!Object.keys(s.ended).length && s.phase!=='partial', 'CLOSED_ROLES_REQUIRE_NEW_TASK');
+        if (s.question?.designIntake) {
+          const record = userRecord(d.record);
+          const answers = d.engineeringAnswers ?? {};
+          const nextInputs={...s.designInputs};
+          for (const q of s.question.items) if (typeof answers[q.key]==='string') {
+            const value={value:answers[q.key],answerId:record.id,questionId:q.id};
+            if (!missingInputs({[q.key]:value}).includes(q.key)) nextInputs[q.key]=value;
+          }
+          const missing=missingInputs(nextInputs);
+          check(Object.keys(nextInputs).length>Object.keys(s.designInputs).length,
+            'ENGINEERING_PARAMETERS_MISSING: 缺 '+missing.join('、')+'。请真人自填具体情况和数值单位。');
+          s.designInputs=nextInputs;
+          s.facts.push({...record,question:s.question,at:new Date().toISOString(),
+            interpretation:{classification:'fact',parameters:record.text,
+              reason:'按工程问卷逐条记录真人提供的设计输入；原话保留。'}});
+          if (!missing.length) s.question=null;
+          else s.question.items=s.question.items.filter(q=>missing.includes(q.key));
+          out.next=missing.length ? '继续询问未确认项 '+missing.join('、')+'。' : '工程输入已齐，通知总计开始本步。';
+          out.missingInputs=missing;
+          break;
+        }
+        if (s.question?.items) {
+          check(typeof d.engineeringAnswers?.step==='string' && d.engineeringAnswers.step.trim(),
+            'ENGINEERING_ANSWERS_REQUIRED: 需要本步问题对应的真人答复。');
+        }
         const batch = d.records !== undefined;
         const records = (batch ? list(d.records,'records',16) : [d.record]).map(userRecord);
         check(records.length>0,'INVALID_CAPTURE_BATCH');
@@ -2524,6 +2666,11 @@ export function openFlow(stateDir) {
         check(rooms.length && names.size===rooms.length && rooms.every(r=>r.parts.length)
           && new Set(parts).size===parts.length, 'DUPLICATE_OR_EMPTY_ROOM_OWNERSHIP');
         check(rooms.every(r=>r.depends_on.every(x=>names.has(x) && x!==r.name)),'ROOM_DEPENDENCY_INVALID');
+        if (s.cadContract===1) {
+          const cadParts=s.records.at(-1).design.cadSpec.parts.map(p=>p.id);
+          check(cadParts.length===parts.length && cadParts.every(p=>parts.includes(p)),
+            'CAD_ROOM_PARTS_MISMATCH: 建模房间必须完整覆盖已独立复审的零件 ID。');
+        }
         s.roomProposal={rooms,...fields(d,['rationale','scope']), actor:a.id, revision:s.revision};
         break;
       }

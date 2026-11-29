@@ -86,6 +86,7 @@ import { MonitorBridge, CONFIG_NAME as SW_MONITOR_CONFIG_NAME } from './sw-monit
 //   保证"面板看到的"就是"宿主转发下来的"，中间没有第二套判定。
 //   再次收到 monitor.py 的 monitor_diagnostics 表后，宿主只负责补 task/epoch 转发。
 import { createMonitorLogHandler } from './run-log/monitor-log-route.mjs';
+import { readSessionWorkflow } from './run-log/workflow-execution.mjs';
 // 【七阶段运行日志 · 宿主侧】GET /dsh-engineering-ui/run-log 与两块同源静态资源。
 //   会话谱系校验、状态文件定位、steps.json 版本核对都在这个模块里，
 //   lib/index.js 只负责把宿主原语（readSessionLog / listDescendants / findToolsDir）
@@ -7344,11 +7345,26 @@ export function apply(ctx) {
   //   而环境里通常没配 → 一进页面就 403）。
   // ⚠️ 必须注册在 swMonitorBridge 初始化之后：用取值函数而不是快照，
   //   万一将来桥被重建，这里也不会握着一个失效实例。
+  function engineeringWorkflowFile() {
+    const explicit = String(process.env.DSH_SEVEN_STAGE_WORKFLOW_FILE || '').trim();
+    if (path.isAbsolute(explicit)) return explicit;
+    const dir = findToolsDir();
+    return dir ? path.join(dir, 'workflow_state.json') : null;
+  }
+  async function readEngineeringMonitorBoard(task) {
+    const bridge = swMonitorBridge;
+    if (!bridge?.attached || bridge.currentTask() !== task) return null;
+    const board = await bridge.call('board', { task }, AbortSignal.timeout(2500));
+    return board?.task === task && bridge.currentTask() === task ? board : null;
+  }
+
   disposers.push(ctx.webServer.register(guardRoute({
     kind: 'exact',
     path: PREFIX + '/monitor-log',
     handler: createMonitorLogHandler({
       bridge: () => swMonitorBridge,
+      sessionTask: (sid) => readSessionWorkflow(engineeringWorkflowFile(), sid)?.task_id ?? null,
+      readBoard: readEngineeringMonitorBoard,
       send,
       queryOf,
     }),
@@ -7545,6 +7561,8 @@ export function apply(ctx) {
       listDescendants: runLogChildren,
       stateDirCandidates: sevenStageStateDirCandidates,
       stepsJsonCandidates: sevenStageStepsCandidates,
+      workflowFile: engineeringWorkflowFile,
+      readMonitorBoard: readEngineeringMonitorBoard,
       childMonitor,
       queryOf,
       send,

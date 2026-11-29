@@ -209,7 +209,7 @@ export class MonitorBridge {
    * 转发一次操作。
    * status 是本地合成的（不打扰监控器），其余全部原样转发。
    */
-  async call(op, payload = {}) {
+  async call(op, payload = {}, signal) {
     if (!OPS.has(op)) throw new Error('UNKNOWN_MONITOR_OP: ' + op);
     if (op === 'status') return this.status();
     if (op === 'attach' || op === 'recover') {
@@ -267,7 +267,7 @@ export class MonitorBridge {
         throw new Error('PAGE_TASK_SCOPE_MISMATCH');
       }
     }
-    const out = await host.rpc(op, body);
+    const out = await host.rpc(op, body, signal);
     if (op === 'release' && body.room) this.tickets.delete(String(body.room));
     return out;
   }
@@ -411,37 +411,11 @@ export class MonitorBridge {
         hint: '监控器进程未启动或端口不通；诊断日志不可用，不代表没有日志',
       });
     }
-    if (!this.attached) {
-      // ⚠️ 【2026-11-26 实测修正】不能只凭 this.attached=false 就报"未接管"：
-      //   监控器【进程已经停掉】时 attached 同样是 false，那样会把"连不上"
-      //   谎报成"没接管"，处置方式完全不同（一个去查进程，一个去 attach）。
-      //   所以先探一次可达性：能读到全局诊断 → 真的是没 attach；
-      //   读不到（传输层失败）→ 监控器不可达。
-      try {
-        await this.host.rpc('diagnostics', { since_seq: 0, limit: 1 });
-      } catch (e) {
-        const raw = String((e && (e.code || e.message)) || e);
-        const rawCode = (e && e.code) || (/^[A-Z][A-Z0-9_]{2,}$/.test(raw) ? raw : '');
-        if (!rawCode || rawCode === 'MONITOR_UNREACHABLE') {
-          return Object.assign(base, {
-            code: 'MONITOR_UNAVAILABLE',
-            error: raw,
-            hint: '监控器进程未启动或端口不通；诊断日志不可用，不代表没有日志',
-          });
-        }
-      }
-      // 接管前监控器本身也不保留诊断（重启即换 epoch）；这里如实报告，
-      //   而不是回退到"空日志"。全局事件仍可以从监控器运维侧读取，宿主不代劳。
-      return Object.assign(base, {
-        code: 'MONITOR_NOT_ATTACHED',
-        error: '监控器尚未 attach(drained)，诊断数据源不可用',
-        hint: '先完成接管：python mode_gate.py sw-monitor attach --drained',
-      });
-    }
+    // 全局记录可在接管前读取；任务日志仍由监控器校验宿主 epoch。
     const payload = { since_seq, limit };
-    if (task) payload.task = task;
+    if (task && this.attached) payload.task = task;
     try {
-      const out = await this.host.rpc('diagnostics', payload);
+      const out = await this.host.rpc('diagnostics', payload, AbortSignal.timeout(2500));
       return Object.assign(base, {
         ok: true,
         events: Array.isArray(out && out.events) ? out.events : [],
@@ -450,7 +424,7 @@ export class MonitorBridge {
           ? out.next_since_seq : since_seq,
         has_more: !!(out && out.has_more === true),
         incomplete: !!(out && out.incomplete === true),
-        scope: task ? 'task' : 'global',
+        scope: payload.task ? 'task' : 'global',
         observed_at: new Date().toISOString(),
       });
     } catch (e) {

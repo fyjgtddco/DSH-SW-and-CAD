@@ -25,6 +25,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildSnapshot } from './model.mjs';
+import { readSessionWorkflow, projectWorkflowExecution } from './workflow-execution.mjs';
 
 // 本文件所在目录（只有宿主侧会用到，浏览器那半走独立模块）。
 // 用 try 包住：万一某处把本文件当 CJS 文本求值，import.meta 会抛，
@@ -151,7 +152,9 @@ export function projectEngineeringWorkflow(spec, state) {
     if (!stages.has(n)) stages.set(n, { id: n, title: STAGE_NAMES[n - 1] ?? `阶段 ${n}`, steps: [] });
     const status = step.id === current?.id ? (waiting ? 'waiting' : 'active')
       : complete.has(step.id) ? 'complete' : invalidated.has(step.id) ? 'revisit' : 'pending';
-    stages.get(n).steps.push({ id: step.id, title: step.title, status });
+    stages.get(n).steps.push({ id: step.id, title: step.title, status,
+      outputs: Array.isArray(step.outputs) ? step.outputs : [],
+      procedure: typeof step.procedure === 'string' ? step.procedure : '' });
   }
   return {
     ok: true, taskId: state?.taskId ?? null, phase: state?.phase ?? null,
@@ -165,7 +168,7 @@ export function projectEngineeringWorkflow(spec, state) {
  * 按"离当前部署越近越权威"的顺序找该根会话的七阶段状态文件。
  * @returns {{state:object|null, file:string|null, dir:string|null, stale:string[]}}
  */
-function findState(rootSessionId, dirs) {
+function findState(rootSessionId, dirs, taskId) {
   const stale = [];
   let best = null;
   for (const dir of Array.isArray(dirs) ? dirs : []) {
@@ -177,7 +180,7 @@ function findState(rootSessionId, dirs) {
       const file = path.join(dir, name);
       const state = safeJson(file);
       if (!state || state.schema !== STATE_SCHEMA) continue;
-      if (String(state.root || '') !== rootSessionId) {
+      if (String(state.root || '') !== rootSessionId || (taskId && state.taskId !== taskId)) {
         if (state.taskId && !stale.includes(String(state.taskId))) stale.push(String(state.taskId));
         continue;
       }
@@ -207,7 +210,7 @@ function findState(rootSessionId, dirs) {
 export function createRunLogHandler(deps) {
   const {
     readSessionLog, listDescendants, stateDirCandidates, stepsJsonCandidates,
-    isLiveSession, childMonitor, queryOf, send, warn, idRe,
+    isLiveSession, childMonitor, workflowFile, readMonitorBoard, queryOf, send, warn, idRe,
   } = deps || {};
   const ID = idRe instanceof RegExp ? idRe : /^[A-Za-z0-9_.:-]{1,128}$/;
   const note = typeof warn === 'function' ? warn : () => {};
@@ -230,10 +233,17 @@ export function createRunLogHandler(deps) {
       return send(res, 400, { ok: false, error: 'bad rootSessionId' });
     }
     if (q.get('view') === 'workflow') {
-      const { state } = findState(rootSessionId, stateDirs());
+      const file = workflowFile?.();
+      const wf = readSessionWorkflow(file, rootSessionId);
+      const { state } = findState(rootSessionId, stateDirs(), wf?.task_id);
       const spec = loadSteps(stepsCands(), state?.specHash);
+      const analysis = projectEngineeringWorkflow(spec, state);
+      const board = wf?.user_choice && readMonitorBoard ? await readMonitorBoard(wf.task_id).catch(() => null) : null;
+      const latest = readSessionWorkflow(file, rootSessionId);
+      const execution = projectWorkflowExecution(file, latest?.task_id === wf?.task_id ? latest : null, state, board);
       try { res.setHeader('cache-control', 'no-store'); } catch (e) {}
-      return send(res, 200, projectEngineeringWorkflow(spec, state));
+      return send(res, 200, { ...analysis, ok: true, analysisError: analysis.error,
+        taskId: wf?.task_id ?? analysis.taskId ?? null, execution });
     }
     const download = String((q.get && q.get('download')) || '') === '1';
     const rawLimit = Number((q.get && q.get('limit')) || DEFAULT_LIMIT);

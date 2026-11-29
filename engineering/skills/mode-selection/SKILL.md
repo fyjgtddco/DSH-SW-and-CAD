@@ -219,7 +219,7 @@ python "<工程模式根目录>\tools\workflow_gate.py" provide_context "<用户
                                              └─► 反驳子代理 ┘
 ```
 
-> 七阶段文档里写的「主对话」= 这里的**总计子代理**（它编排、它提问、它提房间草案）。
+> 七阶段文档里写的「主对话」= 这里的**总计子代理**（它编排、它登记缺口、它提房间草案）。
 > 「真实根会话」= **DSH 主对话**（只有它能 attach / capture 真人原话）。
 
 #### ① 主对话：先用 `subagent_fork` 建总计子代理
@@ -356,7 +356,7 @@ engineering_seven_stage(taskId="<task_id>", action="launch")
 | 谁 | 动作 | 说明 |
 |---|---|---|
 | 总计 | `question` | 写清 当前决策 / 所需信息 / 为什么缺 / 不知道时怎么取得 |
-| **真实主对话** | 把问题展示给用户 | 用 `ask_user_question` 或 `yield` 暂停 |
+| **真实主对话** | 把问题展示给用户 | 有 `status.question.items` 时，用 `ask_user_question` 保留这些 ID 和题目原文，允许用户自填 |
 | **真实主对话** | `capture` | 从**宿主消息**取用户原话（`messageId` 可选） |
 | 总计 | `interpret` | 分类 `fact/preference/authorization/estimate/unknown/no_change`；`fromStep` **可省略**（默认回退到当前在办小步） |
 
@@ -557,13 +557,15 @@ python "<工程模式根目录>\tools\workflow_gate.py" select <A|B|C>,<D|E>
 > 🔴 **【2026-11-18】`validate_question_budget` / `QUESTION_LIMITS` / `ask` /
 > `answer-question` 全部随十阶段引擎删除。** 不再有"必须问够 N 题"的机器判据。
 
-七阶段的澄清链路是 `question → capture → interpret`：
+开工前确认用途与工件、工作载荷、安装空间和验收要求。真人已在原始消息中明确给出的条件，可以在 `attach` 的 `dataJson.designInputs` 中提供 `{use|load|space|acceptance:{messageId,quote}}`。将消息 ID 一并写入 `messageIds`。插件核对原话，并把余下的缺项合成一份问卷。载荷、空间和验收指标需要具体数值与单位。
+
+63 个小步都在 `frame.humanCheck` 核对现实条件。已有真人答复覆盖本步时，填 `{refs:[真人答复消息ID],why:本步据此作出的决定}`。缺少会改变结构、工况、安装、使用或验收的事实时，填 `{question:具体问题,why:会影响的决定}`。知识和设计也可以用 `gaps` 登记 `owner:"human",blocking:true`，插件会把缺口交给真实主对话。主对话按 `question.items` 批量询问，随后 `capture`，总计用 `interpret` 整理本步新增答复。
 
 | 步 | 谁做 | 判据 |
 |---|---|---|
 | 提出缺口 | 总计子代理 `action=question` | 必须写清 当前决策 / 所需信息 / 为什么缺 / 不知道时怎么取得 |
-| 把问题交给用户 | **真实主对话** | 用 `ask_user_question`，或用 `action=yield` 暂停等用户 |
-| 采集原话 | **真实主对话** `action=capture` | 只认 `source.kind='user'` 的宿主消息；**模型自写文本无效** |
+| 把问题交给用户 | **真实主对话** | 用 `ask_user_question` 一次提交当前题目，保持题目 ID 与原文，开启自填 |
+| 采集原话 | **真实主对话** `action=capture` | 已登记的问题只认对应提问的宿主答复，开工问卷只补还有缺项的题 |
 | 分类并回退 | 总计子代理 `action=interpret` | `fact / preference / authorization / estimate / unknown / no_change` + `fromStep` |
 
 查看现状：`python "<根>\tools\mode2_flow.py" questions`（只读，含 `open_question`）。
@@ -589,7 +591,7 @@ python "<工程模式根目录>\tools\workflow_gate.py" select <A|B|C>,<D|E>
     "我拒绝"只在盲审受理，且只把问题抬给 planner，永远不产生"通过"；
 - 空反对、未填理由、省略未关闭的硬异议 → 一律拒绝；
 - 一轮返工上限 2 次，超限转 `evidence_wait`；
-- `7.12` 的复审必须 `pass`，否则 `read_design` 拒绝交接。
+- `7.12` 的设计提交必须包含 `cadSpec`，逐件给出零件 ID、成形特征、材料或型号、带依据的尺寸，以及相对基准的装配位置与转角。复审读取 `7.12 / cadSpec`，提交匹配该版本的 `cadSpecHash` 和 `pass`。
 
 进度：`python "<根>\tools\mode2_flow.py" seven-status`（旧名 `stage-status` 仍可用作别名）。
 
@@ -613,7 +615,7 @@ engineering_seven_stage(taskId="<task_id>", action="propose_rooms",
 |---|---|---|
 | `name` | ✅ | 房间名，唯一、中文可读 |
 | `type` | ✅ | 规范类型之一（可写同义词，会被归一化）：`structural` / `transmission` / `housing` / `support` / `spring` / `thermal` / `corrosion` / `assembly` / `drafting` |
-| `parts` | ✅ | 本屋负责的零件名清单；**非建模屋也要写占位名**，空数组会被拒 |
+| `parts` | ✅ | 用已通过复审的 CAD 零件 ID 分配建模房间。每个零件只归一个房间，总装和出图由登记流程补齐 |
 | `why` | ✅ | 为什么需要这个房间（可审计的存在理由） |
 | `depends_on` | ✅（可空数组） | 依赖的房间名；指向不存在的房间会被拒 |
 
@@ -628,7 +630,7 @@ python "<根>\tools\mode2_flow.py" register-design --include-records   # 附带�
 ```
 
 - 它会 `read_design` 复核 63 个小步 + 四角色完成理由 + 房间草案指纹；
-- 通过后把 `ticket / revision / analyst_session_id` 一起写进 `mode2_plan.json`；
+- 通过后把 `ticket / revision / analyst_session_id`，以及 `seven_stage.design_inputs` 和 `seven_stage.cad_spec` 写进 `mode2_plan.json`。开始建模前按房间负责的零件 ID 读取该计划中的尺寸、材料和装配基准；
 - 房间数 1~24；**总装(assembly) 与出图(drafting) 若草案没写会自动补齐**
   （这是流程决定的，不需要模型记）；
 - 🔴 **他人不能代登记**：`register-design` 用的是 `workflow_state` 里的

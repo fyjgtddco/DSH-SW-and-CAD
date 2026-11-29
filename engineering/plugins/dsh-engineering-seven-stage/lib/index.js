@@ -93,6 +93,32 @@ const directUser = agent => {
   return out;
 };
 
+// Accept only replies to the actual host question tool, tied to this work order.
+function engineeringAnswers(agent, record, question) {
+  const messages = agent.session.deriveMessages?.() ?? [];
+  const toolResult = messages.find(m=>m.id===record.id && m.role==='tool' && m.isError!==true);
+  const callId = toolResult?.toolCallId;
+  const call = callId && messages.flatMap(m=>m.role==='assistant' ? (m.content ?? []) : [])
+    .find(b=>b.type==='tool-call' && b.id===callId && b.name==='ask_user_question');
+  if (!call || toolResult.source?.callId!==callId) return {};
+  let request, response;
+  try {
+    request=typeof call.arguments==='string' ? JSON.parse(call.arguments) : call.arguments;
+    response=JSON.parse(toolResult.content.filter(b=>b.type==='text').map(b=>b.text).join(''));
+  } catch { return {}; }
+  const asked = new Map((Array.isArray(request?.questions) ? request.questions : []).map(x=>[x.id,x]));
+  const answers = Array.isArray(response?.answers) ? response.answers : [];
+  return Object.fromEntries(question.items.filter(q=>asked.get(q.id)?.question===q.question).flatMap(q=>{
+    const answer=answers.find(a=>a.id===q.id);
+    if (typeof answer?.custom==='string' && answer.custom.trim()) return [[q.key,answer.custom.trim()]];
+    const options=asked.get(q.id).options ?? [];
+    if (!question.designIntake && answer?.selected?.length && Array.isArray(options) &&
+      answer.selected.every(label=>options.some(option=>option.label===label)))
+      return [[q.key,answer.selected.join('、')]];
+    return [];
+  }));
+}
+
 export function activeSevenStage(agent) {
   const a = actorOf(agent);
   return a ? [...instances].map(f=>f.trackedActor(a)).find(Boolean) ?? null : null;
@@ -478,7 +504,8 @@ export function install(ctx, config, createUserMessage) {
   // 字段名逐字对应 flow.js 里的 required 列表 —— 改一处必须改两处。
   const ACTION_CONTRACT = {
     frame:{required:['object','decision','boundaries','searchTopic','verification','assumptions','prior'],
-      optional:{blockedBy:'[]（每项是依赖名称字符串）'},
+      optional:{blockedBy:'[]（每项是依赖名称字符串）',
+        humanCheck:'工程任务必填：{refs:[真人答复ID],why}，或有影响实际设计的新缺口时填 {question,why}'},
       example:{object:'…',decision:'…',boundaries:'…',searchTopic:'…',verification:'…',
         assumptions:'…',prior:'…',blockedBy:[]}},
     submit:{required:['jobId','content'],
@@ -486,6 +513,8 @@ export function install(ctx, config, createUserMessage) {
         'sources[]（仅 knowledge，数组）':'{id,location,applicability}，id 取自 status.job.searches[].hits[].id',
         'gaps[]（数组）':'{object,impact,obtain,owner,allowed,blocking:true|false}；blocking 必须是布尔值',
         'evidence（仅 design）':'字符串，写计算记录/依据来源',
+        'cadSpec（7.12 设计）':'按 status.job.cadHandoff 提交零件、尺寸和装配定位',
+        'cadSpecHash（7.12 复审）':'先读完 cadSpec，再使用本版哈希提交通过结论',
         'verdict（仅 review）':'pass|conditional|blocked',
         'issues[]（仅 review，数组）':'{key,object,requirement,mechanism,evidence,impact,needed,owner,close,kind}'
           + ' —— 10 个字段【全部必填且都是非空字符串】；kind ∈ hard|unknown|condition|preference|unsupported；'
@@ -926,7 +955,9 @@ export function install(ctx, config, createUserMessage) {
         //   注意：只有"有没有指定"影响选哪条，不改变"必须是真人来源"这个准入条件。
         const wanted = (Array.isArray(data.messageIds) ? data.messageIds : [])
           .map(x => compact(x)).filter(Boolean);
-        const pickIds = wanted.length ? wanted : original.slice(-1).map(m=>m.id);
+        const originalRequest = original.find(m=>m.source==='user');
+        const pickIds = [...new Set([...(originalRequest ? [originalRequest.id] : []), ...wanted,
+          ...(!originalRequest && !wanted.length ? original.slice(-1).map(m=>m.id) : [])])];
         const requirements = pickIds.map(id=>original.find(m=>m.id===id)).filter(Boolean);
         if (!requirements.length) {
           const seen = original.slice(-8).map(m => ({id:m.id, source:m.source,
@@ -970,7 +1001,7 @@ export function install(ctx, config, createUserMessage) {
           }
         } catch { livePlanners = undefined; }
         result = flow.call(a,taskId,'attach',
-          {planner:plannerId, requirements, loadCasePath, livePlanners});
+          {planner:plannerId, requirements, loadCasePath, livePlanners, cadContract:1, designInputs:data.designInputs});
         if (plannerNote) result.plannerNote = plannerNote;
       } else if (action==='recover') {
         const root = a.id===prior.root && a.parent===null;
@@ -1215,7 +1246,15 @@ export function install(ctx, config, createUserMessage) {
         const all = directUser(exec.agent);
         const findUser = wanted => all.findLast(m=>!wanted || m.id===wanted
           || m.toolCallId===wanted || (m.questionIds ?? []).includes(wanted));
-        if (Object.hasOwn(data,'messageIds')) {
+        if (prior.question?.items) {
+          const wanted = compact(data.messageId ?? data.recordId ?? data.questionId);
+          const matching = all.filter(r=>r.questionIds?.some(id=>prior.question.items.some(q=>q.id===id)));
+          const record = wanted ? findUser(wanted) : matching.at(-1);
+          check(record,'ENGINEERING_ANSWERS_REQUIRED: 请用主对话的 ask_user_question 按 status.question.items 提问，再 capture 该次答复。');
+          const answers = engineeringAnswers(exec.agent,record,prior.question);
+          check(Object.keys(answers).length,'ENGINEERING_ANSWERS_REQUIRED: 未找到与当前工程问题对应的有效真人答复。开工问卷需真人自填具体数据。');
+          result = flow.call(a,taskId,'capture',{record,engineeringAnswers:answers});
+        } else if (Object.hasOwn(data,'messageIds')) {
           const ids = data.messageIds;
           check(Array.isArray(ids) && ids.length>0 && ids.length<=16 &&
             ids.every(x=>typeof x==='string' && x.trim()), 'INVALID_CAPTURE_BATCH: messageIds 必须是 1～16 个真人消息 ID。');
