@@ -175,10 +175,11 @@ function harness(handles = {}) {
     userQuestions: { ask(request) { return new Promise((resolve, reject) => asks.push({ request, resolve, reject })); } },
   };
   const dispose = apply(ctx);
-  async function request(route, payload, method = payload ? 'POST' : 'GET') {
+  async function request(route, payload, method = payload ? 'POST' : 'GET', headers = {}) {
     const req = Readable.from(payload ? [JSON.stringify(payload)] : []);
     req.url = '/dsh-engineering-ui' + route;
     req.method = method;
+    req.headers = headers;
     let body;
     const res = { statusCode: 200, setHeader() {}, end(text) { body = JSON.parse(text); } };
     await routes.get(req.url.split('?')[0])(req, res);
@@ -188,7 +189,32 @@ function harness(handles = {}) {
   return { ctx, root, routes, hooks, asks, dispose, request };
 }
 
-test('全部 33 条 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
+test('run-control confirmation is scoped to the waiting session and current DSH page', async () => {
+  const h = harness();
+  try {
+    h.root.session = { header: { id: h.root.id, agentPreset: 'engineering' }, events: [] };
+    const ask = h.hooks.get('user-questions/request')[0];
+    const result = ask({
+      agent: h.root,
+      signal: new AbortController().signal,
+      questions: [{ id: 'engineering_startup_parallel' }],
+    }, () => 'native question');
+    const { pause } = await h.request('/run-control?sessionId=root');
+    assert.ok(pause?.id);
+    const payload = { action: 'confirm', sessionId: h.root.id, id: pause.id };
+    assert.equal((await h.request('/run-control', payload)).status, 403);
+    const headers = { 'x-dsh-run-control': '1', host: 'localhost:8080', origin: 'http://localhost:8080' };
+    assert.equal((await h.request('/run-control', payload, 'POST', { ...headers, origin: 'http://localhost:8081' })).status, 403);
+    assert.equal((await h.request('/run-control', { ...payload, sessionId: 'other' }, 'POST', headers)).status, 409);
+    assert.equal((await h.request('/run-control', payload, 'POST', headers)).status, 200);
+    assert.equal(await result, 'native question');
+    assert.equal((await h.request('/run-control?sessionId=root')).pause, null);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
   const h = harness();
   try {
     // 9 条基础/提问/通知路由
@@ -234,8 +260,7 @@ test('全部 33 条 HTTP 路由与守卫钩子注册，且可完整卸载', () =
     // ── 【2026-11-26 诊断日志】+1(monitor-log) = 41 ──────────────────────
     //   /monitor-log 是外部监控器诊断日志的只读宿主转发（lib/run-log/
     //   monitor-log-route.mjs）。只读端点，不进 SENSITIVE_ROUTES。
-    assert.equal(h.routes.size, 41,
-      '路由数量应为 41（33 + 监控器 3 + page-table 1 + run-log 3 + monitor-log 1）');
+    assert.equal(h.routes.size, 42, '路由数量应为 42，包含会话运行控制端点');
     // ── 清单必须与 lib/index.js 的 ctx.webServer.register 一一对应 ──────
     // 漏写一条 → 路由存在但没被这条断言保护；多写一条 → 直接失败。
     for (const p of [
@@ -270,6 +295,7 @@ test('全部 33 条 HTTP 路由与守卫钩子注册，且可完整卸载', () =
       '/dsh-engineering-ui/run-log/view.css',
       // 【2026-11-26】外部监控器诊断日志（只读宿主转发）
       '/dsh-engineering-ui/monitor-log',
+      '/dsh-engineering-ui/run-control',
     ]) {
       assert.ok(h.routes.has(p), 'missing route ' + p);
     }
@@ -303,6 +329,7 @@ test('全部 33 条 HTTP 路由与守卫钩子注册，且可完整卸载', () =
       '/dsh-engineering-ui/run-log/view.mjs',
       '/dsh-engineering-ui/run-log/view.css',
       '/dsh-engineering-ui/monitor-log',
+      '/dsh-engineering-ui/run-control',
     ]).size, h.routes.size, '路由清单与注册数必须一致（清单有重复或漏项）');
     assert.equal(h.hooks.has('agent/turn-stopping'), true);
   } finally { h.dispose(); }

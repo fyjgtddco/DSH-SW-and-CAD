@@ -95,6 +95,7 @@ import { readSessionWorkflow } from './run-log/workflow-execution.mjs';
 import { createRunLogHandler, createRunLogAssetHandler } from './run-log/run-log-route.mjs';
 import { childRunMonitor, monitorService } from './run-log/child-monitor.mjs';
 import { installMemoryTrace, memoryPageRoute } from './memory-contract.js';
+import { createRunControl } from './run-control.js';
 // 【A4】错误码归一 + 退避（纯函数模块，可脱离宿主单测）
 import { classifyModelError, backoffMsOf } from './model-errors.js';
 // 【BUG-A1/A11/A14/B1 修复】收尾守卫的"可判定事实"层（纯函数、无副作用）。
@@ -762,6 +763,18 @@ async function parentOf(ctx, childId) {
 
 export function apply(ctx) {
   const disposers = [];
+  const runControl = createRunControl(ctx, {
+    isEngineering: isGuardSession,
+    makeMessage: text => createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: 'plugin:dsh-engineering-ui' },
+    }),
+  });
+  disposers.push(() => runControl.dispose());
+  disposers.push(ctx.on('user-questions/request', runControl.beforeQuestion, { global: true, prepend: true }));
+  disposers.push(ctx.on('agent/status', runControl.recordStatus, { global: true }));
+  disposers.push(ctx.on('subagent/start', runControl.recordExternalStart, { global: true }));
+  disposers.push(ctx.on('subagent/end', runControl.recordExternalEnd, { global: true }));
 
   // 【2026-11-17】启动期预热 Python 选择（异步，不阻塞装配）。
   //   背景：resolvePython() 过去要在请求路径里起 2 个 Python 进程做探测，
@@ -2138,6 +2151,7 @@ export function apply(ctx) {
   // ── ⓪' 用户手动改选 → 交还控制权（0.2.2 下 request 监听器不再跑，挪到这里）──
   // 热路径注意：先看内存态，没接替过的 agent 直接放行（不读盘、不算预设）。
   disposers.push(ctx.on('agent/pre-step', async (payload, next) => {
+    runControl.recordStep(payload);
     try {
       const agent = payload?.agent;
       const sid = chainSessionId(agent);
@@ -2548,6 +2562,7 @@ export function apply(ctx) {
     try {
       const agent = payload && payload.agent;
       if (!agent || !agent.id) return;
+      if (runControl.isSafeStopping(agent)) return;
       // 用户主动取消 → 放行
       const signal = payload.signal;
       if (signal && signal.aborted) return;
@@ -4633,6 +4648,43 @@ export function apply(ctx) {
   const readJsonBody = async (req) => {
     try { return JSON.parse(await readBody(req)); } catch (e) { return null; }
   };
+
+  disposers.push(ctx.webServer.register(guardRoute({
+    kind: 'exact',
+    path: PREFIX + '/run-control',
+    handler: async (req, res) => {
+      if (req.method === 'GET') {
+        const sessionId = queryOf(req).get('sessionId');
+        return send(res, 200, { ok: true, pause: runControl.pending(sessionId) });
+      }
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'GET or POST only' });
+      // The custom header prevents form submissions and no-CORS requests from issuing a stop.
+      const origin = headerOf(req, 'origin');
+      if (headerOf(req, 'x-dsh-run-control') !== '1'
+        || (origin && !['http://', 'https://'].some(scheme => origin === scheme + headerOf(req, 'host')))) {
+        return send(res, 403, { ok: false, error: '运行控制请求必须来自当前 DSH 页面' });
+      }
+      const body = await readJsonBody(req);
+      try {
+        if (body?.action === 'confirm') {
+          if (runControl.confirm(body.sessionId, body.id)) return send(res, 200, { ok: true });
+          return send(res, 409, { ok: false, error: '该暂停已结束或会话已切换' });
+        }
+        if (body?.action === 'safe') {
+          const result = runControl.safeStop();
+          if (result) return send(res, 200, { ok: true, ...result });
+          return send(res, 409, { ok: false, error: '立即停止正在执行' });
+        }
+        if (body?.action === 'immediate') {
+          return send(res, 200, { ok: true, ...await runControl.immediateStop() });
+        }
+        return send(res, 400, { ok: false, error: '未知的运行控制操作' });
+      } catch (error) {
+        console.error('[dsh-engineering-ui] run control', error);
+        return send(res, 500, { ok: false, error: '运行控制请求失败，请查看 DSH 宿主日志' });
+      }
+    },
+  })));
 
   // ══ 【FL-04 修复】请求体【长度 + 嵌套深度】上限 ══════════════════════════
   // 实测：5000 字符字符串、50 层深嵌套 JSON 都能 200 且签名成功 ——

@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
+import { createRunControl } from '../lib/run-control.js';
 const python=spawnSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).stdout.trim();
 import { fileURLToPath } from 'node:url';
 const mod = await import('../lib/webots.js').catch(() => ({}));
@@ -124,7 +125,7 @@ test('actual host apply keeps connection and read-only routes available without 
   hasStandaloneMarker,collectWaitingEvidence,turnGuardIsAnalystAgent,readAnalystSessionId,latestContextWindow,
   memGuardEnabled,maxActiveSubagents,reclaimThresholdPct,reclaimIntervalMs,evaluateConcurrency,
   countOccupiedChildren,memorySnapshot,createReclaimer,createMonitorLogHandler,
-  createRunLogHandler,createRunLogAssetHandler,
+  createRunLogHandler,createRunLogAssetHandler,createRunControl,
   childRunMonitor:()=>({dispose(){}}),monitorService:()=>({}),
   DefenseSigner:class{writeRuntime(){}startGuard(){}stopGuard(){}},process:{env:{...env},platform:process.platform,cwd:()=>temp},console:{log(){},warn(){},error(){}},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},URL,URLSearchParams};
  vm.runInNewContext(source+'\nthis.boot=apply;',sandbox);const dispose=sandbox.boot(ctx2);

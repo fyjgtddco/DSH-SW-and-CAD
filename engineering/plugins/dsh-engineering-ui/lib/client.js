@@ -7369,10 +7369,213 @@ window.__ModuleLoader__.load({
 
 
 
+    var RUN_CONTROL_URL = '/dsh-engineering-ui/run-control';
+    var RUN_CONTROL_CSS = `
+      .dsh-run-stop { position: relative; color: inherit; }
+      .dsh-run-stop > summary {
+        display: grid; place-items: center; list-style: none; cursor: pointer;
+        box-sizing: border-box; inline-size: 36px; block-size: 36px;
+        border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 28%, transparent);
+        border-radius: 50%; background: transparent; color: inherit;
+      }
+      .dsh-run-stop > summary::-webkit-details-marker { display: none; }
+      .dsh-run-stop > summary:hover, .dsh-run-stop[open] > summary { background: #8882; }
+      .dsh-run-stop > div {
+        position: absolute; z-index: 25; inset-inline-start: 0; inset-block-end: calc(100% + 8px);
+        min-inline-size: 210px; padding: 8px; border: 1px solid #8885; border-radius: 12px;
+        background: var(--surface-elevated, #232d41); color: var(--fg-primary, #edf2ff);
+        box-shadow: 0 10px 28px #0005;
+      }
+      .dsh-run-pause .dsh-run-stop > div { inset-inline: auto 0; inset-block: calc(100% + 8px) auto; }
+      .dsh-run-stop button {
+        display: block; width: 100%; padding: 8px 10px; text-align: start; border: 0;
+        border-radius: 6px; background: transparent; color: inherit; cursor: pointer;
+      }
+      .dsh-run-stop button:hover { background: #8883; }
+      .dsh-run-stop button:disabled { opacity: .55; cursor: wait; }
+      .dsh-run-stop button[data-immediate] { color: #ffabab; }
+      .dsh-run-stop p { margin: 4px 10px; font-size: 12px; }
+      [data-conversation-content]:has(> .dsh-run-pause) > :not(.dsh-run-pause) { visibility: hidden; }
+      .dsh-run-pause {
+        position: absolute; z-index: 50; inset: 0; display: grid; place-items: center;
+        padding: clamp(16px, 4vw, 56px); overflow: auto; box-sizing: border-box;
+        color: #edf2ff; background: #131e32;
+      }
+      .dsh-run-pause form {
+        box-sizing: border-box; width: min(100%, 720px); padding: clamp(16px, 3vw, 32px);
+        border: 1px solid #7083a66b; border-radius: 18px; background: #1d2a43;
+      }
+      .dsh-run-pause header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+      .dsh-run-pause h2 { margin: 0; font-size: clamp(20px, 3vw, 28px); }
+      .dsh-run-pause label { display: block; margin: 20px 0 8px; color: #bccae1; }
+      .dsh-run-pause textarea {
+        box-sizing: border-box; display: block; width: 100%; min-height: 122px;
+        max-height: 45vh; resize: vertical; border: 1px solid #7083a682; border-radius: 10px;
+        padding: 12px; background: #111d32; color: inherit; font: inherit; line-height: 1.65;
+      }
+      .dsh-run-pause footer { display: flex; justify-content: end; margin-top: 16px; }
+      .dsh-run-pause footer button {
+        border: 0; border-radius: 8px; padding: 10px 16px; background: #bfd5ff;
+        color: #101e39; font: inherit; font-weight: 650; cursor: pointer;
+      }
+      .dsh-run-pause footer button:disabled { opacity: .65; cursor: wait; }
+      .dsh-run-pause [role=alert] { color: #ffabab; }
+    `;
+
+    async function postRunControl(payload) {
+      var res = await fetch(RUN_CONTROL_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-dsh-run-control': '1' },
+        body: JSON.stringify(payload),
+      });
+      var result = await res.json();
+      if (!res.ok || !result.ok) throw new Error(result.error || '运行控制请求失败');
+      return result;
+    }
+
+    function RunStopButton() {
+      var [busy, setBusy] = useState(false);
+      var [status, setStatus] = useState('');
+      var menu = useRef(null);
+
+      async function stop(action) {
+        setBusy(true);
+        setStatus(action === 'immediate' ? '正在停止…' : '正在发送收尾通知…');
+        try {
+          var result = await postRunControl({ action: action });
+          if (action === 'immediate') {
+            setStatus(result.failed
+              ? '停止已下发，部分会话未能确认结束'
+              : '立即停止完成（' + result.active + ' 个运行中的会话）');
+          } else {
+            var message = result.sent ? '已向 ' + result.sent + ' 个会话发送收尾通知'
+              : result.alreadySent ? '运行中的会话已收到收尾通知' : '没有可通知的运行中会话';
+            if (result.failed) message += '，' + result.failed + ' 个投递失败';
+            if (result.external) message += '，' + result.external + ' 个外部代理不支持收尾通知';
+            setStatus(message);
+          }
+        } catch (error) {
+          setStatus(error.message || '运行控制请求失败');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      return h('details', {
+        className: 'dsh-run-stop', ref: menu,
+        onBlur: function (event) {
+          if (!busy && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+            event.currentTarget.open = false;
+          }
+        },
+        onKeyDown: function (event) {
+          if (event.key === 'Escape' && menu.current.open) {
+            event.stopPropagation();
+            menu.current.open = false;
+            menu.current.querySelector('summary').focus();
+          }
+        },
+      },
+      h('summary', { title: '全局停止', 'aria-label': '全局停止' },
+        h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true },
+          h('rect', { x: 3, y: 3, width: 10, height: 10, rx: 2, fill: 'currentColor' }))),
+      h('div', null,
+        h('button', { type: 'button', disabled: busy, onClick: () => stop('safe') }, '安全停止'),
+        h('button', { type: 'button', disabled: busy, 'data-immediate': '', onClick: () => stop('immediate') }, '立即停止'),
+        status ? h('p', { role: 'status' }, status) : null));
+    }
+
+    function RunPauseForm({ pause, sessionId, onConfirmed }) {
+      var [text, setText] = useState(pause.text);
+      var [busy, setBusy] = useState(false);
+      var [error, setError] = useState('');
+
+      async function confirm(event) {
+        event.preventDefault();
+        setBusy(true);
+        setError('');
+        try {
+          await postRunControl({ action: 'confirm', sessionId: sessionId, id: pause.id });
+          onConfirmed(pause.id);
+        } catch (failure) {
+          setError(failure.message || '确认失败，请重试');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      return h('section', { className: 'dsh-run-pause', 'aria-labelledby': 'dsh-run-pause-title' },
+        h('form', { onSubmit: confirm },
+          h('header', null, h('h2', { id: 'dsh-run-pause-title' }, pause.title), h(RunStopButton)),
+          h('label', { htmlFor: 'dsh-run-pause-text' }, '任务已暂停 · 可编辑说明'),
+          h('textarea', { id: 'dsh-run-pause-text', value: text, onChange: event => setText(event.target.value) }),
+          error ? h('p', { role: 'alert' }, error) : null,
+          h('footer', null, h('button', { type: 'submit', disabled: busy }, '我已确认 / yes'))));
+    }
+
+    function RunPauseOverlay() {
+      var [pending, setPending] = useState(null);
+      var confirmed = useRef(null);
+      useEffect(function () {
+        var controller = new AbortController();
+        var timeout;
+        async function poll() {
+          var sessionId = engCurrentSessionId();
+          try {
+            var body = sessionId && Array.from(document.querySelectorAll('[data-conversation-content][data-conversation-session]'))
+              .find(element => element.getAttribute('data-conversation-session') === sessionId && element.getClientRects().length);
+            if (!body) {
+              setPending(null);
+              return;
+            }
+            var res = await fetch(RUN_CONTROL_URL + '?sessionId=' + encodeURIComponent(sessionId), {
+              signal: controller.signal, cache: 'no-store',
+            });
+            if (!res.ok || controller.signal.aborted || !body.isConnected || sessionId !== engCurrentSessionId()) return;
+            var result = await res.json();
+            if (controller.signal.aborted) return;
+            var pause = result.pause;
+            setPending(current => !pause || pause.id === confirmed.current ? null
+              : current?.pause.id === pause.id && current.body === body ? current : { pause, body, sessionId });
+          } catch (error) {
+            // Keep the waiting panel visible across a transient host disconnection.
+          } finally {
+            if (!controller.signal.aborted) timeout = setTimeout(poll, 550);
+          }
+        }
+        poll();
+        return function () { controller.abort(); clearTimeout(timeout); };
+      }, []);
+
+      return h(React.Fragment, null, h('style', null, RUN_CONTROL_CSS), pending && pending.body.isConnected
+        ? require('react-dom').createPortal(h(RunPauseForm, {
+          key: pending.pause.id,
+          pause: pending.pause,
+          sessionId: pending.sessionId,
+          onConfirmed: function (id) {
+            confirmed.current = id;
+            setPending(current => current?.pause.id === id ? null : current);
+          },
+        }), pending.body)
+        : null);
+    }
+
     function apply(ctx) {
       installStyle();
       // 供「一键发送给工作模式建模」读取 sessions / remote / uiWorkspace
       _engCtx = ctx;
+      ctx.slots.inject('conversation.input.left', function () {
+        return ctx.slots.register(
+          { name: 'conversation.input.left', id: 'dsh-global-stop', order: 0, label: '全局停止' },
+          RunStopButton,
+        );
+      });
+      ctx.slots.inject('shell.overlay', function () {
+        return ctx.slots.register(
+          { name: 'shell.overlay', id: 'dsh-run-pause', order: 50, label: '任务暂停' },
+          RunPauseOverlay,
+        );
+      });
       // ── 用嵌套 inject 拿 remote.agentPresets（不阻塞本插件加载）──────────
       // 依赖缺失时这个子 fiber 不激活，_agentPresetSelect 保持 null，
       //   点击时走"无预设"降级路径，而不是让整个插件挂掉。

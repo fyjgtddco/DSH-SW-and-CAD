@@ -1325,6 +1325,7 @@ def _mode_confirm_message(task_desc, state=None):
         "  （零件数量不再固定为 3 个 —— 由总计子代理的分析结论决定。）",
         "",
         "请依次用系统问题询问用户以下【两项固定问题】（题面由代码固定，不可改写）：",
+        "  ① 的 ask_user_question 问题 ID 必须为 engineering_startup_parallel。先问 ①，再问 ②。",
         "  ① 并行策略（D / E）",
         "       D = 部分小屋并行（按波次分批启动）",
         "       E = 单小屋串联（一次一个房间，完成后开下一个）",
@@ -1333,7 +1334,7 @@ def _mode_confirm_message(task_desc, state=None):
         "       B = 部分自主搭建（关键节点询问）",
         "       C = 步步确认（每个零件参数表逐件确认后再建模）",
         "",
-        "⚠️ 这两问是【两个独立问题】：可以先问并行策略、再问搭建方式。",
+        "⚠️ 两问分别调用 ask_user_question，收到并行策略答案后再问搭建方式。",
     ])
 
 

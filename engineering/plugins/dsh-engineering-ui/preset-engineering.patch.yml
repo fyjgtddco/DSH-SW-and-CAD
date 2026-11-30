@@ -212,7 +212,7 @@
 
                 ## 门禁（模式②，入口是命令行不是工具）
                 python "<根>\tools\workflow_gate.py" <子命令>。禁把问题写正文代替提问。
-                必须用 ask_user_question 系统工具、按门禁题面原样问；A/B/C 与 D/E 是两个独立问题，各问或同次问都可；
+                必须用 ask_user_question 系统工具、按门禁题面原样问。init 后先单独问 D/E，问题 id 固定为 engineering_startup_parallel；答完后再问 A/B/C。
                 全没问/正文代替/只问其一→gate=MANDATORY_QUESTIONS_REQUIRED。
                 1) init "<任务>" → 确认模式 + ①D/E ②A/B/C 两问 2) 原样问 3) provide_context "<答>" → 返参数需求强度题
                 4) 原样问强度 5) 再 provide_context "<答>" → 要求【先 spawn 总计子代理】接七阶段（63 小步，无题数配额）
