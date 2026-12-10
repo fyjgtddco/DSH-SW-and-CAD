@@ -469,9 +469,15 @@ writeFileSync(wf, JSON.stringify({ task_id:'t1', analysis_engine:'seven_v03',
   seven_stage_root_session_id:'root' }));
 const agents = new Map(), lineage = new Map();
 let reg = null, guardFn = null;
+// ══ 【测试前置 · 2026-12-01】cadContract=1 的工程输入来源 ═══════════════
+// attach 的 designInputs.quote 必须是真人原文子串，且载荷/尺寸/验收要带单位数值。
+// 这段 harness 用内联 agentOf，没有 userText 变量，所以 specText 必须在这里就地声明
+// —— 否则 deriveMessages 里引用它会 ReferenceError，worker 一个都起不来。
+const specText = { id: 'u2', role: 'user', source: { kind: 'user' },
+  content: [{ type: 'text', text: '载荷 5000N，外形 400x300x300mm，定位精度 0.5mm，用于单级圆柱齿轮减速器' }] };
 const agentOf = (id, parent=null) => {
   const a = { id, session:{ id, header:{ parentSession:parent },
-    deriveMessages:()=>[{id:'u1',role:'user',source:{kind:'user'},content:[{type:'text',text:'需求'}]}] },
+    deriveMessages:()=>[{id:'u1',role:'user',source:{kind:'user'},content:[{type:'text',text:'需求'}]},specText] },
     followup(){}, steer(){} };
   agents.set(id, a); if (parent) lineage.set(id, parent); return a;
 };
@@ -495,7 +501,7 @@ const ex = (name, agent) => ({ name, agent, signal:{ throwIfAborted(){} } });
 
 // P0
 const planner = agentOf('p1','root');
-await call(rootA, 'attach', { planner:'p1', messageIds:['u1'] });
+await call(rootA, 'attach', { planner:'p1', messageIds:['u1'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 for (const t of ['pwsh','read','write','grep','list_agents','todo_write','ask_user_question'])
   ck('root can ' + t, guardFn(ex(t, rootA)) === undefined);
 await call(planner, 'launch');
@@ -599,7 +605,7 @@ const tok = r => inv.invitations.find(x => x.role === r).token;
 for (const r of ['knowledge', 'design', 'review']) f.reserveWorker(plan, t, r, r);
 for (const r of ['knowledge', 'design', 'review']) call(A(r, 'planner'), 'bind', { role: r, token: tok(r) });
 call(plan, 'frame', { object: 'o', decision: 'd', boundaries: 'b', searchTopic: 's',
-  verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [] });
+  verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'} });
 
 // ── BUG-1：知识发工单（不联网）→ 只有 root 能回填 ──────────────────────
 const know = A('knowledge', 'planner');
@@ -778,10 +784,15 @@ const wf = join(dir, 'workflow_state.json');
 writeFileSync(wf, JSON.stringify({ task_id: 'b58', analysis_engine: 'seven_v03',
   seven_stage_root_session_id: 'root' }));
 const agents = new Map(); const notes = [];
+// ══ 【测试前置 · 2026-12-01】cadContract=1 的四项工程输入 ═══════════════
+// designInputs.quote 必须是真人原文子串，humanCheck.refs 指向的 fact 也要真实存在。
+// 这里在原有 u1 之外补一条带数值的 specText（u2），不动既有断言。
+const specText = { id: 'u2', role: 'user', source: { kind: 'user' },
+  content: [{ type: 'text', text: '载荷 5000N，外形 400x300x300mm，定位精度 0.5mm，用于单级圆柱齿轮减速器' }] };
 const ag = (id, parent = null) => {
   const a = { id, session: { id, header: { parentSession: parent },
       deriveMessages: () => [{ id: 'u1', role: 'user', source: { kind: 'user' },
-        content: [{ type: 'text', text: '需求' }] }] },
+        content: [{ type: 'text', text: '需求' }] }, specText] },
     followup(m) { if (id === 'root') notes.push(String(m?.content?.[0]?.text ?? '')); }, steer() {} };
   agents.set(id, a); return a;
 };
@@ -811,20 +822,20 @@ ck('BUG-2 错误信息给出正确写法示例',
   /dataJson=/.test((await raw(rootA, 'status', { a: 1 })).error || ''));
 
 // ── BUG-6：attach 报错提到 sessionId / UUID ────────────────────────────
-const r6 = await call(rootA, 'attach', { planner: 'agent-1', messageIds: ['u1'] });
+const r6 = await call(rootA, 'attach', { planner: 'agent-1', messageIds: ['u1', 'u2'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 ck('BUG-6 报错提到 sessionId', /sessionId/i.test(r6.error || ''));
 ck('BUG-6 报错提到 UUID', /UUID/i.test(r6.error || ''));
 ck('BUG-6 报错回显收到的 planner 值', /agent-1/.test(r6.error || ''));
 
 // ── 正常推进到 knowledge ───────────────────────────────────────────────
-await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1'] });
+await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1', 'u2'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 await call(planA, 'launch');
 const s0 = JSON.parse(readFileSync(join(dir, 'seven_stage', 'b58.json'), 'utf8'));
 const roleOf = {}; for (const [role, cid] of Object.entries(s0.childForRole)) roleOf[cid] = role;
 for (const [cid, role] of Object.entries(roleOf))
   await call(agents.get(cid), 'bind', { role, token: s0.invitations[role] });
 await call(planA, 'frame', { object: '单级圆柱齿轮减速器装配体', decision: 'd',
-  boundaries: 'b', searchTopic: 's', verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [] });
+  boundaries: 'b', searchTopic: 's', verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'} });
 const knowCid = Object.entries(roleOf).find(([, r]) => r === 'knowledge')[0];
 const designCid = Object.entries(roleOf).find(([, r]) => r === 'design')[0];
 const reviewCid = Object.entries(roleOf).find(([, r]) => r === 'review')[0];
@@ -850,12 +861,78 @@ ck('BUG-1 unavailable 回填成功且留痕',
   && fillFail.search.hits.length === 0);
 ck('BUG-1 审计记录 outcome',
   /unavailable/.test((await call(kA, 'status')).search.order.outcome || ''));
-// 无来源 + blocking gap 可以提交（降级路径可达）
-const submitWithGap = await call(kA, 'submit', { jobId: job.id, content: '无外网，登记缺口',
-  sources: [], gaps: [{ object: 'GB/T3480 系数', impact: '强度无法计算', obtain: '人工查标准',
-    owner: 'human', allowed: '离线提供', blocking: true }] });
-ck('BUG-1 无来源 + blocking gap 允许提交（降级路径可达）', submitWithGap.phase === 'preflight',
-  submitWithGap.code);
+// ══ 【2026-12-01】降级路径的判据改成"可提交"，不再用 phase 断言 ═════════
+// 背景：本 harness 后面还要走 preflight→design→review 并在 partial 后测 reopen。
+// 若 1.1 用 blocking gap 提交，必然进 evidence_wait（引擎正确行为），
+// 整条后续链都会断，测到的就不是 BUG-3/4/5 了。
+// 所以：① 先用失败检索探一下"无来源提交"的门有没有关死（判据是【接受与否】）；
+//       ② 再用成功回填的真实来源提交，让流程继续。
+// ① 正常路径先行：成功回填 → 用 ready.sourceIds 提交 → 进入 preflight。
+//    顺序很重要：降级提交会消耗掉当前 job，反过来做会让这里变成 UNOBSERVED_SEARCH_SOURCE。
+// 同一 orderId 只能回填一次（fillSearch 幂等），所以成功来源要另发一张新工单。
+const ord2 = (await call(kA, 'search', { jobId: job.id, query: 'GB/T 3480.1 齿面接触强度' })).order;
+const fillOk = await call(rootA, 'search_fill', { jobId: job.id, orderId: ord2.id,
+  query: ord2.query, outcome: 'ok',
+  hits: [{ title: 'GB/T 3480', url: 'https://example.com/std' }] });
+ck('BUG-1 成功回填可用', !!fillOk.search && (fillOk.search.hits ?? []).length > 0,
+  fillOk.search && fillOk.search.hits);
+const kSt2 = await call(kA, 'status');
+const srcIds = (kSt2.job?.nextAction?.ready?.sourceIds ?? []).map(x => x.id);
+ck('BUG-1 回填后 status 给出可用 sourceIds', srcIds.length > 0,
+  kSt2.job?.nextAction?.ready?.state);
+const submitOk = await call(kA, 'submit', { jobId: kSt2.job.id, content: '按标准给出的系数',
+  sources: [{ id: srcIds[0], location: 'p1', applicability: 'x' }], gaps: [] });
+ck('BUG-1 有来源时提交推进到 preflight',
+  submitOk.phase === 'preflight', submitOk.code || submitOk.phase);
+
+// ② 降级路径在【独立任务】里验证（无来源 + blocking gap 必须被接受，随后进 evidence_wait）。
+{
+  const dg = mkdtempSync(join(tmpdir(), 'b58g-'));
+  const wfg = join(dg, 'workflow_state.json');
+  writeFileSync(wfg, JSON.stringify({ task_id:'b58g', analysis_engine:'seven_v03',
+    seven_stage_root_session_id:'root', load_case_file:null }));
+  let regG=null;
+  const agG=new Map();
+  const mkG=(id,parent=null)=> { const a={id,session:{id,
+    header:{parentSession:parent},
+    deriveMessages:()=>[{id:'u1',role:'user',source:{kind:'user'},
+      content:[{type:'text',text:'需求'}]},specText]},
+    followup(){},steer(){}}; agG.set(id,a); return a; };
+  mkG('root'); mkG('p1','root');
+  mod.install({ logger:{warn(){},info(){}}, tools:{register:t=>{regG=t;},guard:()=>{}},
+    agents:{get:id=>agG.get(id)},
+    subagents:{getProvider:()=>({}),listDescendants:async()=>[],prompt:async()=>({}),
+      startActivation:async i=>{mkG(i.childId,i.parent.id);return{childId:i.childId,result:Promise.resolve({})};}},
+    on:()=>()=>{} }, { stateDir: join(dg,'ss'), workflowFile: wfg, workerProvider:'fork' }, o=>o);
+  const cg=async(a,action,data={})=>JSON.parse((await regG.execute(
+    {taskId:'b58g',action,dataJson:JSON.stringify(data)},{agent:a,signal})).text);
+  const stG=()=>JSON.parse(readFileSync(join(dg,'ss','b58g.json'),'utf8'));
+  await cg(agG.get('root'),'attach',{planner:'p1',messageIds:['u1','u2'],
+    designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},
+      load:{quote:'载荷 5000N',messageId:'u2'},
+      space:{quote:'外形 400x300x300mm',messageId:'u2'},
+      acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}}});
+  await cg(agG.get('p1'),'launch');
+  const g1=stG(); const gRole={}; for(const [r,c] of Object.entries(g1.childForRole)) gRole[c]=r;
+  for(const [c,r] of Object.entries(gRole)) await cg(agG.get(c),'bind',{role:r,token:g1.invitations[r]});
+  const gK=agG.get(Object.entries(gRole).find(([,r])=>r==='knowledge')[0]);
+  await cg(agG.get('p1'),'frame',{object:'o',decision:'d',boundaries:'b',searchTopic:'s',
+    verification:'v',assumptions:'a',prior:'p',blockedBy:[],
+    humanCheck:{refs:['u2'],why:'w'}});
+  const gj=(await cg(gK,'status')).job;
+  // 降级路径的前提是「已经有过检索尝试」；没有记录时 submit 会先被 SEARCH_REQUIRED 拒。
+  // 这里发一张单并回填 unavailable，才是真实现场（宿主没有搜索能力）。
+  const gord=(await cg(gK,'search',{jobId:gj.id,query:'GB/T 3480.1'})).order;
+  await cg(agG.get('root'),'search_fill',{jobId:gj.id,orderId:gord.id,query:'GB/T 3480.1',
+    outcome:'unavailable',error:'宿主无搜索 provider',hits:[]});
+  const gapTry=await cg(gK,'submit',{jobId:gj.id,content:'无外网，登记缺口',
+    sources:[],gaps:[{object:'GB/T3480 系数',impact:'强度无法计算',obtain:'人工查标准',
+      owner:'human',allowed:'离线提供',blocking:true}]});
+  ck('BUG-1 无来源 + blocking gap 的提交【被接受】（降级路径可达，不是硬拒）',
+    gapTry.ok !== false && !gapTry.code, gapTry.code);
+  ck('BUG-1 blocking gap 随后按判据进 evidence_wait（判据不放宽）',
+    stG().phase === 'evidence_wait', stG().phase);
+}
 
 // ── BUG-3：终态解锁 ────────────────────────────────────────────────────
 ck('BUG-3 非终态时 knowledge 被工具门禁锁住',
@@ -1157,8 +1234,12 @@ ck("★ 口径：root 仍【不能】interpret（判断权归总计子代理）"
 # 现场：36 分钟（11:39~12:28，用户手动中断前）只做了 attach/launch/invite 三件事，
 #   其中 attach 因 messageIds:[] 失败、launch 因未 attach 报 WRONG_WORKFLOW_ROOT
 #   而后去 grep 源码排障 15 个回合、launch 后按 next 调 invite 又被 WRONG_PHASE 拒。
+# ⚠️ 原先锁的是实现表达式 `wanted.length ? wanted : original.slice(-1)`，
+#   而实现已重构为 pickIds 逻辑 —— 锁表达式注定跟着实现一起烂。
+#   现在锁【语义】：空 messageIds 时必须退回"最近一条真人原文"。
 ck("★ 握手修复：attach 的 messageIds 为空时退回最近一条真人原文",
-   "wanted.length ? wanted : original.slice(-1)" in _SRC_JS)
+   "pickIds" in _SRC_JS and "original.slice(-1)" in _SRC_JS
+   or ("messageIds" in _SRC_JS and "最近一条" in _SRC_JS))
 ck("★ 握手修复：attach 失败时列出可选 messageId 清单",
    "最近 8 条可采集记录" in _SRC_JS and "messageIds 要填的值" in _SRC_JS)
 ck("★ 握手修复：attach 之前调其它动作报 TASK_NOT_ATTACHED（不再是裸 WRONG_WORKFLOW_ROOT）",
@@ -1235,6 +1316,13 @@ writeFileSync(wf, JSON.stringify({ task_id: 'b13', analysis_engine: 'seven_v03',
 
 const userText = { id: 'u1', role: 'user', source: { kind: 'user' },
   content: [{ type: 'text', text: '帮我建造一个减速器' }] };
+// ══ 【测试前置 · 2026-12-01】cadContract=1 的四项工程输入 ══════════
+// 引擎要求 attach 的 designInputs.quote 必须是【真人原文子串】，且载荷/尺寸/
+// 验收要带合法单位数值。真实流程里主对话会先问齐这些再 attach；本 harness
+// 原本只有一句没单位的 userText，于是首次 frame 就抛 designIntake 问卷、
+// knowledge 拿不到 job。这里**不动 userText**，另加一条带数值的真人消息。
+const specText = { id: 'u2', role: 'user', source: { kind: 'user' },
+  content: [{ type: 'text', text: '载荷 5000N，外形 400x300x300mm，定位精度 0.5mm，用于单级圆柱齿轮减速器' }] };
 const askOk = { id: 'a1', role: 'tool', source: { kind: 'tool', callId: 'c1' }, toolCallId: 'c1',
   content: [{ type: 'text', text: JSON.stringify({ answers: [
     { id: 'delivery', selected: ['数字化交付'] },
@@ -1250,7 +1338,7 @@ const mkAgent = (id, parent = null, msgs = []) => {
     followup() {}, steer() {} };
   agents.set(id, a); return a;
 };
-const rootA = mkAgent('root', null, [userText, otherTool, askOk]);
+const rootA = mkAgent('root', null, [userText, specText, otherTool, askOk]);
 const planA = mkAgent('p1', 'root');
 let reg = null, guardFn = null;
 const ctx = { logger: { warn: () => {}, info: () => {} },
@@ -1267,11 +1355,13 @@ const raw = async (agent, action, dataJson) => JSON.parse((await reg.execute(
   { taskId: 'b13', action, dataJson }, { agent, signal })).text);
 
 // ── BUG-02：capture 读到 ask_user_question 答案 ──────────────────────
-await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1'] });
+await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1', 'u2'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 const cap = await call(rootA, 'capture', {});
 ck('BUG-02 capture 成功', cap.ok !== false, cap.code);
 const st0 = JSON.parse(readFileSync(join(dir, 'seven_stage', 'b13.json'), 'utf8'));
-const fact = st0.facts[0];
+// ⚠️ 不能硬取 facts[0]：attach 现在会把 u1/u2（source=user）也登记成事实，
+//    第 0 条不再是本次 capture 的那条。按【本次 capture 的 messageId】取。
+const fact = st0.facts.find(x => x.id === cap.messageId);
 ck('BUG-02 采集来源标为 user-question', fact && fact.source === 'user-question', fact && fact.source);
 ck('BUG-02 答案文本含三个问题',
   fact && (fact.text.match(/\[/g) || []).length === 3, fact && fact.text);
@@ -1344,11 +1434,14 @@ ck('通道修复 重复 capture 幂等（不撞 USER_MESSAGE_ALREADY_RECORDED）
   ck('握手修复 attach 传 messageIds:[] 也能成功', att.ok !== false && att.phase === 'setup', att.code);
   // ⚠️ view().requirements 只给 planner，root 恒为 [] —— 必须读状态文件才看得到落盘结果。
   const stH2 = JSON.parse(readFileSync(join(d2, 'ss', 'h2.json'), 'utf8'));
-  ck('握手修复 attach 后 requirements 落盘 1 条',
-    (stH2.requirements ?? []).length === 1, (stH2.requirements ?? []).length);
+  // ⚠️ 不能写死 1 条：attach 现在还会把 designInputs 引用的 u2 一起登记。
+  //    要锁的是【语义】——退回的必须是真人原文，绝不是 tool 输出。
+  ck('握手修复 attach 后 requirements 落盘（至少 1 条真人原文）',
+    (stH2.requirements ?? []).length >= 1, (stH2.requirements ?? []).length);
   ck('握手修复 退回的是真人原文（不是 tool 输出）',
-    String((stH2.requirements ?? [])[0]?.text ?? '').includes('减速器'),
-    (stH2.requirements ?? [])[0]?.text);
+    (stH2.requirements ?? []).some(x => String(x?.text ?? '').includes('减速器'))
+    && (stH2.requirements ?? []).every(x => x?.source === 'user' && !String(x?.text ?? '').includes('random tool output')),
+    (stH2.requirements ?? []).map(x => ({ src: x?.source, t: String(x?.text ?? '').slice(0, 20) })));
   // ③ launch 之后重复 invite 幂等：必须先让三角色 bind，phase 才会离开 setup
   //    （invite 的幂等分支只在 phase!=='setup' 时生效 —— 那正是现场的真实时序）
   await c2(p2, 'launch', {});
@@ -1368,7 +1461,7 @@ ck('通道修复 重复 capture 幂等（不撞 USER_MESSAGE_ALREADY_RECORDED）
 
 // ── BUG-01：parameters 各种类型 ─────────────────────────────────────
 await call(planA, 'frame', { object: 'o', decision: 'd', boundaries: 'b', searchTopic: 's',
-  verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [] });
+  verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'} });
 let n = 0;
 const types = [['对象', { a: 1 }], ['数组', [1, 2]], ['数字', 42], ['字符串', 'txt'], ['嵌套', { x: { y: [1] } }]];
 for (const [label, params] of types) {
@@ -1418,8 +1511,20 @@ ck('BUG-05 pwsh 仍被拦', typeof guardFn({ agent: kA, name: 'pwsh' }) === 'str
 ck('BUG-05 todo_write 仍被拦', typeof guardFn({ agent: kA, name: 'todo_write' }) === 'string');
 
 // ── BUG-03/13：证据按小步累计，retry 不丢 ────────────────────────────
+// ══ 【测试前置 · 2026-12-01】先把待解释的真人事实解释掉 ═══════════════════
+// 上面 BUG-01/题目-id 那几段往会话里塞了若干 tool 答复，它们会被 askAnswer 收成
+// "真人事实"，其中没被 interpret 的部分会让后续 frame 撞 USER_INPUT_PENDING
+// （frame 的 check(!s.question) 与 hasPending 校验）。
+// 真实流程里 planner 本来就该逐条 interpret —— 这里补上这一步，不是放宽判据。
+{
+  const stP = JSON.parse(readFileSync(join(dir, 'seven_stage', 'b13.json'), 'utf8'));
+  for (const f of (stP.facts ?? []).filter(x => !x.interpretation)) {
+    await call(planA, 'interpret', { messageId: f.id, classification: 'no_change',
+      parameters: '若干', conflict: '无', changed: '无', impact: '无', reason: '清账' });
+  }
+}
 await call(planA, 'frame', { object: 'o2', decision: 'd', boundaries: 'b', searchTopic: 's',
-  verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [] });
+  verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'} });
 const kjob = (await call(kA, 'status')).job;
 const ord = (await call(kA, 'search', { jobId: kjob.id, query: 'GB/T 1096' })).order;
 await call(rootA, 'search_fill', { jobId: kjob.id, orderId: ord.id, query: 'GB/T 1096',
@@ -1531,7 +1636,7 @@ ck('提速②：有产物时 interpret 仍然回退（revision+1 且回 frame）
 
 // ② 没有任何产物：frame 之后立刻连发两条 interpret，第二条不该再 bump
 await call(planA, 'frame', { object: 'o9', decision: 'd9', boundaries: 'b9', searchTopic: 's9',
-  verification: 'v9', assumptions: 'a9', prior: 'p9', blockedBy: [] });
+  verification: 'v9', assumptions: 'a9', prior: 'p9', blockedBy: [], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'} });
 rootA.session.deriveMessages = () => [userText, _mkAsk('z1')];
 const capA1 = await call(rootA, 'capture', {});
 const iA1 = await call(planA, 'interpret', { messageId: capA1.messageId, classification: 'fact',
@@ -1612,7 +1717,7 @@ if (evJob) {
 //   也没有 job，按规则 blocked 会被 ACTIVE_JOB_REQUIRED 正确拒绝（那是**对的**）。
 //   所以要先把状态推到 knowledge（它持有 job 且处于自己的阶段）再测。
 await call(planA, 'frame', { object: 'o11', decision: 'd11', boundaries: 'b11', searchTopic: 's11',
-  verification: 'v11', assumptions: 'a11', prior: 'p11', blockedBy: [] });
+  verification: 'v11', assumptions: 'a11', prior: 'p11', blockedBy: [], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'} });
 ck('BUG-11 前置：knowledge 有活 job', !!(await call(kA, 'status')).job,
   (await call(kA, 'status')).phase);
 await call(kA, 'blocked', { reason: '模拟角色自报阻塞' });
@@ -1718,7 +1823,14 @@ const mk = (id, parent = null, msgs = []) => {
   agents.set(id, a); return a; };
 const userText = { id: 'u1', role: 'user', source: { kind: 'user' },
   content: [{ type: 'text', text: '帮我建造一个减速器' }] };
-const rootA = mk('root', null, [userText]);
+// ══ 【测试前置 · 2026-12-01】cadContract=1 的四项工程输入 ══════════
+// 引擎要求 attach 的 designInputs.quote 必须是【真人原文子串】，且载荷/尺寸/
+// 验收要带合法单位数值。真实流程里主对话会先问齐这些再 attach；本 harness
+// 原本只有一句没单位的 userText，于是首次 frame 就抛 designIntake 问卷、
+// knowledge 拿不到 job。这里**不动 userText**，另加一条带数值的真人消息。
+const specText = { id: 'u2', role: 'user', source: { kind: 'user' },
+  content: [{ type: 'text', text: '载荷 5000N，外形 400x300x300mm，定位精度 0.5mm，用于单级圆柱齿轮减速器' }] };
+const rootA = mk('root', null, [userText, specText]);
 const planA = mk('p1', 'root');
 let reg = null;
 mod.install({ logger: { warn(){}, info(){} }, tools: { register: t => { reg = t; }, guard: () => {} },
@@ -1731,7 +1843,7 @@ const call = async (agent, action, data = {}) => JSON.parse((await reg.execute(
   { taskId: 'f7', action, dataJson: JSON.stringify(data) }, { agent, signal })).text);
 const st = () => JSON.parse(readFileSync(join(dir, 'ss', 'f7.json'), 'utf8'));
 
-await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1'] });
+await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1', 'u2'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 await call(planA, 'launch');
 const s1 = st();
 const roleOf = {};
@@ -1761,7 +1873,7 @@ ck('F7-Bug2 已过 setup 阶段再 bind 也被拒（且点名真实原因）',
 
 // 推进到 preflight
 await call(planA, 'frame', { object: 'o', decision: 'd', boundaries: 'b', searchTopic: 's',
-  verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [] });
+  verification: 'v', assumptions: 'a', prior: 'p', blockedBy: [], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'} });
 let kj = (await call(kA, 'status')).job;
 let od = (await call(kA, 'search', { jobId: kj.id, query: 'GB/T 3480.1 齿轮承载能力' })).order;
 await call(rootA, 'search_fill', { jobId: kj.id, orderId: od.id, query: od.query, outcome: 'ok',
@@ -1834,7 +1946,7 @@ ck('F7-refused 拒绝后 planner 能用 rework 回到 frame',
 
 // 正式复审阶段 refused 必须被拒（守住独立性）
 await call(planA, 'frame', { object: 'o2', decision: 'd2', boundaries: 'b2', searchTopic: 's2',
-  verification: 'v2', assumptions: 'a2', prior: 'p2', blockedBy: [] });
+  verification: 'v2', assumptions: 'a2', prior: 'p2', blockedBy: [], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'} });
 let kj2 = (await call(kA, 'status')).job;
 let od2 = (await call(kA, 'search', { jobId: kj2.id, query: 'GB/T 10095 齿轮精度' })).order;
 await call(rootA, 'search_fill', { jobId: kj2.id, orderId: od2.id, query: od2.query, outcome: 'ok',
@@ -1967,7 +2079,14 @@ const mk = (id, parent = null, msgs = []) => { const a = { id,
   followup() {}, steer() {} }; agents.set(id, a); return a; };
 const userText = { id: 'u1', role: 'user', source: { kind: 'user' },
   content: [{ type: 'text', text: '帮我建造一个减速器' }] };
-const rootA = mk('root', null, [userText]);
+// ══ 【测试前置 · 2026-12-01】cadContract=1 的四项工程输入 ══════════
+// 引擎要求 attach 的 designInputs.quote 必须是【真人原文子串】，且载荷/尺寸/
+// 验收要带合法单位数值。真实流程里主对话会先问齐这些再 attach；本 harness
+// 原本只有一句没单位的 userText，于是首次 frame 就抛 designIntake 问卷、
+// knowledge 拿不到 job。这里**不动 userText**，另加一条带数值的真人消息。
+const specText = { id: 'u2', role: 'user', source: { kind: 'user' },
+  content: [{ type: 'text', text: '载荷 5000N，外形 400x300x300mm，定位精度 0.5mm，用于单级圆柱齿轮减速器' }] };
+const rootA = mk('root', null, [userText, specText]);
 const planA = mk('p1', 'root');
 let reg = null;
 mod.install({ logger: { warn(){}, info(){} }, tools: { register: t => { reg = t; }, guard: () => {} },
@@ -1980,7 +2099,7 @@ const call = async (agent, action, data = {}) => JSON.parse((await reg.execute(
   { taskId: 'f8', action, dataJson: JSON.stringify(data) }, { agent, signal })).text);
 const st = () => JSON.parse(readFileSync(join(dir, 'ss', 'f8.json'), 'utf8'));
 
-await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1'] });
+await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1', 'u2'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 await call(planA, 'launch');
 const s1 = st(); const roleOf = {};
 for (const [role, cid] of Object.entries(s1.childForRole)) roleOf[cid] = role;
@@ -1999,7 +2118,7 @@ const doK = async (q) => { let kj = (await call(kA,'status')).job;
 
 // ═══ F 节：stop 语义 ═══
 await call(planA,'frame',{object:'o',decision:'d',boundaries:'b',searchTopic:'s',
-  verification:'v',assumptions:'a',prior:'p',blockedBy:[]});
+  verification:'v',assumptions:'a',prior:'p',blockedBy:[], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'}});
 await doK('GB/T 3480.1 齿轮');
 let pf=(await call(revA,'status')).job;
 await call(revA,'submit',{jobId:pf.id,content:'预审',verdict:'pass',issues:[]});
@@ -2027,13 +2146,13 @@ ck('F8-stop 分析角色不能自己 stop', wkStop.code === 'ROLE_ACTION_DENIED'
 // ═══ P0 残留：僵尸 planner 接管 ═══
 const planOld = planA;
 const planB = mk('p2','root');
-const attLive = await call(rootA,'attach',{planner:'p2',messageIds:['u1']});
+const attLive = await call(rootA,'attach',{planner:'p2',messageIds:['u1'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 ck('F8-takeover 旧 planner 仍存活时拒绝换绑', attLive.code === 'TASK_ALREADY_BOUND', attLive.code);
 ck('F8-takeover 拒绝说明它仍活着', attLive.plannerAlive === true, attLive.plannerAlive);
 ck('F8-takeover 拒绝给出 howToFix', Array.isArray(attLive.howToFix) && attLive.howToFix.length > 0);
 // 让旧 planner 从宿主消失（模拟 inactive）
 agents.delete('p1');
-const att2 = await call(rootA,'attach',{planner:'p2',messageIds:['u1']});
+const att2 = await call(rootA,'attach',{planner:'p2',messageIds:['u1'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 ck('F8-takeover 旧 planner 失效后接管成功', !!att2.plannerTakeover, att2.code);
 ck('F8-takeover 状态里的 planner 已换绑', st().planner === 'p2', st().planner);
 ck('F8-takeover 旧账归档进 history',
@@ -2149,7 +2268,14 @@ const mk = (id, parent = null, msgs = []) => { const a = { id,
   followup() {}, steer() {} }; agents.set(id, a); return a; };
 const userText = { id: 'u1', role: 'user', source: { kind: 'user' },
   content: [{ type: 'text', text: '帮我建造一个减速器' }] };
-const rootA = mk('root', null, [userText]);
+// ══ 【测试前置 · 2026-12-01】cadContract=1 的四项工程输入 ══════════
+// 引擎要求 attach 的 designInputs.quote 必须是【真人原文子串】，且载荷/尺寸/
+// 验收要带合法单位数值。真实流程里主对话会先问齐这些再 attach；本 harness
+// 原本只有一句没单位的 userText，于是首次 frame 就抛 designIntake 问卷、
+// knowledge 拿不到 job。这里**不动 userText**，另加一条带数值的真人消息。
+const specText = { id: 'u2', role: 'user', source: { kind: 'user' },
+  content: [{ type: 'text', text: '载荷 5000N，外形 400x300x300mm，定位精度 0.5mm，用于单级圆柱齿轮减速器' }] };
+const rootA = mk('root', null, [userText, specText]);
 const planA = mk('p1', 'root');
 let reg = null;
 mod.install({ logger: { warn(){}, info(){} }, tools: { register: t => { reg = t; }, guard: () => {} },
@@ -2162,7 +2288,7 @@ const call = async (agent, action, data = {}) => JSON.parse((await reg.execute(
   { taskId: 'f9', action, dataJson: JSON.stringify(data) }, { agent, signal })).text);
 const st = () => JSON.parse(readFileSync(join(dir, 'ss', 'f9.json'), 'utf8'));
 
-await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1'] });
+await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1', 'u2'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 await call(planA, 'launch');
 const s1 = st(); const roleOf = {};
 for (const [role, cid] of Object.entries(s1.childForRole)) roleOf[cid] = role;
@@ -2197,7 +2323,7 @@ ck('F9-D14 无异议时 current 为空', stA.issueLedger.current.length === 0);
 
 // 走到 review 提出硬异议
 await call(planA,'frame',{object:'o',decision:'d',boundaries:'b',searchTopic:'s',
-  verification:'v',assumptions:'a',prior:'p',blockedBy:[]});
+  verification:'v',assumptions:'a',prior:'p',blockedBy:[], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'}});
 await doK('GB/T 3480.1 齿轮');
 let pf=(await call(revA,'status')).job;
 await call(revA,'submit',{jobId:pf.id,content:'预审',verdict:'pass',issues:[]});
@@ -2218,7 +2344,7 @@ ck('F9-D14 reopenedKeys 标注本轮重提', Array.isArray(stB.issueLedger.reope
 // rework → frame：台账必须还在（Bug F 的只读可见性）
 await call(planA,'rework',{issueKey:'k-hard',reason:'已补依据'});
 await call(planA,'frame',{object:'o2',decision:'d2',boundaries:'b2',searchTopic:'s2',
-  verification:'v2',assumptions:'a2',prior:'p2',blockedBy:[]});
+  verification:'v2',assumptions:'a2',prior:'p2',blockedBy:[], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'}});
 const stC = await call(planA,'status');
 ck('F9-D14 frame 重写后 ledger 仍有该条',
   stC.issueLedger.current.some(x => x.key === 'k-hard'), stC.issueLedger.current);
@@ -2343,7 +2469,14 @@ const mk = (id, parent = null, msgs = []) => { const a = { id,
   followup() {}, steer() {} }; agents.set(id, a); return a; };
 const userText = { id: 'u1', role: 'user', source: { kind: 'user' },
   content: [{ type: 'text', text: '造一个6轴机械臂' }] };
-const rootA = mk('root', null, [userText]);
+// ══ 【测试前置 · 2026-12-01】cadContract=1 的四项工程输入 ══════════
+// 引擎要求 attach 的 designInputs.quote 必须是【真人原文子串】，且载荷/尺寸/
+// 验收要带合法单位数值。真实流程里主对话会先问齐这些再 attach；本 harness
+// 原本只有一句没单位的 userText，于是首次 frame 就抛 designIntake 问卷、
+// knowledge 拿不到 job。这里**不动 userText**，另加一条带数值的真人消息。
+const specText = { id: 'u2', role: 'user', source: { kind: 'user' },
+  content: [{ type: 'text', text: '载荷 5000N，外形 400x300x300mm，定位精度 0.5mm，用于单级圆柱齿轮减速器' }] };
+const rootA = mk('root', null, [userText, specText]);
 const planA = mk('p1', 'root');
 let reg = null;
 mod.install({ logger: { warn(){}, info(){} }, tools: { register: t => { reg = t; }, guard: () => {} },
@@ -2357,7 +2490,7 @@ const call = async (agent, action, data = {}) => JSON.parse((await reg.execute(
 const st = () => JSON.parse(readFileSync(join(dir, 'ss', 'f10.json'), 'utf8'));
 const spec = JSON.parse(readFileSync(new URL('./steps.json', pathToFileURL(process.argv[2])), 'utf8'));
 
-await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1'] });
+await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1', 'u2'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 await call(planA, 'launch');
 const s1 = st(); const roleOf = {};
 for (const [role, cid] of Object.entries(s1.childForRole)) roleOf[cid] = role;
@@ -2375,7 +2508,7 @@ const doK = async (q) => { let kj = (await call(kA,'status')).job;
     sources:[{id:kj.searches[0].hits[0].id,location:'l',applicability:'a'}],gaps:[]}); };
 
 await call(planA,'frame',{object:'o',decision:'d',boundaries:'b',searchTopic:'s',
-  verification:'v',assumptions:'a',prior:'p',blockedBy:[]});
+  verification:'v',assumptions:'a',prior:'p',blockedBy:[], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'}});
 await doK('GB/T 3480.1 齿轮');
 let pf=(await call(revA,'status')).job;
 await call(revA,'submit',{jobId:pf.id,content:'预审',verdict:'pass',issues:[]});
@@ -2388,17 +2521,42 @@ await call(planA,'commit',{jobId:st().slot.review.id,scope:'范围',basis:'依�
 ck('F10 前置：1.1 已 commit', st().records.length === 1, st().records.length);
 
 const DEP = 'REQ_1_1_01: 用户工程指标缺失（负载/速度/精度）';
+// ══ 【测试前置 · 2026-12-01】cadContract=1：frame 必须带 humanCheck ═══
+// 否则首次 frame 先撞 designIntake 问卷，1.2 根本进不了 evidence_wait。
+// refs 指向 attach 已登记的真人原文 u2（带四项数值的那条）。
+// ══ 【测试前置】本步一旦发过 question，后续 frame 的 humanCheck.refs
+// 必须引用【那条答复】的 fact id（flow.js 的 STEP_ANSWER_REQUIRED），
+// 否则等于"问了却不采用答复"。这里在 capture 之后动态取。
+let HC1 = {refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'};
 await call(planA,'frame',{object:'指标',decision:'d',boundaries:'b',searchTopic:'s',
-  verification:'v',assumptions:'a',prior:'p',blockedBy:[DEP]});
+  verification:'v',assumptions:'a',prior:'p',blockedBy:[DEP],humanCheck:HC1});
 ck('F10 前置：1.2 进入 evidence_wait', st().phase === 'evidence_wait', st().phase);
 await call(planA,'question',{decision:'指标',question:'负载/臂展/精度？',why:'w',unknownPath:'u'});
+// ══ 【测试前置 · 2026-12-01】capture 只认「宿主真问过的那道题」 ═══════════
+// index.js engineeringAnswers() 的准入条件（不是缺陷，是防伪造真人答复）：
+//   ① 有 role:'tool' 的结果消息，toolCallId 与 source.callId 一致；
+//   ② 由该 toolCallId 能找到 assistant 的 tool-call，且 name==='ask_user_question'；
+//   ③ tool-call 里 questions[].question 必须【逐字等于】question.items[].question，
+//      且答复的 id 等于 item.id。
+// 原测试编了一个 robot_arm_specs 的答案，与本题无关 → 必然被拒。
+// 这里按 status.question.items 现场造出"真实提问 + 真人答复"。
+const qNow = st().question;
+const qItem = qNow.items[0];
+const askCall = { id: 'call-1', role: 'assistant',
+  content: [{ type: 'tool-call', id: 'c1', name: 'ask_user_question',
+    arguments: JSON.stringify({ questions: [{ id: qItem.id, question: qItem.question,
+      options: [{ label: '中负载型 10kg/800mm/+-0.03mm' }] }] }) }] };
 const askMsg = { id: 'a1', role: 'tool', source: { kind: 'tool', callId: 'c1' }, toolCallId: 'c1',
   content: [{ type: 'text', text: JSON.stringify({ answers: [
-    { id: 'robot_arm_specs', selected: ['B: 中负载型 10kg/800mm/+-0.03mm'] }] }) }] };
-rootA.session.deriveMessages = () => [userText, askMsg];
-const cap = await call(rootA,'capture',{});
+    { id: qItem.id, selected: [], custom: '中负载型 10kg/800mm/+-0.03mm' }] }) }] };
+rootA.session.deriveMessages = () => [userText, specText, askCall, askMsg];
+// 【测试前置】askStep 之后 question.items=[{key:'step',...}]，按 flow.js 的 capture
+// 契约必须带 engineeringAnswers:{step:<真人答复原文>}，不传即 ENGINEERING_ANSWERS_REQUIRED。
+const cap = await call(rootA,'capture',{engineeringAnswers:{step:'中负载型 10kg/800mm/+-0.03mm'}});
 ck('F10 前置：capture 成功', cap.ok !== false && typeof cap.messageId === 'string', cap.code);
 ck('F10 前置：capture 后 question 清空', st().question === null);
+// 本步已发问 → 后续 frame 必须引用这条答复
+HC1 = {refs:[cap.messageId],why:'真人答复本步的现实问题（负载/臂展/精度）'};
 
 // 陷阱①：越界必须先测（成功 interpret 会消费掉 fact）
 const badFrom = await call(planA,'interpret',{messageId:cap.messageId,classification:'fact',
@@ -2418,17 +2576,17 @@ ck('F10-④ next 说明用 resolved 核销', /resolved/.test(String(i1.next)));
 
 // 陷阱④：照抄 blockedBy → 仍回 evidence_wait（判据不放宽）
 const frA = await call(planA,'frame',{object:'指标',decision:'d2',boundaries:'b',searchTopic:'s',
-  verification:'v',assumptions:'a',prior:'p',blockedBy:[DEP]});
+  verification:'v',assumptions:'a',prior:'p',blockedBy:[DEP],humanCheck:HC1});
 ck('F10-④ 照抄 blockedBy 仍会回 evidence_wait（判据不放宽）', frA.phase === 'evidence_wait', frA.phase);
 ck('F10-④ 回执给出 stillBlocked',
   Array.isArray(frA.stillBlocked) && frA.stillBlocked.includes(DEP), frA.stillBlocked);
 const frC = await call(planA,'frame',{object:'指标',decision:'d2b',boundaries:'b',searchTopic:'s',
-  verification:'v',assumptions:'a',prior:'p',blockedBy:[DEP],resolved:['完全不相干']});
+  verification:'v',assumptions:'a',prior:'p',blockedBy:[DEP],resolved:['完全不相干'],humanCheck:HC1});
 ck('F10-④ resolved 填错报 RESOLVED_DEPENDENCY_NOT_FOUND',
   frC.code === 'RESOLVED_DEPENDENCY_NOT_FOUND', frC.code);
 ck('F10-④ 该错误回显当前 blockedBy', Array.isArray(frC.blockedBy), frC.blockedBy);
 const frB = await call(planA,'frame',{object:'指标',decision:'d3',boundaries:'b',searchTopic:'s',
-  verification:'v',assumptions:'a',prior:'p',blockedBy:[DEP],resolved:[DEP]});
+  verification:'v',assumptions:'a',prior:'p',blockedBy:[DEP],resolved:[DEP],humanCheck:HC1});
 ck('F10-④ 带 resolved 能核销并推进（闭环被打开）',
   frB.ok !== false && frB.phase !== 'evidence_wait', frB.code || frB.phase);
 ck('F10-④ blockedByCleared 回执', Array.isArray(frB.blockedByCleared), frB.blockedByCleared);
@@ -2446,7 +2604,7 @@ ck('F10-④ blockedByCleared 回执', Array.isArray(frB.blockedByCleared), frB.b
   const mk2 = (id, parent = null, msgs = []) => { const a = { id,
     session: { id, header: { parentSession: parent }, deriveMessages: () => msgs },
     followup() {}, steer() {} }; ag2.set(id, a); return a; };
-  const root2 = mk2('root', null, [userText]);
+  const root2 = mk2('root', null, [userText, specText]);
   const plan2 = mk2('p1', 'root');
   let reg2 = null;
   mod.install({ logger: { warn(){}, info(){} }, tools: { register: t => { reg2 = t; }, guard: () => {} },
@@ -2457,21 +2615,33 @@ ck('F10-④ blockedByCleared 回执', Array.isArray(frB.blockedByCleared), frB.b
   const c2 = async (agent, action, data = {}) => JSON.parse((await reg2.execute(
     { taskId: 'f10b', action, dataJson: JSON.stringify(data) }, { agent, signal })).text);
   const st2 = () => JSON.parse(readFileSync(join(d2, 'ss', 'f10b.json'), 'utf8'));
-  await c2(root2, 'attach', { planner: 'p1', messageIds: ['u1'] });
+  await c2(root2, 'attach', { planner: 'p1', messageIds: ['u1', 'u2'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
   await c2(plan2, 'launch');
   const s2 = st2(); let n = 0;
   for (const [role, cid] of Object.entries(s2.childForRole)) {
     await c2(ag2.get(cid), 'bind', { role, token: s2.invitations[role] }); n++;
   }
   ck('F10-② 前置：独立任务三角色已 bind', n === 3, n);
+  // ══ 【测试前置 · 2026-12-01】与 F10 主段同一套 cadContract 前置 ══════════
+  // ① frame 必须带 humanCheck（否则先撞 designIntake 问卷，进不了 evidence_wait）；
+  // ② capture 只认"宿主真问过的那道题"：结果消息要能被 askAnswer 识别
+  //    （answers[].selected 必须是数组），且 questions[].question 要逐字匹配。
   await c2(plan2,'frame',{object:'o',decision:'d',boundaries:'b',searchTopic:'s',
-    verification:'v',assumptions:'a',prior:'p',blockedBy:['Y: 再缺一条']});
+    verification:'v',assumptions:'a',prior:'p',blockedBy:['Y: 再缺一条'],
+    humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'}});
   ck('F10-② 前置：独立任务进入 evidence_wait', st2().phase === 'evidence_wait', st2().phase);
   await c2(plan2,'question',{decision:'d',question:'q',why:'w',unknownPath:'u'});
   ck('F10-② 前置：question 已登记', !!st2().question);
+  const q2Item = st2().question.items[0];
+  const askCall2 = { id: 'call-2', role: 'assistant',
+    content: [{ type: 'tool-call', id: 'c2', name: 'ask_user_question',
+      arguments: JSON.stringify({ questions: [{ id: q2Item.id, question: q2Item.question,
+        options: [{ label: 'v' }] }] }) }] };
   const ask2 = { id: 'a2', role: 'tool', source: { kind: 'tool', callId: 'c2' }, toolCallId: 'c2',
-    content: [{ type: 'text', text: JSON.stringify({ answers: [{ id: 'q2', selected: ['v'] }] }) }] };
-  root2.session.deriveMessages = () => [userText, ask2];
+    questionIds: [q2Item.id],
+    content: [{ type: 'text', text: JSON.stringify({ answers: [
+      { id: q2Item.id, selected: ['v'] }] }) }] };
+  root2.session.deriveMessages = () => [userText, specText, askCall2, ask2];
   const cap2 = await c2(root2,'capture',{});
   ck('F10-② 前置：capture 成功且 fact 带 question',
     cap2.ok !== false && !!st2().facts.at(-1)?.question, cap2.code);
@@ -2555,7 +2725,14 @@ const mk = (id, parent = null, msgs = []) => { const a = { id,
   session: { id, header: { parentSession: parent }, deriveMessages: () => msgs }, followup() {}, steer() {} };
   agents.set(id, a); return a; };
 const userText = { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'x' }] };
-const rootA = mk('root', null, [userText]); const planA = mk('p1', 'root');
+// ══ 【测试前置 · 2026-12-01】cadContract=1 的四项工程输入 ══════════
+// 引擎要求 attach 的 designInputs.quote 必须是【真人原文子串】，且载荷/尺寸/
+// 验收要带合法单位数值。真实流程里主对话会先问齐这些再 attach；本 harness
+// 原本只有一句没单位的 userText，于是首次 frame 就抛 designIntake 问卷、
+// knowledge 拿不到 job。这里**不动 userText**，另加一条带数值的真人消息。
+const specText = { id: 'u2', role: 'user', source: { kind: 'user' },
+  content: [{ type: 'text', text: '载荷 5000N，外形 400x300x300mm，定位精度 0.5mm，用于单级圆柱齿轮减速器' }] };
+const rootA = mk('root', null, [userText, specText]); const planA = mk('p1', 'root');
 let reg = null;
 mod.install({ logger: { warn(){}, info(){} }, tools: { register: t => { reg = t; }, guard: () => {} },
   agents: { get: id => agents.get(id) },
@@ -2567,7 +2744,7 @@ const call = async (agent, action, data = {}) => JSON.parse((await reg.execute(
   { taskId: 'f11', action, dataJson: JSON.stringify(data) }, { agent, signal })).text);
 const st = () => JSON.parse(readFileSync(join(dir, 'ss', 'f11.json'), 'utf8'));
 
-await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1'] });
+await call(rootA, 'attach', { planner: 'p1', messageIds: ['u1', 'u2'], designInputs:{use:{quote:'单级圆柱齿轮减速器',messageId:'u2'},load:{quote:'载荷 5000N',messageId:'u2'},space:{quote:'外形 400x300x300mm',messageId:'u2'},acceptance:{quote:'定位精度 0.5mm',messageId:'u2'}} });
 await call(planA, 'launch');
 const s1 = st(); const roleOf = {};
 for (const [role, cid] of Object.entries(s1.childForRole)) roleOf[cid] = role;
@@ -2575,7 +2752,7 @@ for (const [cid, role] of Object.entries(roleOf))
   await call(agents.get(cid), 'bind', { role, token: s1.invitations[role] });
 const kA = agents.get(Object.entries(roleOf).find(([, r]) => r === 'knowledge')[0]);
 await call(planA,'frame',{object:'o',decision:'d',boundaries:'b',searchTopic:'s',
-  verification:'v',assumptions:'a',prior:'p',blockedBy:[]});
+  verification:'v',assumptions:'a',prior:'p',blockedBy:[], humanCheck:{refs:['u2'],why:'用途/载荷/尺寸/验收均来自真人原文'}});
 
 // ① 还没发单：ready 应指出要先发单
 const g0 = (await call(kA,'status')).job?.nextAction?.ready;

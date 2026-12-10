@@ -4783,12 +4783,17 @@ window.__ModuleLoader__.load({
       var current = data && data.current;
       var selected = selection[0];
       var stages = data && data.stages || [];
+      var expert = data && data.expert;
       var execution = data && data.execution;
       var active = execution && execution.stages.filter(function (stage) {
         return ['active', 'waiting', 'blocked', 'revisit'].includes(stage.status);
       });
       var status = state && state.error ? '流程更新失败 · ' + state.error
         : execution && execution.finished ? '工程任务已归档'
+        : expert ? ({ ready: '人工审核已通过', startup_review: '等待开工审核', closing: '正在归档当前卡',
+            blocked: '等待补充工程条件', ready_for_review: '待发起人工审核', final_review: '等待人工审核',
+            returned: '人工审核已退回', dispatch_failed: '专家卡派题失败' }[data.phase] ||
+            (current ? '正在处理 · ' + current.id + ' ' + current.title : '专家卡分析'))
         : current ? (current.waiting ? '等待补充 · ' : '正在分析 · ') + current.id + ' ' + current.title
         : active && active.length ? active.map(function (stage) { return stage.title + ' · ' + workflowLabels[stage.status]; }).join(' / ')
         : data ? ({ setup: '正在准备七阶段分析', ready: '七阶段分析已完成', partial: '七阶段分析部分完成' }[data.phase] ||
@@ -4817,8 +4822,10 @@ window.__ModuleLoader__.load({
 
       var analysis = h('details', { className: 'eng-flow-section', open: analysisOpen[0],
         onToggle: function (event) { analysisOpen[1](event.currentTarget.open); } },
-        h('summary', null, h('strong', null, '2 · 七阶段设计分析'),
-          stages.length ? h('small', { className: 'eng-flow-summary' }, '已完成 ' + data.completed + ' / ' + data.total + ' 个分析步骤') : null),
+        h('summary', null, h('strong', null, expert ? '2 · 专家卡设计分析' : '2 · 七阶段设计分析'),
+          stages.length ? h('small', { className: 'eng-flow-summary' },
+            (expert ? '已完成 ' + data.completed + ' / ' + data.total + ' 张专家卡'
+              : '已完成 ' + data.completed + ' / ' + data.total + ' 个分析步骤')) : null),
         h('div', { className: 'eng-flow-content' },
           data && data.analysisError ? h('p', null, data.analysisError) : null,
           stages.length ? h('ol', { className: 'eng-flow-track' }, stages.map(function (stage) {
@@ -4901,7 +4908,7 @@ window.__ModuleLoader__.load({
                 // 【2026-11-28】两个栏目现在都是"先目录再面板"，描述也要如实说清
                 //   里面有几项，否则用户点进去才发现还有一层，会觉得点错了。
                 entry('daily', '日常使用', '主对话 / 子代理的压缩历史，各记各的账'),
-                entry('developer', '开发者使用', '七阶段运行日志与外部监控插件诊断，可下载 JSON'))),
+                entry('developer', '开发者使用', '分析运行日志与外部监控插件诊断，可下载 JSON'))),
             h(EngWorkflowProgress, { key: sid, sessionId: sid })));
       }
 
@@ -7371,82 +7378,172 @@ window.__ModuleLoader__.load({
 
     var RUN_CONTROL_URL = '/dsh-engineering-ui/run-control';
     var RUN_CONTROL_CSS = `
-      .dsh-run-stop { position: relative; color: inherit; }
-      .dsh-run-stop > summary {
-        display: grid; place-items: center; list-style: none; cursor: pointer;
-        box-sizing: border-box; inline-size: 36px; block-size: 36px;
-        border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 28%, transparent);
-        border-radius: 50%; background: transparent; color: inherit;
+      .dsh-run-trigger {
+        display: inline-grid; place-items: center; box-sizing: border-box; min-block-size: 36px;
+        padding-inline: 10px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+        border-radius: 999px; background: transparent; color: inherit; font: inherit; cursor: pointer;
       }
-      .dsh-run-stop > summary::-webkit-details-marker { display: none; }
-      .dsh-run-stop > summary:hover, .dsh-run-stop[open] > summary { background: #8882; }
-      .dsh-run-stop > div {
+      .dsh-run-trigger { inline-size: 36px; padding: 0; }
+      .dsh-run-trigger:hover, .dsh-run-trigger[aria-expanded=true] { background: #8882; }
+      .dsh-run-trigger:disabled { opacity: .6; cursor: wait; }
+      .dsh-run-stop { position: relative; flex: none; }
+      .dsh-run-menu, .dsh-run-feedback {
         position: absolute; z-index: 25; inset-inline-start: 0; inset-block-end: calc(100% + 8px);
-        min-inline-size: 210px; padding: 8px; border: 1px solid #8885; border-radius: 12px;
-        background: var(--surface-elevated, #232d41); color: var(--fg-primary, #edf2ff);
-        box-shadow: 0 10px 28px #0005;
+        min-inline-size: 160px; box-sizing: border-box; margin: 0; padding: 6px;
+        border: 1px solid #8885; border-radius: 10px; background: var(--surface-elevated, #232d41);
+        color: var(--fg-primary, #edf2ff); box-shadow: 0 8px 24px #0004;
       }
-      .dsh-run-pause .dsh-run-stop > div { inset-inline: auto 0; inset-block: calc(100% + 8px) auto; }
-      .dsh-run-stop button {
-        display: block; width: 100%; padding: 8px 10px; text-align: start; border: 0;
-        border-radius: 6px; background: transparent; color: inherit; cursor: pointer;
+      .dsh-run-menu button {
+        display: block; width: 100%; padding: 9px 10px; text-align: start; border: 0;
+        border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer;
       }
-      .dsh-run-stop button:hover { background: #8883; }
-      .dsh-run-stop button:disabled { opacity: .55; cursor: wait; }
-      .dsh-run-stop button[data-immediate] { color: #ffabab; }
-      .dsh-run-stop p { margin: 4px 10px; font-size: 12px; }
+      .dsh-run-menu button:hover, .dsh-run-menu button:focus-visible { background: #8883; }
+      .dsh-run-menu button[data-immediate] { color: #ffabab; }
+      .dsh-run-feedback { padding: 8px 11px; width: max-content; max-width: min(320px, 65vw); font-size: 13px; }
       [data-conversation-content]:has(> .dsh-run-pause) > :not(.dsh-run-pause) { visibility: hidden; }
       .dsh-run-pause {
-        position: absolute; z-index: 50; inset: 0; display: grid; place-items: center;
-        padding: clamp(16px, 4vw, 56px); overflow: auto; box-sizing: border-box;
-        color: #edf2ff; background: #131e32;
+        --review-paper: #fbf2e4;
+        --review-ink: #2e211c;
+        --review-muted: #6a4537;
+        --review-line: #dac8b1;
+        --review-red: #a02517;
+        position: absolute; z-index: 50; inset: 0; display: grid; padding: clamp(8px, 1vw, 20px);
+        overflow: auto; box-sizing: border-box; color: var(--review-ink);
+        background: #f1e6d5; color-scheme: light;
       }
       .dsh-run-pause form {
-        box-sizing: border-box; width: min(100%, 720px); padding: clamp(16px, 3vw, 32px);
-        border: 1px solid #7083a66b; border-radius: 18px; background: #1d2a43;
+        display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+        box-sizing: border-box; min-inline-size: 0; min-block-size: 300px; margin: 0;
+        border: 1px solid var(--review-line); border-radius: 14px; background: var(--review-paper);
+        container-type: inline-size;
       }
-      .dsh-run-pause header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-      .dsh-run-pause h2 { margin: 0; font-size: clamp(20px, 3vw, 28px); }
-      .dsh-run-pause label { display: block; margin: 20px 0 8px; color: #bccae1; }
-      .dsh-run-pause textarea {
-        box-sizing: border-box; display: block; width: 100%; min-height: 122px;
-        max-height: 45vh; resize: vertical; border: 1px solid #7083a682; border-radius: 10px;
-        padding: 12px; background: #111d32; color: inherit; font: inherit; line-height: 1.65;
+      .dsh-run-pause header {
+        display: grid; grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center; gap: clamp(8px, 1.5cqi, 24px);
+        padding: clamp(12px, 1.8cqi, 30px); border-bottom: 1px solid var(--review-line);
       }
-      .dsh-run-pause footer { display: flex; justify-content: end; margin-top: 16px; }
+      .dsh-run-title { min-inline-size: 0; container-type: inline-size; }
+      .dsh-run-title h2 {
+        margin: 0; color: var(--review-red); font-size: min(40px, 2.95cqi);
+        font-weight: 800; line-height: 1.25; white-space: nowrap;
+      }
+      .dsh-run-pause .dsh-run-stop { color: var(--review-muted); }
+      .dsh-run-pause .dsh-run-menu, .dsh-run-pause .dsh-run-feedback {
+        inset-inline: auto 0; inset-block: calc(100% + 8px) auto;
+        border-color: var(--review-line); background: var(--review-paper); color: var(--review-ink);
+      }
+      .dsh-run-pause .dsh-run-menu button[data-immediate] { color: var(--review-red); }
+      .dsh-run-content {
+        display: flex; flex-direction: column; min-block-size: 0; gap: 8px;
+        padding: clamp(12px, 1.8cqi, 28px);
+      }
+      .dsh-run-pause label { color: var(--review-muted); font-size: 15px; font-weight: 600; }
+      .dsh-run-pause form .dsh-run-content textarea,
+      .dsh-run-pause form .dsh-run-signature {
+        box-sizing: border-box; display: block; width: 100%; min-width: 0;
+        border: 1px solid var(--review-line); border-radius: 9px;
+        padding: clamp(10px, 1.2cqi, 18px); background: #f6ead8 !important;
+        color: var(--review-ink) !important; -webkit-text-fill-color: var(--review-ink) !important;
+        font: inherit; font-size: clamp(16px, 1.3vw, 22px); line-height: 1.65;
+      }
+      .dsh-run-pause form .dsh-run-content textarea { flex: 1; min-height: 0; resize: none; }
+      .dsh-run-pause form .dsh-run-signature { background: var(--review-paper) !important; }
+      .dsh-run-signature::placeholder { color: var(--review-muted); -webkit-text-fill-color: var(--review-muted); }
+      .dsh-run-pause :is(textarea, input, button):focus-visible { outline: 2px solid var(--review-red); outline-offset: 3px; }
+      .dsh-run-pause footer {
+        display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end;
+        gap: clamp(8px, 1.5cqi, 22px); padding: 0 clamp(12px, 1.8cqi, 28px) clamp(12px, 1.8cqi, 28px);
+      }
+      .dsh-run-pause footer label { display: block; margin-block-end: 6px; }
       .dsh-run-pause footer button {
-        border: 0; border-radius: 8px; padding: 10px 16px; background: #bfd5ff;
-        color: #101e39; font: inherit; font-weight: 650; cursor: pointer;
+        border: 1px solid #a02517; border-radius: 8px; padding: 10px clamp(8px, 1.3cqi, 20px); background: #a02517;
+        min-height: 44px; align-self: end;
+        color: #fffdfa; font: inherit; font-weight: 700; cursor: pointer;
       }
-      .dsh-run-pause footer button:disabled { opacity: .65; cursor: wait; }
-      .dsh-run-pause [role=alert] { color: #ffabab; }
+      .dsh-run-pause footer button:hover:enabled { background: #832015; }
+      .dsh-run-pause footer button:disabled {
+        background: #e8ded2; color: #75665f;
+        border-color: var(--review-line); cursor: not-allowed;
+      }
+      .dsh-run-pause [role=alert] { margin: 0; color: var(--review-red); }
     `;
 
-    async function postRunControl(payload) {
+    async function postRunControl(action, sessionId, id, signature) {
       var res = await fetch(RUN_CONTROL_URL, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-dsh-run-control': '1' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ action: action, sessionId: sessionId, id: id, signature: signature }),
       });
       var result = await res.json();
       if (!res.ok || !result.ok) throw new Error(result.error || '运行控制请求失败');
       return result;
     }
 
-    function RunStopButton() {
+    function useRunControlSession(scopedId) {
+      var list = engService('sessions')?.list;
+      var subscribe = React.useCallback(listener => list?.subscribe?.(listener) ?? (() => {}), [list]);
+      return React.useSyncExternalStore(subscribe, () => {
+        var rows = list?.getSnapshot?.()?.byId ?? {};
+        var id = scopedId || Object.keys(rows).find(key => rows[key]?.retainedBy?.mainView > 0) || engCurrentSessionId();
+        var row = rows[id];
+        return (row?.projectionValues?.agentPreset ?? row?.agentPreset) === 'engineering' ? id : null;
+      }, () => null);
+    }
+
+    function RunStopButton({ sessionId }) {
+      var [open, setOpen] = useState(false);
       var [busy, setBusy] = useState(false);
       var [status, setStatus] = useState('');
       var menu = useRef(null);
+      var trigger = useRef(null);
+      var feedbackVisible = useRef(false);
+      var hasPopup = open || !!status;
+
+      useEffect(function () {
+        if (!hasPopup || !menu.current) return;
+        var doc = menu.current.ownerDocument;
+        function dismiss() {
+          feedbackVisible.current = false;
+          setOpen(false);
+          setStatus('');
+        }
+        function closeOutside(event) {
+          if (!menu.current?.contains(event.target)) dismiss();
+        }
+        function escape(event) {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          dismiss();
+          if (open) trigger.current?.focus();
+        }
+        doc.addEventListener('pointerdown', closeOutside, true);
+        doc.addEventListener('focusin', closeOutside, true);
+        doc.addEventListener('keydown', escape, true);
+        return function () {
+          doc.removeEventListener('pointerdown', closeOutside, true);
+          doc.removeEventListener('focusin', closeOutside, true);
+          doc.removeEventListener('keydown', escape, true);
+        };
+      }, [hasPopup, open]);
+
+      useEffect(function () {
+        if (busy || !status) return;
+        var timer = setTimeout(() => setStatus(''), 4000);
+        return function () { clearTimeout(timer); };
+      }, [status, busy]);
 
       async function stop(action) {
+        if (busy) return;
+        setOpen(false);
         setBusy(true);
-        setStatus(action === 'immediate' ? '正在停止…' : '正在发送收尾通知…');
+        feedbackVisible.current = true;
+        setStatus(action === 'immediate' ? '正在强行终止任务…' : '正在发送收尾通知…');
         try {
-          var result = await postRunControl({ action: action });
+          var result = await postRunControl(action, sessionId);
+          if (!feedbackVisible.current) return;
           if (action === 'immediate') {
-            setStatus(result.failed
-              ? '停止已下发，部分会话未能确认结束'
-              : '立即停止完成（' + result.active + ' 个运行中的会话）');
+            setStatus(result.failed ? '强行终止已下发，部分会话未能确认结束' : '强行终止任务已完成（首次终止时有 ' + result.active + ' 个运行中的会话）');
           } else {
             var message = result.sent ? '已向 ' + result.sent + ' 个会话发送收尾通知'
               : result.alreadySent ? '运行中的会话已收到收尾通知' : '没有可通知的运行中会话';
@@ -7455,47 +7552,49 @@ window.__ModuleLoader__.load({
             setStatus(message);
           }
         } catch (error) {
-          setStatus(error.message || '运行控制请求失败');
+          if (feedbackVisible.current) setStatus(error.message || '运行控制请求失败');
         } finally {
           setBusy(false);
         }
       }
 
-      return h('details', {
-        className: 'dsh-run-stop', ref: menu,
-        onBlur: function (event) {
-          if (!busy && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
-            event.currentTarget.open = false;
-          }
+      return h('div', { className: 'dsh-run-stop', ref: menu },
+        h('button', {
+          type: 'button', className: 'dsh-run-trigger', ref: trigger, disabled: busy,
+          title: '全局停止', 'aria-label': '全局停止', 'aria-expanded': open,
+          onClick: () => { setStatus(''); setOpen(value => !value); },
         },
-        onKeyDown: function (event) {
-          if (event.key === 'Escape' && menu.current.open) {
-            event.stopPropagation();
-            menu.current.open = false;
-            menu.current.querySelector('summary').focus();
-          }
-        },
-      },
-      h('summary', { title: '全局停止', 'aria-label': '全局停止' },
-        h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true },
-          h('rect', { x: 3, y: 3, width: 10, height: 10, rx: 2, fill: 'currentColor' }))),
-      h('div', null,
-        h('button', { type: 'button', disabled: busy, onClick: () => stop('safe') }, '安全停止'),
-        h('button', { type: 'button', disabled: busy, 'data-immediate': '', onClick: () => stop('immediate') }, '立即停止'),
-        status ? h('p', { role: 'status' }, status) : null));
+          h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true },
+            h('rect', { x: 3, y: 3, width: 10, height: 10, rx: 2, fill: 'currentColor' }))),
+        open ? h('div', { className: 'dsh-run-menu' },
+          h('button', { type: 'button', onClick: () => stop('safe') }, '安全终止任务'),
+          h('button', { type: 'button', 'data-immediate': '', onClick: () => stop('immediate') }, '强行终止任务')) : null,
+        !open && status ? h('p', { className: 'dsh-run-feedback', role: 'status' }, status) : null);
+    }
+
+    function RunControlButtons(props) {
+      var sessionId = useRunControlSession(props.sessionId);
+      return sessionId ? h(RunStopButton, { key: sessionId, sessionId: sessionId }) : null;
     }
 
     function RunPauseForm({ pause, sessionId, onConfirmed }) {
       var [text, setText] = useState(pause.text);
+      var [signature, setSignature] = useState('');
       var [busy, setBusy] = useState(false);
       var [error, setError] = useState('');
+      var name = signature.trim();
+      // Match the host check so the button only enables for a usable signature.
+      var valid = name.length <= 80 && /^\p{L}[\p{L}\p{M}]*(?:[ .·'’-]+\p{L}[\p{L}\p{M}]*)*\.?$/u.test(name);
+      var heading = useRef(null);
+      useEffect(function () { heading.current?.focus({ preventScroll: true }); }, []);
 
       async function confirm(event) {
         event.preventDefault();
+        if (!valid || busy) return;
         setBusy(true);
         setError('');
         try {
-          await postRunControl({ action: 'confirm', sessionId: sessionId, id: pause.id });
+          await postRunControl('confirm', sessionId, pause.id, name);
           onConfirmed(pause.id);
         } catch (failure) {
           setError(failure.message || '确认失败，请重试');
@@ -7504,25 +7603,41 @@ window.__ModuleLoader__.load({
         }
       }
 
-      return h('section', { className: 'dsh-run-pause', 'aria-labelledby': 'dsh-run-pause-title' },
+      return h('section', { className: 'dsh-run-pause', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'dsh-run-pause-title' },
         h('form', { onSubmit: confirm },
-          h('header', null, h('h2', { id: 'dsh-run-pause-title' }, pause.title), h(RunStopButton)),
-          h('label', { htmlFor: 'dsh-run-pause-text' }, '任务已暂停 · 可编辑说明'),
-          h('textarea', { id: 'dsh-run-pause-text', value: text, onChange: event => setText(event.target.value) }),
-          error ? h('p', { role: 'alert' }, error) : null,
-          h('footer', null, h('button', { type: 'submit', disabled: busy }, '我已确认 / yes'))));
+          h('header', null,
+            h('div', { className: 'dsh-run-title' },
+              h('h2', { id: 'dsh-run-pause-title', ref: heading, tabIndex: -1 }, pause.title)),
+            h(RunStopButton, { sessionId: sessionId })),
+          h('div', { className: 'dsh-run-content' },
+            h('label', { htmlFor: 'dsh-run-pause-text' }, '任务已暂停 · 可编辑说明'),
+            h('textarea', { id: 'dsh-run-pause-text', value: text, onChange: event => setText(event.target.value) }),
+            error ? h('p', { role: 'alert' }, error) : null),
+          h('footer', null,
+            h('div', null,
+              h('label', { htmlFor: 'dsh-run-signature' }, '签名'),
+              h('input', {
+                id: 'dsh-run-signature', className: 'dsh-run-signature', type: 'text', maxLength: 80,
+                placeholder: '请输入你的名字', autoComplete: 'off', required: true, value: signature,
+                onChange: event => setSignature(event.target.value),
+              })),
+            h('button', { type: 'submit', disabled: !valid || busy }, '我已确认 / yes'))));
     }
 
     function RunPauseOverlay() {
+      var sessionId = useRunControlSession();
       var [pending, setPending] = useState(null);
       var confirmed = useRef(null);
       useEffect(function () {
+        if (!sessionId) {
+          setPending(null);
+          return;
+        }
         var controller = new AbortController();
         var timeout;
         async function poll() {
-          var sessionId = engCurrentSessionId();
           try {
-            var body = sessionId && Array.from(document.querySelectorAll('[data-conversation-content][data-conversation-session]'))
+            var body = Array.from(document.querySelectorAll('[data-conversation-content][data-conversation-session]'))
               .find(element => element.getAttribute('data-conversation-session') === sessionId && element.getClientRects().length);
             if (!body) {
               setPending(null);
@@ -7531,33 +7646,33 @@ window.__ModuleLoader__.load({
             var res = await fetch(RUN_CONTROL_URL + '?sessionId=' + encodeURIComponent(sessionId), {
               signal: controller.signal, cache: 'no-store',
             });
-            if (!res.ok || controller.signal.aborted || !body.isConnected || sessionId !== engCurrentSessionId()) return;
-            var result = await res.json();
-            if (controller.signal.aborted) return;
-            var pause = result.pause;
+            if (!res.ok) return;
+            var { pause } = await res.json();
+            if (controller.signal.aborted || !body.isConnected) return;
             setPending(current => !pause || pause.id === confirmed.current ? null
               : current?.pause.id === pause.id && current.body === body ? current : { pause, body, sessionId });
           } catch (error) {
-            // Keep the waiting panel visible across a transient host disconnection.
+            // Preserve the current panel when the connection briefly drops.
           } finally {
             if (!controller.signal.aborted) timeout = setTimeout(poll, 550);
           }
         }
         poll();
         return function () { controller.abort(); clearTimeout(timeout); };
-      }, []);
+      }, [sessionId]);
 
-      return h(React.Fragment, null, h('style', null, RUN_CONTROL_CSS), pending && pending.body.isConnected
-        ? require('react-dom').createPortal(h(RunPauseForm, {
-          key: pending.pause.id,
-          pause: pending.pause,
-          sessionId: pending.sessionId,
-          onConfirmed: function (id) {
-            confirmed.current = id;
-            setPending(current => current?.pause.id === id ? null : current);
-          },
-        }), pending.body)
-        : null);
+      return h(React.Fragment, null, h('style', null, RUN_CONTROL_CSS),
+        sessionId && pending?.sessionId === sessionId && pending.body.isConnected
+          ? require('react-dom').createPortal(h(RunPauseForm, {
+            key: pending.pause.id,
+            pause: pending.pause,
+            sessionId: sessionId,
+            onConfirmed: function (id) {
+              confirmed.current = id;
+              setPending(current => current?.pause.id === id ? null : current);
+            },
+          }), pending.body)
+          : null);
     }
 
     function apply(ctx) {
@@ -7567,7 +7682,7 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('conversation.input.left', function () {
         return ctx.slots.register(
           { name: 'conversation.input.left', id: 'dsh-global-stop', order: 0, label: '全局停止' },
-          RunStopButton,
+          RunControlButtons,
         );
       });
       ctx.slots.inject('shell.overlay', function () {

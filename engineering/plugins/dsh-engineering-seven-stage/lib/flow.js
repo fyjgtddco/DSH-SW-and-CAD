@@ -82,6 +82,40 @@ const unfinished = s => memberRoles.filter(r =>
 const objections = new Set(['hard', 'unknown', 'condition', 'preference', 'unsupported']);
 const serious = x => ['hard','unknown'].includes(x.kind);
 const own = (obj, key) => Object.hasOwn(obj, key);
+
+/**
+ * ══ 【BUG-1 修复 · 现场 2026-11-29 / 2026-11-30】豁免判据的唯一出口 ══════════
+ *
+ * 现场（两次不同任务，同一根因）：
+ *   · 2026-11-28：frame 写「无需**新**检索」，旧正则 /无需(发布)?检索/ 认不出 → 白搜一轮；
+ *   · 2026-11-29：frame 写「不依赖外部检索」/「本步不涉及外部资料」，
+ *     语义完全等价，但四个字「无需检索」没出现 → 照样被派检索工单。
+ *   BUG记录.md 里写得最准：「豁免判定依赖 searchTopic 里出现精确四字"无需检索"；
+ *   语义相同的措辞无效」。这是**让模型去适配正则**，方向就是错的。
+ *
+ * 修法（三件事一起做，缺一条都不算修好）：
+ *   ① 措辞面放宽到"人话"：否定词 + 少量修饰 + 检索类名词，任意组合都能认；
+ *      并且补上「不依赖 / 不涉及 / 无（需）/ 免 / 跳过 / 不做」这几种等价说法；
+ *   ② 判定面不止 searchTopic：noSearchReason（planner 或 knowledge 写的理由）
+ *      与 frame 的 decision/boundaries 也一起看 —— 理由写在那儿同样成立；
+ *   ③ 两处调用（nextAction.ready 与 submit 门禁）共用**这一个函数**，
+ *      避免"一处放宽、一处没放宽"再次造成互斥死锁（这正是 step 1.5 的教训）。
+ *
+ * 判据只决定"要不要检索"，**不决定"能不能交卷"** —— 交卷仍要 noSearchReason，
+ * 所以放宽措辞不会削弱证据要求（这条边界不能动）。
+ */
+const NO_SEARCH_RE = /(?:无需|无须|不需|不用|不必|不需要|不须|毋须|免于|免|跳过|不做|取消|不涉及|不依赖|不引用|不查阅)[^。；;！!？?\n]{0,12}(?:检索|搜索|检索工单|外部资料|外部来源|外部文献|外部信息|网上|联网|资料检索|文献检索|查文献|查资料)/;
+/** 反向排除：「不需要检索**结论**」之类是在说别的，这里按"没有该字样"处理即可。 */
+export function declaresNoSearch(...texts) {
+  return texts.some(t => {
+    const v = String(t ?? '');
+    if (!v) return false;
+    return NO_SEARCH_RE.test(v);
+  });
+}
+/** 从 frame 的三个字段里取"本步是否声明无需检索"。唯一判定入口。 */
+export const frameNoSearch = frame => declaresNoSearch(
+  frame?.searchTopic, frame?.decision, frame?.boundaries, frame?.noSearchReason);
 /**
  * 校验一个"非空字符串"字段。
  *
@@ -242,6 +276,59 @@ const actorRole = (s, a) => {
   if (a.id === s.planner && a.parent === s.root) return 'planner';
   return roles.find(r => a.id === s.members[r] && a.parent === s.planner);
 };
+
+/**
+ * ══ 【BUG-1 修复 · 现场 2026-11-29】角色唯一性：一个会话只能持有一个角色 ══════
+ *
+ * 现场（报告 BUG-1，严重度「高」）：
+ *   「同一个物理会话被绑定为 planner，同时又用来提交 review/design 结果」，
+ *   于是「反驳须独立执行」的不变量被破坏 —— design 与 review 的产出可能
+ *   出自同一个会话，等于自己给自己盖章。用户原话：
+ *   「你套用了主对话的上下文，但你的身份本来就是子代理」。
+ *
+ * 这里必须先说清一件事（避免修错方向）：
+ *   光靠 sessionId 相等**查不出**这类事故 —— 我核过 20261129 / 20261128 两份
+ *   状态的 records 与 log，planner=d4752af4… 名下的动作只有
+ *   frame/commit/yield/end/propose_rooms，review/design/knowledge 各自
+ *   是自己的 sessionId，**没有真正的一号两用记录**。
+ *   现场真正发生的是【上下文/身份串台】：续接会话拿着 planner 的上下文去干
+ *   review 的活，或者反过来被当成 planner 投递。它不会在日志里留下
+ *   "同一 id 两角色"的痕迹，只会在模型行为上表现出"我既是又像"。
+ *
+ * 所以正确的防线是两段式的：
+ *   ① **事前**（bind/attach/recover）：同一 sessionId 不得占两个角色 ——
+ *      这是能真正拦在入口的硬判据，也是报告建议的"不一致时拒绝投递"；
+ *   ② **事中**（每个动作）：activeRolesOf 给出该会话当前的全部角色，
+ *      长度 >1 本身就是事故信号，必须显式报出来，而不是静默挑一个。
+ *      （actorRole 的返回值是按 root→planner→worker 顺序 find 的第一个，
+ *       一旦真的重叠，它会"安静地"选一个，正是最难查的那种。）
+ */
+export function sessionRoleConflicts(s) {
+  const seen = new Map();
+  const add = (sid, role) => {
+    if (!sid) return;
+    const k = String(sid);
+    if (!seen.has(k)) seen.set(k, []);
+    if (!seen.get(k).includes(role)) seen.get(k).push(role);
+  };
+  add(s?.root, 'root');
+  add(s?.planner, 'planner');
+  for (const r of roles) add(s?.members?.[r], r);
+  for (const r of roles) add(s?.childForRole?.[r], r);
+  return [...seen.entries()]
+    .filter(([, rs]) => rs.length > 1)
+    .map(([sid, rs]) => ({sessionId:sid, roles:rs}));
+}
+/** 该会话在本任务里占用的全部角色（用于"多个角色"事故的显式报错）。 */
+const activeRolesOf = (s, a) => {
+  const out = [];
+  if (a.id === s.root && a.parent === null) out.push('root');
+  if (a.id === s.planner && a.parent === s.root) out.push('planner');
+  for (const r of roles) {
+    if (a.id === s.members[r] || a.id === s.childForRole[r]) out.push(r);
+  }
+  return [...new Set(out)];
+};
 const evidenceWait = (s, reason) => {
   s.phase = 'evidence_wait';
   s.waitReason = reason;
@@ -384,6 +471,37 @@ const bodyRef = (x, part, step) => x ? {
   ...(x.cadSpecHash ? {cadSpecHash:x.cadSpecHash,geometry:'read {step:"7.12",part:"cadSpec"}'} : {}),
   body: 'read {step:"' + step + '", part:"' + part + '"}',
 } : null;
+
+/**
+ * ══ 【BUG-8 修复 · 现场 2026-11-29】字数口径必须只有一种 ══════════════════════
+ *
+ * 现场：`status.contentChars` 与 `read.total` 从 3.3 连续不一致到 6.12，
+ *   报告推测"一处按 UTF-8 字节、一处按字符统计"。
+ *   实测**不是字节/字符的问题**，而是**数了两个不同的东西**：
+ *     · contentChars = String(x.content).length —— 只数【正文】；
+ *     · read.total   = 该 part 序列化成 JSON 后的长度 ——
+ *       包含 id / revision / sources / gaps / evidence 这些**外壳**。
+ *   中文任务里正文之外的归档元数据很可观（几十条 sources/gaps），
+ *   于是 total 比 contentChars 大几百到几千，看起来就像"口径不一致"。
+ *
+ * 为什么不能把 total 改成只数正文：offset/limit 是**按实际被分页的那段文本**
+ *   计算的，total 必须是那段文本的长度，否则续读会错位（这是硬约束）。
+ *
+ * 修法：两个数都保留，但各自带上单位/对象说明，并**额外给出可直接对比的量**：
+ *   · total        —— 本次分页文本的总长（JSON 外壳 + 正文），offset/limit 以它为准；
+ *   · contentChars —— 同一段文本里【正文】的字符数（与 status.contentChars 同源）；
+ *   · unit         —— 明确写 'chars'（UTF-16 码元），杜绝"字节/字符"的猜测。
+ * 这样"两个数对不上"从**缺陷**变成**可解释的差异**，读闸与 status 也能对账。
+ */
+const charUnit = 'chars';
+/** 从 part 值里取正文长度（与 bodyRef 的 contentChars 同源）。 */
+const contentCharsOf = v => {
+  if (v && typeof v === 'object' && !Array.isArray(v) && typeof v.content === 'string') {
+    return v.content.length;
+  }
+  if (typeof v === 'string') return v.length;
+  return null;
+};
 
 function workPacket(s, role) {
   const job = s.jobs[role];
@@ -566,8 +684,8 @@ function nextActionOf(s, role) {
         //   与"本步不该检索"直接矛盾，是本次死锁的入口之一。
         // 口径：豁免生效时给 ready-to-submit，并明确告诉它要走 noSearchReason。
         const declaredTopic = String(s.slot?.frame?.searchTopic ?? '');
-        const exempt = /(无需|不需要|不用|不必|免)[^。；;\n]{0,8}检索/.test(declaredTopic)
-          || /(无需|不需要|不用|不必)[^。；;\n]{0,10}(外部|资料|来源|文献)/.test(declaredTopic);
+        // 【BUG-1 修复】判定统一走 frameNoSearch（措辞放宽 + 多字段），不再各处抄正则。
+        const exempt = frameNoSearch(s.slot?.frame);
         gate = exempt
           ? {state:'ready-to-submit', noSearch:true, hits:0, searchRuns:0,
              message:'本步已声明「无需检索」：可直接 submit（sources:[]），'
@@ -861,6 +979,19 @@ function view(s, role) {
     //   两次 status 的 revision 相同才可当作"没变"。
     observedAt: Date.now(),
     members: s.members, ready:validReady(s), progress:{done:s.records.length,total:steps.length},
+    // ══ 【BUG-11 修复】缺岗必须一眼可见 ══════════════════════════════════════
+    // 现场：recover planner 之后 members={}，status 里只有一个空对象，
+    //   调用方看不出"这是需要补建工人"还是"本来就还没 bind"，
+    //   于是要么干等、要么重新 fork planner（引发多大脑并存）。
+    // 口径：把"哪些岗位还没有会话"直接算出来并附一句可执行指引。
+    ...(() => {
+      const missing = roles.filter(r => !s.members[r]);
+      if (!missing.length) return {};
+      return {workerRecoveryRequired: missing,
+        workerRecoveryNote: '以下分析岗位当前没有可用会话：' + missing.join('、')
+          + '。由 root 执行 recover {role:"workers"} 补建后它们才会收到工作单；'
+          + '在此之前流程不会前进（这不是卡死，是有意断点）。'};
+    })(),
     // ══ 【BUG-012 / BUG-019 修复 · 现场 2026-11-26】提交判据必须一眼可读 ══
     // 现场：planner 依据 current.knowledge / current.review 字段判断"还没提交"，
     //   于是在 knowledge 早已 submit 之后仍反复催办 —— 全程累计约 10 次，
@@ -1162,7 +1293,14 @@ function dispatchMatrix(s) {
     const job = s.jobs[r];
     return {role:r, bound:!!s.members[r], jobId:job?.id ?? null, step:job?.step ?? null,
       state:s.failures[r] ? 'failed' : s.ended[r] ? 'ended' : job ? 'working' : 'idle',
-      needsSearch:r === 'knowledge' && !!job && !(job.searches ?? []).length};
+      // ══ 【BUG-1 修复 · 现场 2026-11-29】needsSearch 必须认 frame 的豁免声明 ══
+      // 现场：step 1.1 的 frame 已写「无需检索」并给了 noSearchReason，
+      //   dispatch 仍把 knowledge 标成 needsSearch=true，于是插件继续向 root
+      //   派检索工单 —— 该豁免的步骤白跑一轮 web_search。
+      // 根因：这里只看「有没有 searches 记录」，完全没有读 frame 的豁免声明。
+      // 修法：与 submit 门禁同一口径（frameNoSearch），声明豁免即 needsSearch=false。
+      needsSearch:r === 'knowledge' && !!job && !(job.searches ?? []).length
+        && !frameNoSearch(s.slot?.frame)};
   });
 }
 
@@ -1316,8 +1454,7 @@ export function openFlow(stateDir) {
         //   · 同时认 不需要/不用/不必/免 这几种等价说法；
         //   · 也认"不涉及外部资料"这类等效表达。
         //   宁可宽松：豁免仍要求 blocking gap 说明理由，宽松不会削弱证据要求。
-        const noSearchDeclared = /(无需|不需要|不用|不必|免)[^。；;\n]{0,8}检索/.test(topic)
-          || /(无需|不需要|不用|不必)[^。；;\n]{0,10}(外部|资料|来源|文献)/.test(topic);
+        const noSearchDeclared = frameNoSearch(s.slot?.frame);
         if (noSearchDeclared) {
           const gaps0 = parseGaps(data.gaps);
           const srcs0 = list(data.sources, 'sources');
@@ -1776,6 +1913,28 @@ export function openFlow(stateDir) {
           + '，本任务的 planner=' + JSON.stringify(s.planner) + '。'
           + '正确做法：planner 用 subagent_fork 建二级会话，由那个子会话自己调用 bind。');
       }
+      // ══ 【BUG-1 修复 · 入口硬闸】同一会话不得占两个角色 ══════════════════
+      // 现场（报告 BUG-1）：一个会话同时被当成 planner 与 review/design 用，
+      //   "独立复审"因此形同虚设。这里在**绑定的那一刻**就拒绝，
+      //   而不是等它跑完 63 步再从日志里发现（那时产物已不可信）。
+      // 判据：该会话已经占用【除本次申请的角色之外】的任何角色 → 拒绝。
+      //   注意已通过 alreadyMine 的幂等分支在上面就返回了，所以走到这里
+      //   说明它要么没绑过、要么想绑第二个角色 —— 后者必须拒。
+      const held = activeRolesOf(s, a).filter(r => r !== role2);
+      if (held.length) {
+        const e = new Error('SESSION_ROLE_CONFLICT: 会话 ' + JSON.stringify(a.id)
+          + ' 已经担任 ' + JSON.stringify(held) + '，不能再绑定 ' + JSON.stringify(role2) + '。'
+          + '\n七阶段要求【知识 / 设计 / 复审】三个角色由三个互不相同的会话独立承担，'
+          + '尤其复审必须独立于设计 —— 同一个会话兼任两职，'
+          + '等于自己给自己的结论盖章，复审的证据价值为 0。'
+          + '\n正确做法：由 planner 为 ' + role2 + ' 单独 fork 一个新的二级子会话，'
+          + '让【那个新会话】来 bind。');
+        e.code = 'SESSION_ROLE_CONFLICT';
+        e.sessionId = a.id;
+        e.heldRoles = held;
+        e.attemptedRole = role2;
+        throw e;
+      }
       if (s.phase !== 'setup') {
         throw Error('ROLE_BIND_DENIED: bind 只在 setup 阶段受理，当前 phase=' + s.phase
           + '（三角色已绑定完毕并进入流程）。若你确实已绑定，直接用 action=status 继续；'
@@ -1886,8 +2045,18 @@ export function openFlow(stateDir) {
         const text = String(value ?? '');
         const start = Math.min(off, text.length);
         const end = Math.min(text.length, start + lim);
+        // 【BUG-8 修复】total 是"本次分页文本"的长度（offset/limit 以它为准），
+        // 同时给出 contentChars / unit，让调用方能把它与 status.contentChars 对上账。
+        const cc = contentCharsOf(value);
         return {total:text.length, offset:start, limit:lim,
-          nextOffset: end < text.length ? end : null, content:text.slice(start, end)};
+          nextOffset: end < text.length ? end : null, content:text.slice(start, end),
+          unit:charUnit,
+          contentChars: cc === null ? null : cc,
+          note: cc === null ? undefined
+            : ('total 是本次分页文本（含 id/sources/gaps 等外壳）的长度；'
+               + 'contentChars 是同一段文本里【正文】的字符数 —— '
+               + '两者本就不同对象，不是口径不一致（BUG-8）。'
+               + '续读请以 offset/nextOffset/total 为准。')};
       };
       // 规则只发一次（launch 的 prompt），但要保留一个可重读的入口。
       if (wantedPart === 'rules') return {part:'rules', ...slice(spec.crossCutting)};
@@ -1966,6 +2135,32 @@ export function openFlow(stateDir) {
           parts:Object.fromEntries(Object.entries(parts).map(([k,v]) => [k, JSON.stringify(v).length])),
           next:'用 read {step:"' + stepId + '", part:"<上面的键名>"} 取正文；'
             + '单次最多 6000 字，超长按返回的 nextOffset 续读。'};
+      }
+      // ══ 【BUG-4 修复 · 现场 2026-11-29】未提交步的 outputs 要单独说清 ══════
+      // 现场：design 在 step 7.12 记录「knowledge 读 outputs 被
+      //   UNKNOWN_RECORD_PART 拒绝（当前小步未提交无 outputs）」。
+      // 语义是对的（未提交当然没有产物），但错误码把人引向了错方向：
+      //   UNKNOWN_RECORD_PART 的意思是"**这个 step 根本没有这一部分**"
+      //   （拼错了、或该部分在此步不存在），会让角色以为读法有问题，
+      //   于是反复换 part 名盲试 —— 而真相只是"还没交卷"。
+      // 口径：两种情况分开报，因为处置动作相反：
+      //   · 未提交 → OUTPUTS_NOT_READY：等提交后再读，或改读 slot 面；
+      //   · 真的没有这个 part → UNKNOWN_RECORD_PART（原码不变）。
+      if (!own(parts, wantedPart) && !committed && isCurrent
+          && ['outputs', 'scope', 'basis', 'conditions'].includes(wantedPart)) {
+        const e = new Error('OUTPUTS_NOT_READY: step ' + stepId + ' 还【没有提交】，'
+          + '因此没有 ' + JSON.stringify(wantedPart) + ' 可读。'
+          + '\n这不是"part 名写错"，也不是故障 —— 该字段在 commit 落盘后才有。'
+          + '\n现在可读的是【本小步的进行中材料】：'
+          + (Object.keys(parts).join('、') || '（暂无）') + '。'
+          + '\n正确做法：① 若要引用本步产出，等 review/commit 之后再 read；'
+          + '② 若只是核对已有内容，直接读上面这些 part（frame/knowledge/design/review…）。');
+        e.code = 'OUTPUTS_NOT_READY';
+        e.reason = 'NOT_COMMITTED_YET';
+        e.step = stepId;
+        e.availableParts = Object.keys(parts);
+        e.expectedParams = ['step', 'part', 'offset', 'limit'];
+        throw e;
       }
       // ══ 【2026-11-20 · 可操作性】UNKNOWN_RECORD_PART 必须给 expectedParams ══════
       // 现场：note 让模型"按 error 修正后重试"，而 error 体里没有任何可操作字段，
@@ -3281,6 +3476,30 @@ export function openFlow(stateDir) {
     s.retiredSessions ??= {};
     if (old) s.retiredSessions[old] = true;
     if (role==='planner') {
+      // ══ 【BUG-11 修复 · 现场 2026-11-28/29】换 planner 的后果必须【显式说清】══
+      // 现场（报告 BUG-11，严重度「严重」；两次任务都撞到）：
+      //   QUOTA_EXCEEDED 让 planner 被宿主回收 → root 执行 recover{role:"planner"}
+      //   → 换绑成功，但 status 显示 **members={}**，三个二级角色
+      //   （knowledge/design/review）谱系凭空消失、bound=false；
+      //   紧接着根会话被误标成子代理、编排消息串台、
+      //   续接 planner 的 write/edit/pwsh 全被工具门按"子代理视角"拦住。
+      //   真 root 最后是靠「先 recover planner，再 recover workers」两步才救回来。
+      //
+      // 为什么这里【必须】继续清空 members（不能"顺手保留"）：
+      //   旧 planner 的三个工人会话是**旧 planner 的**子会话。换绑之后它们
+      //   既不在新 planner 的谱系下，也不该继续以"当前工人"的身份发动作 ——
+      //   否则就又回到"两个大脑/两队工人同时推进同一份状态"的老事故。
+      //   所以清空 + 标记退役是正确的，tests/smoke.mjs 也把这一契约写死了
+      //   （先 planner 后 workers 两步恢复）。
+      //
+      // 那 BUG-11 到底错在哪？错在**它一声不响**：
+      //   恢复完直接回一个"成功"，调用方以为可以继续跑，结果三个角色全是 idle、
+      //   没有 job、status 里只说 members={} 而不说"你还要再恢复一次工人"。
+      //   现场因此出现"恢复成功了却推进不动"的死胡同，还触发了身份串台。
+      //
+      // 修法（不改变两步语义，只让它自解释）：
+      //   把"工人已全部退役、必须补建"这件事写进状态，并让 recover 的返回值
+      //   和 status 都明确提示下一步做什么 —— 从"看起来成功了"变成"明确告诉你还差一步"。
       for (const sid of [...Object.values(s.members),...Object.values(s.childForRole)])
         s.retiredSessions[sid] = true;
       s.planner = childId;
@@ -3288,6 +3507,10 @@ export function openFlow(stateDir) {
       s.childForRole = {};
       s.invitations = {};
       s.turns = {};
+      // 【新增】显式记账：本次换 planner 让三个工人槽位全部作废。
+      //   下面 recover{role:"workers"} 正是据此补建（targets 取 members 为空的角色）。
+      s.workerRecoveryRequired = roles.slice();
+      s.plannerRecoveredAt = new Date().toISOString();
     } else {
       // startActivation uses this plugin-generated ID and the verified planner
       // as parent. The actor guard still checks that exact parent on every call.

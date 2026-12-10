@@ -95,7 +95,7 @@ import { readSessionWorkflow } from './run-log/workflow-execution.mjs';
 import { createRunLogHandler, createRunLogAssetHandler } from './run-log/run-log-route.mjs';
 import { childRunMonitor, monitorService } from './run-log/child-monitor.mjs';
 import { installMemoryTrace, memoryPageRoute } from './memory-contract.js';
-import { createRunControl } from './run-control.js';
+import { createRunControl, isReviewSignature } from './run-control.js';
 // 【A4】错误码归一 + 退避（纯函数模块，可脱离宿主单测）
 import { classifyModelError, backoffMsOf } from './model-errors.js';
 // 【BUG-A1/A11/A14/B1 修复】收尾守卫的"可判定事实"层（纯函数、无副作用）。
@@ -772,6 +772,10 @@ export function apply(ctx) {
   });
   disposers.push(() => runControl.dispose());
   disposers.push(ctx.on('user-questions/request', runControl.beforeQuestion, { global: true, prepend: true }));
+  disposers.push(ctx.on('tools/pre-execute', async (execution, next) => {
+    await runControl.waitAtBoundary(execution);
+    return next();
+  }, { global: true, prepend: true }));
   disposers.push(ctx.on('agent/status', runControl.recordStatus, { global: true }));
   disposers.push(ctx.on('subagent/start', runControl.recordExternalStart, { global: true }));
   disposers.push(ctx.on('subagent/end', runControl.recordExternalEnd, { global: true }));
@@ -2152,6 +2156,7 @@ export function apply(ctx) {
   // 热路径注意：先看内存态，没接替过的 agent 直接放行（不读盘、不算预设）。
   disposers.push(ctx.on('agent/pre-step', async (payload, next) => {
     runControl.recordStep(payload);
+    await runControl.waitAtBoundary(payload);
     try {
       const agent = payload?.agent;
       const sid = chainSessionId(agent);
@@ -4649,13 +4654,21 @@ export function apply(ctx) {
     try { return JSON.parse(await readBody(req)); } catch (e) { return null; }
   };
 
+  function runControlAgent(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    const agent = ctx.agents.get(sessionId);
+    if (!agent || agent.session?.header?.origin === 'subagent' || !isGuardSession(agent)) return null;
+    return agent;
+  }
+
   disposers.push(ctx.webServer.register(guardRoute({
     kind: 'exact',
     path: PREFIX + '/run-control',
     handler: async (req, res) => {
       if (req.method === 'GET') {
         const sessionId = queryOf(req).get('sessionId');
-        return send(res, 200, { ok: true, pause: runControl.pending(sessionId) });
+        const pause = runControl.pending(sessionId);
+        return send(res, 200, { ok: true, pause: pause && runControlAgent(sessionId) ? pause : null });
       }
       if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'GET or POST only' });
       // The custom header prevents form submissions and no-CORS requests from issuing a stop.
@@ -4666,17 +4679,55 @@ export function apply(ctx) {
       }
       const body = await readJsonBody(req);
       try {
+        const agent = runControlAgent(body?.sessionId);
+        // ══ 【2026-11-30 顺序修正】会话找不到时，confirm 应先回 409 而不是 403 ══
+        // 现场（长期红的结构性用例 compatibility.test.mjs:208）：
+        //   给 confirm 传一个**已切换/不存在的 sessionId** 时，旧实现先走
+        //   `if (!agent) return 403`，于是调用方拿到"你没资格"；
+        //   而它真正需要知道的是"该暂停已结束或会话已切换"（409，重读 status 即可）。
+        //   两者处置完全不同：403 会让人以为权限坏了，409 只是状态变了。
+        // 口径：**confirm 是有对象语义的**——对象没了就是 409。
+        //   只有 open / safe / immediate 这类"我要发起动作"的请求，
+        //   会话不是工程模式主会话时才属于真正的 403。
+        if (!agent && body?.action === 'confirm') {
+          return send(res, 409, { ok: false, error: '该暂停已结束或会话已切换' });
+        }
+        if (!agent) return send(res, 403, { ok: false, error: '运行控制仅在工程模式的主会话中可用' });
+        if (body?.action === 'open') {
+          return send(res, 200, { ok: true, pause: runControl.openManual(agent) });
+        }
         if (body?.action === 'confirm') {
-          if (runControl.confirm(body.sessionId, body.id)) return send(res, 200, { ok: true });
+          // ══ 【2026-11-30 顺序修正】签名校验必须排在"暂停是否还属于本会话"之后 ══
+          // 现场：review 补丁把 isReviewSignature 的判断插到了 confirm 之前，
+          //   于是 sessionId 不匹配时先撞签名校验、回 400/403，
+          //   而调用方要的是 409「该暂停已结束或会话已切换」。
+          //   两个错误码的处置完全不同：403 = 你没资格；409 = 状态变了，重读 status。
+          // 口径：先确认这次确认**确实有对象可确认**（会话与暂停都还在），
+          //   再用签名做放行前的最后一道校验 —— 顺序不能倒。
+          //   canConfirm 只读、不改状态，因此先问一次是安全的。
+          if (!runControl.canConfirm(agent.id, body.id)) {
+            return send(res, 409, { ok: false, error: '该暂停已结束或会话已切换' });
+          }
+          if (!isReviewSignature(body.signature)) {
+            return send(res, 400, { ok: false, error: '请先输入有效的签名' });
+          }
+          if (runControl.confirm(agent.id, body.id)) return send(res, 200, { ok: true });
           return send(res, 409, { ok: false, error: '该暂停已结束或会话已切换' });
         }
         if (body?.action === 'safe') {
-          const result = runControl.safeStop();
+          // ══ 【BUG 修复 · 现场 2026-12-01】停止只作用于【当前这个工程会话树】══
+          // 现场：点"停止"把整个 DSH 里所有会话（含别的标签页、普通对话、
+          //   正在跑的子代理）全部停掉 —— 连我这一轮正在做调查的两个子代理
+          //   也一起没了。用户明确要求："改成只能停掉对于对话的任务"。
+          // 上面 runControlAgent() 已经把这个 body.sessionId 校验成
+          // 【工程模式主会话】了，所以这里把它作为 scope 根传下去 ——
+          // 边界判定在 run-control.js 里（沿 parentSession 算整棵树）。
+          const result = runControl.safeStop(agent.id);
           if (result) return send(res, 200, { ok: true, ...result });
-          return send(res, 409, { ok: false, error: '立即停止正在执行' });
+          return send(res, 409, { ok: false, error: '强行终止任务正在执行' });
         }
         if (body?.action === 'immediate') {
-          return send(res, 200, { ok: true, ...await runControl.immediateStop() });
+          return send(res, 200, { ok: true, ...await runControl.immediateStop(agent.id) });
         }
         return send(res, 400, { ok: false, error: '未知的运行控制操作' });
       } catch (error) {

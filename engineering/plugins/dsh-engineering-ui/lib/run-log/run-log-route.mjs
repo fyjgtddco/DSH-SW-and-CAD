@@ -133,6 +133,29 @@ const STAGE_NAMES = ['现场与边界', '工件与工艺', '需求与验收', '�
   '骨架与接口', '零件与连接', '整机集成'];
 
 export function projectEngineeringWorkflow(spec, state) {
+  if (state?.schema==='dsh-expert-cards@1') {
+    const cards=Array.isArray(state.cards) ? state.cards : [];
+    const active=state.active?.identity;
+    const finished=state.phase==='approved';
+    const hasStartup=Boolean(state.startupApproval);
+    const phase=finished ? 'ready' : state.phase;
+    const cardStatus=card=>active?.cardId===card.id ? (state.phase==='blocked' ? 'waiting' : 'active')
+      : Object.hasOwn(state.results ?? {},card.id) ? 'complete' : 'pending';
+    const row=(id,title,status,outputs=[])=>({id,title,status,outputs});
+    return {ok:true,expert:true,phase,taskId:state.taskId,revision:Number(state.baselineVersion),
+      analysisError:state.lastError,completed:cards.filter(c=>cardStatus(c)==='complete').length,total:cards.length,
+      current:active ? {id:active.stepId,title:active.cardId==='baseline' ? '任务基线' :
+        cards.find(c=>c.id===active.cardId)?.problem ?? '专家卡',waiting:state.phase==='blocked'} : null,
+      stages:[
+        {id:1,title:'开工审核',steps:[row('1.1','确认任务基线与选卡',hasStartup ? 'complete' :
+          state.phase==='startup_review' ? 'waiting' : 'active')]},
+        {id:2,title:'按卡求解',steps:cards.length ? cards.map((c,i)=>row('2.'+(i+1),c.problem,cardStatus(c),
+          (c.outputs ?? []).map(f=>f.key))) : [row('2','等待确认选卡','pending')]},
+        {id:3,title:'人工审核',steps:[row('3.1','核对专家卡及建模规格',finished ? 'complete' :
+          state.phase==='returned' ? 'revisit' : ['ready_for_review','final_review'].includes(state.phase) ? 'waiting' : 'pending')]}
+      ]
+    };
+  }
   const steps = Array.isArray(spec?.steps) ? spec.steps : [];
   if (!steps.length) return { ok: false, error: '未找到工程流程规格' };
   if (state?.specHash && state.specHash !== spec.sha256) {
@@ -235,12 +258,22 @@ export function createRunLogHandler(deps) {
     if (q.get('view') === 'workflow') {
       const file = workflowFile?.();
       const wf = readSessionWorkflow(file, rootSessionId);
-      const { state } = findState(rootSessionId, stateDirs(), wf?.task_id);
+      let { state } = findState(rootSessionId, stateDirs(), wf?.task_id);
+      if (wf && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(wf.task_id)) {
+        for (const dir of stateDirs()) {
+          try {
+            const candidate=JSON.parse(fs.readFileSync(path.join(dir,wf.task_id+'.expert.json'),'utf8'));
+            if (candidate.schema==='dsh-expert-cards@1' && candidate.root===rootSessionId
+                && candidate.taskId===wf.task_id) { state=candidate; break; }
+          } catch { /* A missing sidecar is normal for an earlier analysis. */ }
+        }
+      }
       const spec = loadSteps(stepsCands(), state?.specHash);
       const analysis = projectEngineeringWorkflow(spec, state);
       const board = wf?.user_choice && readMonitorBoard ? await readMonitorBoard(wf.task_id).catch(() => null) : null;
       const latest = readSessionWorkflow(file, rootSessionId);
-      const execution = projectWorkflowExecution(file, latest?.task_id === wf?.task_id ? latest : null, state, board);
+      const execution = projectWorkflowExecution(file, latest?.task_id === wf?.task_id ? latest : null,
+        analysis.expert ? analysis : state, board);
       try { res.setHeader('cache-control', 'no-store'); } catch (e) {}
       return send(res, 200, { ...analysis, ok: true, analysisError: analysis.error,
         taskId: wf?.task_id ?? analysis.taskId ?? null, execution });

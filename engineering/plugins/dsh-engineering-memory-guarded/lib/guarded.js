@@ -28,6 +28,7 @@ import { dirname, isAbsolute } from 'node:path';
 import { applyChange, candidatePages, directChanges, exportGraph, isResumeOriginal, messageText, needsDimensionIntent, openJournal, readableSummary } from './guarded-memory.js';
 import { apply as installAudit } from './guarded-audit.js';
 import { appendLedgerEntry } from './ledger.js';
+import { apply as installStepMemory } from './step-memory.js';
 
 const TOOL = 'engineering_memory_request';
 
@@ -273,6 +274,7 @@ export class GuardedCompaction extends BasicCompactionEngine {
     this.summarize = this.summarize.bind(this);
 
     ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+      if (ctx.get('engineeringStepMemory')?.manages(agent)) return next();
       const entry = this.#entry(agent);
       const decision = await next();
       if (decision.kind !== 'enter') return decision;
@@ -295,6 +297,7 @@ export class GuardedCompaction extends BasicCompactionEngine {
     });
 
     ctx.on('agent/request', async ({ agent, signal }, next) => {
+      if (ctx.get('engineeringStepMemory')?.manages(agent)) return next();
       const entry = this.#entry(agent);
       await this.#prepare(entry, signal);
       const result = await next();
@@ -319,6 +322,7 @@ export class GuardedCompaction extends BasicCompactionEngine {
 
     if (ctx.tools && typeof ctx.tools.guard === 'function') {
       ctx.tools.guard(exec => {
+        if (exec.agent && ctx.get('engineeringStepMemory')?.manages(exec.agent)) return undefined;
         const entry = exec.agent && this.#sessions.get(exec.agent.session.id);
         if (!entry) return undefined;
         const state = entry.journal.state();
@@ -590,6 +594,7 @@ export class GuardedCompaction extends BasicCompactionEngine {
   }
 
   async compactRegion(start, end, agent, signal) {
+    if (this.ctx.get('engineeringStepMemory')?.manages(agent)) return null;
     const entry = this.#entry(agent);
     if (entry.journal.state().pending) return null;
     const session = agent.session;
@@ -623,6 +628,7 @@ export class GuardedCompaction extends BasicCompactionEngine {
   }
 
   async compactNow(agent, signal, sourceCommandId) {
+    if (this.ctx.get('engineeringStepMemory')?.manages(agent)) throw new Error('STEP_COMPACTION_FORBIDDEN');
     return this.#run(agent, signal, () => super.compactNow(agent, signal, sourceCommandId));
   }
 
@@ -697,6 +703,7 @@ export class GuardedCompaction extends BasicCompactionEngine {
 export const inject = ['sessionPersistence', 'sessions', 'llm', 'tokenMeter', 'tools', 'systemPrompt'];
 
 export async function apply(ctx, config) {
+  await ctx.plugin(installStepMemory);
   // -- 【2026-11-28】父会话谱系：异步预热 + 落账时同步查表 --
   // 约束：账本落盘是【同步】路径（压缩提交那一刻），不能 await。
   //   而 sessionPersistence.stat() 是异步的。

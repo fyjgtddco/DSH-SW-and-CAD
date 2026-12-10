@@ -205,8 +205,17 @@ test('run-control confirmation is scoped to the waiting session and current DSH 
     assert.equal((await h.request('/run-control', payload)).status, 403);
     const headers = { 'x-dsh-run-control': '1', host: 'localhost:8080', origin: 'http://localhost:8080' };
     assert.equal((await h.request('/run-control', payload, 'POST', { ...headers, origin: 'http://localhost:8081' })).status, 403);
+    // 会话已切换 → 409（"状态变了，重读 status"），而不是 403（"你没资格"）。
+    // 这条必须先于签名判定：对象都没了，谈签名没有意义。
     assert.equal((await h.request('/run-control', { ...payload, sessionId: 'other' }, 'POST', headers)).status, 409);
-    assert.equal((await h.request('/run-control', payload, 'POST', headers)).status, 200);
+    // 【2026-11-30 签名放行】确认必须带有效签名（review 补丁引入的硬要求）：
+    //   缺签名 → 400；签名非人名形状 → 400；带合法签名 → 200。
+    assert.equal((await h.request('/run-control', payload, 'POST', headers)).status, 400,
+      '缺少签名时不得放行');
+    assert.equal((await h.request('/run-control', { ...payload, signature: '   ' }, 'POST', headers)).status, 400,
+      '空白签名不得放行');
+    assert.equal((await h.request('/run-control', { ...payload, signature: '张 工' }, 'POST', headers)).status, 200,
+      '合法签名应确认成功');
     assert.equal(await result, 'native question');
     assert.equal((await h.request('/run-control?sessionId=root')).pause, null);
   } finally {

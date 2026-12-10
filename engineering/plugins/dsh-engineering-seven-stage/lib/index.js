@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { openFlow, roles, steps, specHashDrift } from './flow.js';
 import { COALESCE_MS, RECOVERY_MS, deliveryRoles, deliveryTopics, fourthReason, openDeliveryBook } from './delivery.js';
+import { installExpertCards } from './expert-cards.js';
 
 export const name = 'dsh-engineering-seven-stage';
 export const inject = ['tools','agents','subagents'];
@@ -350,11 +351,33 @@ export function install(ctx, config, createUserMessage) {
     }
     if (!dispatch.row) return dispatch;
     const row = dispatch.row;
-    const text = '七阶段插件任务 '+s.taskId+'。'+(stepId(s) ? '小步 '+stepId(s)+'。' : '')
+    // ══ 【BUG-2 修复 · 现场 2026-11-29】投递内容必须自带"是否已消费"的判据 ══
+    // 现场：review 的完成通知（7.6~7.12）普遍在对应小步**已经 commit 之后**才到，
+    //   planner 拿到"review 7.9 复审完成"时 7.9 早已推进到 7.10，
+    //   它只能反复判断"这条是不是已经处理过" —— 误信重复 commit 会破坏状态机。
+    //   报告里的建议原话：「复审通知应与工作单推进同步投递，或携带明确的
+    //   stepId + 是否已消费标记」。
+    //
+    // 注意：这里**不能靠压缩通知数量**来修（那会丢待办，性质更严重）。
+    //   通知本身是合理的（状态变了就该说），真正缺的是【判据】。
+    // 修法：每批投递头部带上三元组 (revision, 小步, jobId) ——
+    //   这三者任一变化就说明"这是一件新的事"；
+    //   三者都与自己手里的 status 一致且该步已归档 ⇒ 这条通知早已消费，
+    //   直接忽略即可，不必再查、更不必重复 commit。
+    //   同时把"如何判断已消费"写成一句可执行的话，而不是让模型自己推。
+    const jobIdNow = s.jobs[role]?.id ?? s.slot?.review?.id ?? null;
+    const stepNow = stepId(s);
+    const archivedNow = !!s.records.find(r=>r.step===stepNow);
+    const text = '七阶段插件任务 '+s.taskId+'。'+(stepNow ? '小步 '+stepNow+'。' : '')
       +'发给 '+role+' 的第 '+row.n+' 批。'
+      +'\n【判据 revision=' + s.revision + ' step=' + (stepNow ?? '-')
+      + ' jobId=' + (jobIdNow ?? '-')
+      + ' 本步已归档=' + (archivedNow ? 'yes' : 'no') + '】'
       +(row.exception ? '第四批原因 '+row.exception+'。' : '')
       +'\n'+topics.filter(x=>row.keys.includes(x.key)).map(x=>'• '+x.text).join('\n')
-      +'\n本批按需调用一次 status 核对版本，正文用 read。没有待办就 yield，不要用 wait_agent 等待任务包。';
+      +'\n本批按需调用一次 status 核对版本，正文用 read。没有待办就 yield，不要用 wait_agent 等待任务包。'
+      +'\n⚠️ 若本条通知晚到（本步已归档=yes，且 status.revision/step 与本条判据不一致或已越过），'
+      + '说明它对应的工作**早已完成**：以 status 为准，不要重复 submit/commit，也不要据此回退小步。';
     const finish = outcome => {
       try { delivery.settle(s.taskId,row,outcome); }
       catch (err) { ctx.logger?.warn?.('[seven-stage] DELIVERY_LEDGER_WRITE_FAILED '+s.taskId+' '+role+' '+err.message); }
@@ -427,6 +450,12 @@ export function install(ctx, config, createUserMessage) {
       'WORKFLOW_SEVEN_STAGE_NOT_CONFIGURED');
     return wf;
   }
+  const localExpertTemplates=join(dirname(workflowFile),'expert-cards.json');
+  const expertTemplates=config.expertTemplates || process.env.DSH_EXPERT_TEMPLATES ||
+    (existsSync(localExpertTemplates) ? localExpertTemplates : undefined);
+  const experts=installExpertCards(ctx,{stateDir,currentWorkflow,actorOf,
+    templates:expertTemplates,
+    userMessages:directUser,answersOf:engineeringAnswers,message:msg});
   // ══ 【BUG-seven-stage-tool-gate · P0】═════════════════════════════════════
   // 现场：attach 一成功，真实主对话自己的 pwsh / read / write / grep /
   //   list_agents / todo_write / ask_user_question 全被同一句
@@ -742,7 +771,16 @@ export function install(ctx, config, createUserMessage) {
           'blockers','boundPlanner','boundRoot','plannerAlive','howToFix',
           'closableKeys','reopenedKeys',
           // 【2026-11-25】evidence_wait 相关：依赖核销与分类建议
-          'blockedBy','suggestedClassifications','factQuestionId','stillBlocked'];
+          'blockedBy','suggestedClassifications','factQuestionId','stillBlocked',
+          // ══ 【BUG-4 / BUG-6 / BUG-1 修复 · 现场 2026-11-29】══
+          // 这三个线索是这一轮新增的错因说明：
+          //   · availableParts —— OUTPUTS_NOT_READY 时"现在到底能读什么"；
+          //   · errorPosition / snippet / suspects —— DATAJSON_INVALID_JSON 的定位；
+          //   · sessionId / heldRoles / attemptedRole —— SESSION_ROLE_CONFLICT 的对账。
+          // 不加进白名单 = 流水线里造好了线索却被丢掉，等于没修（这个坑踩过）。
+          'availableParts','errorPosition','snippet','suspects',
+          'sessionId','heldRoles','attemptedRole','reason','step',
+          'workerRecoveryRequired','workerRecoveryNote'];
         const hints = {};
         for (const k of HINTS) {
           if (err && err[k] !== undefined) hints[k] = err[k];
@@ -771,6 +809,7 @@ export function install(ctx, config, createUserMessage) {
       if (exec.agent) expectedDisposal.delete(exec.agent);
       check(a,'HOST_IDENTITY_REQUIRED');
       check(typeof taskId==='string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(taskId),'INVALID_TASK_ID');
+      check(!experts.belongs(taskId),'EXPERT_USE_ENGINEERING_ANALYSIS_STEP');
       // ══ 【BUG-2 修复】dataJson 的类型错误必须说成"类型错"，不能报"太大" ══════
       // 现场：把 dataJson 当 JSON 对象传（而不是字符串）时报 INPUT_TOO_LARGE。
       // 根因：check(!dataJson || dataJson.length<350_000) —— 对象没有 .length，
@@ -792,10 +831,77 @@ export function install(ctx, config, createUserMessage) {
       if (dataJson) {
         try { data = JSON.parse(dataJson); }
         catch (err) {
+          // ══ 【BUG-6 修复 · 现场 2026-11-28/29】JSON 报错必须【可定位、可自救】══
+          // 现场两轮都撞这条：
+          //   ① 机械臂任务 step 6.5：dataJson 约 6531 字符处
+          //      `DATAJSON_INVALID_JSON`，缩短后同一内容重试成功 —— 说明不是"太长"，
+          //      而是内容里有未转义字符，缩短只是碰巧绕过了那一处；
+          //   ② 检索回填：来源标题里带中文全角引号 “机械臂”，
+          //      拼接进 JSON 直接非法（position 1773）。
+          // 旧报错只有一句 "dataJson 不是合法 JSON（Unexpected token …）"，
+          //   不说【在第几个字符】、不说【哪个字符有问题】、也不给修法，
+          //   调用方只能整段删内容重写。
+          //
+          // 现在的口径：把三个可操作信息一次给全 ——
+          //   · position：精确到字符偏移（并给出上下文片段）；
+          //   · 可疑字符：把该位置附近的非 ASCII 引号/控制字符点名；
+          //   · 修法：给出针对中文引号与换行的具体建议（这两类占现场的绝大多数）。
+          const msg = String(err && err.message || err);
+          // V8 的两种报错形态（实测 Node 24）：
+          //   ① 带位置："Expected ',' or '}' ... in JSON at position 13 (line 1 column 14)"
+          //   ② 不带位置：Unexpected token '“', ...":"a", "q":“机械臂”... is not valid JSON
+          //   ②正是现场最常见的"中文引号"，它**只给上下文片段不给偏移**。
+          //   所以位置要两条路取：先找 position，找不到就用片段在原文里反查。
+          const mPos = /(?:at\s+)?position\s+(\d+)/i.exec(msg);
+          let pos = mPos ? Number(mPos[1]) : -1;
+          if (pos < 0) {
+            // 形如：Unexpected token '“', ...":"a", "q":“机械臂”, "b""... is not valid JSON
+            const mSnip = /\.\.\.[\s\S]*?\.\.\./.exec(msg);
+            if (mSnip) {
+              // 从片段里取引号内的那一小段（V8 用 ... 省略首尾）
+              const inner = mSnip[0].slice(3, -3);
+              const anchor = inner.split('') .length > 6 ? inner.slice(-24) : inner;
+              const at = dataJson.indexOf(inner);
+              if (at >= 0) pos = at;
+              else if (anchor) {
+                const at2 = dataJson.indexOf(anchor);
+                if (at2 >= 0) pos = at2 + Math.max(0, inner.length - anchor.length);
+              }
+            }
+          }
+          if (pos < 0) {
+            // 最后兜底：直接找第一个非法引号/全角标点的位置 —— 这类字符是现场的绝大多数。
+            const mBad = /[“”‘’，、；：（）]/.exec(dataJson);
+            if (mBad) pos = mBad.index;
+          }
+          let snippet = '';
+          let suspects = [];
+          if (pos >= 0) {
+            const from = Math.max(0, pos - 60);
+            const to = Math.min(dataJson.length, pos + 60);
+            snippet = dataJson.slice(from, to);
+            // 中文全角引号是最高频的坑：JSON 只认 " (\u0022)。
+            const around = dataJson.slice(Math.max(0, pos - 40), Math.min(dataJson.length, pos + 40));
+            if (/[“”‘’]/.test(around)) suspects.push('中文引号 “ ” ‘ ’（JSON 只接受半角 " ）');
+            if (/[，、；：（）]/.test(around)) suspects.push('全角标点 ，、；：（）（数组/对象分隔符必须是半角 , : ）');
+            if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(around)) suspects.push('控制字符（如裸换行/制表符）');
+            if (/\r|\n/.test(around) && !/\\n|\\r/.test(around)) suspects.push('字符串里出现裸换行（必须写成 \\n）');
+          }
           const e = new Error('DATAJSON_INVALID_JSON: dataJson 不是合法 JSON（'
-            + String(err && err.message || err) + '）。'
-            + '检查引号/逗号；示例：\'{"jobId":"abc","query":"GB/T 1096"}\'。');
+            + msg + '）。'
+            + (pos >= 0 ? '\n出错位置：第 ' + pos + ' 个字符附近。原片段：'
+              + JSON.stringify(snippet) : '')
+            + (suspects.length ? '\n【最可能的问题】' + suspects.join('；') + '。' : '')
+            + '\n【怎么修】'
+            + '\n  · 中文引号/全角标点 → 换成半角 " 与 , : ，或整段不要带这些符号；'
+            + '\n  · 标题、摘要里含引号 → 先把内部引号去掉或转义成 \\" 再拼进 dataJson；'
+            + '\n  · 内容很长 → 先只传必填字段，正文用 content 精简（不必整段复述）；'
+            + '\n  · 确认整段是【一个字符串】：dataJson=\'{"jobId":"abc","query":"GB/T 1096"}\'。'
+            + (pos >= 0 ? '\n  · 直接用程序校验：JSON.parse(dataJson) 通过后再调本工具。' : ''));
           e.code = 'DATAJSON_INVALID_JSON';
+          e.errorPosition = pos >= 0 ? pos : undefined;
+          e.snippet = snippet || undefined;
+          e.suspects = suspects.length ? suspects : undefined;
           throw e;
         }
       }
@@ -811,6 +917,8 @@ export function install(ctx, config, createUserMessage) {
       // 权限不在这里判：flow.clean 内部要求调用者是该任务的 root 或 planner。
       if (action==='clean') return {text:JSON.stringify(flow.clean(a, taskId, data))};
       const prior = flow.load(taskId);
+      check(action!=='attach' || prior || !expertTemplates,
+        'EXPERT_USE_ENGINEERING_ANALYSIS_STEP: 新任务先调用 engineering_analysis_step start。');
       check(!bound || bound.s.taskId===taskId,'WRONG_BOUND_TASK');
       if (!['status','read','export','clean'].includes(action)) {
         // ══ 【2026-11-19 · 会话 c9c2fd56 现场】错误码必须能自解释 ═══════════════
@@ -1073,6 +1181,25 @@ export function install(ctx, config, createUserMessage) {
             replacements.push({role:target,sessionId:childId,...point});
           }
           result = {...flow.call(a,taskId,'status'),replacements};
+          // ══ 【BUG-11 修复 · 现场 2026-11-28/29】别让 recover 看起来"成功了" ══
+          // 现场：root 执行 recover{role:"planner"} 之后拿到一个"成功"回执，
+          //   以为可以继续跑；实际上三个工人槽位全被退役（members={}），
+          //   没有任何角色有 job，流程停在原地推不动。报告里把它记成
+          //   「recover 后反而无法推进」，还伴随身份串台与工具门误拦。
+          // 口径：两步恢复（先 planner 后 workers）是**有意设计**，不改；
+          //   但必须把"还差一步"明说，并给出可直接执行的下一步。
+          if (role==='planner') {
+            const left = roles.filter(r => !result.members?.[r]);
+            if (left.length) {
+              result.workerRecoveryRequired = left;
+              result.next = '⚠️ 总计已换绑，但还有 ' + left.length + ' 个分析岗位没有会话：'
+                + left.join('、') + '。'
+                + '\n现在【还推不动】—— 请立刻再执行一次 '
+                + 'recover {role:"workers"} 补建这些岗位，然后按 status 继续当前小步。'
+                + '\n（顺序不能反：先 planner 后 workers，反向会报 RECOVERY_PLANNER_REQUIRED。）'
+                + '\n注意：不要因为 members 暂时为空就重新 fork planner 或重跑 1.1。';
+            }
+          }
         } finally { launches.delete(taskId); }
       } else if (action==='launch') {
         // ══ 【2026-11-20 · P0】launch 必须认人：只有【当前绑定的那个 planner】能 launch ══
@@ -1336,6 +1463,7 @@ export function install(ctx, config, createUserMessage) {
   }
 
   ctx.on('agent/turn-stopping', ({agent,signal}) => {
+    experts.afterTurn(agent);
     const a = actorOf(agent);
     const bound = a && flow.trackedActor(a);
     if (!bound || bound.role==='retired') return;

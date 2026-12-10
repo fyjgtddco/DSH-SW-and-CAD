@@ -565,6 +565,7 @@
               # 不放进 isolate 的话，审核服务会落到外层作用域，与压缩器不在同一个
               # 隔离上下文里，commit 复核读不到自己的 journal。
               engineeringCompactionAudit: true
+              engineeringStepMemory: dsh-engineering-step-memory
             config:
               # ── 【2026-11-08】换成工程模式专用压缩器 ────────────────────────
               # 用户要求：「压缩历史的插件是在工程模式下面的，只在工程模式里面触发，
@@ -941,6 +942,8 @@
           #   换成 spawn 前先确认工作会话仍加载同一套工具与限制。
           - id: engineering-seven-stage
             name: 'dsh-engineering-seven-stage'
+            isolate:
+              engineeringStepMemory: dsh-engineering-step-memory
             config:
               # 留空 = 交给插件自己解析（它按 DSH_SEVEN_STAGE_* → DSH_STATE_DIR
               # → DSH_HOME/.agent-presets/engineering/tools → homedir()/.dsh

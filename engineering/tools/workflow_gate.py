@@ -26,6 +26,13 @@ try:
 except Exception:
     STATE_DIR = BASE_DIR
 STATE_PATH = os.path.join(STATE_DIR, "workflow_state.json")
+
+
+def _expert_templates_configured():
+    configured = os.environ.get("DSH_EXPERT_TEMPLATES")
+    local = os.path.join(os.path.dirname(os.environ.get("DSH_SEVEN_STAGE_WORKFLOW_FILE") or STATE_PATH),
+                         "expert-cards.json")
+    return bool(configured or os.path.isfile(local))
 # ── 【本次修复·双副本遮蔽】脚本目录必须【优先】于状态目录 ──────────────
 # 缺陷（fix-physics 实测）：原顺序是先把 STATE_DIR 插到 sys.path[0]，
 #   再"如果 BASE_DIR 不在 sys.path 才插入"。而 BASE_DIR 通常已在 sys.path
@@ -229,6 +236,17 @@ def _seven_stage_state():
             _sd = os.environ.get("DSH_SEVEN_STAGE_STATE_DIR") or ""
         if not _sd or not os.path.isabs(_sd):
             return {}
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", _tid):
+            _expert = os.path.join(_sd, f"{_tid}.expert.json")
+            if os.path.isfile(_expert):
+                with open(_expert, encoding="utf-8") as _f:
+                    _s = json.load(_f)
+                if _s.get("schema") == "dsh-expert-cards@1" and _s.get("root") == _wf.get(SEVEN_STAGE_ROOT_KEY):
+                    _q = (_s.get("question") or {}).get("items") or []
+                    return {"engine": "expert-cards", "phase": "ready" if _s["phase"] == "approved" else _s["phase"],
+                            "revision": int(_s["baselineVersion"]), "steps_done": len(_s["results"]),
+                            "steps_total": len(_s["cards"]), "open_question": _q[0]["id"] if _q else None,
+                            "current": (_s.get("active") or {}).get("identity"), "failures": []}
         _p = os.path.join(_sd, "%s.json" % _tid)
         if not os.path.exists(_p):
             return {}
@@ -3728,6 +3746,37 @@ def cmd_init(task_desc):
     state["depth_asked_ts"] = None
     state["context_asked_ts"] = None
     state["mechanics_done_ts"] = None
+    # ══ 【BUG-12/五修复 · 现场 2026-11-29 / 2026-12-01】载荷字段必须整组清空 ══
+    # 现场：七阶段 63/63 跑完，但 gate_load_case.json 始终没有落盘，
+    #   12 字段设计规格全被"值留空、标缺口"占位，分析实质是空壳框架。
+    #
+    # 根因（两处叠加，第二处以前没人查过）：
+    #   ① 本函数只把 mechanics_done_ts 置空，却【保留】了上一任务的
+    #      mechanics_result / load_case_file / load_is_estimate。
+    #      于是新任务一开始就"看起来已经有载荷结论"，而 select 的
+    #      FL-02 时序校验只看 mechanics_done_ts —— 这一层能过；
+    #   ② 更糟的是 load_case_file 仍指向上一任务的文件路径，
+    #      七阶段 attach 时把这个路径原样交给状态机（index.js 只判断
+    #      isAbsolute，不校验存在），于是 loadCaseOf() 读到的是
+    #      **上一局残留的基准**，或者读不到却因为"路径存在"而不报 pending。
+    #   "静默的错误基准"比报错危险得多：报错会停，错基准会一路跑到底
+    #   —— 这正是 BUG-08 当初归档文件想解决的问题，但归档了文件却没清状态。
+    #
+    # 修法：新任务把【与载荷有关的一整组字段】全部回到初始值。
+    #   只清 mechanics_done_ts 是不够的（那就是这次的现场）。
+    #   注意 mechanics_result 置 None 而不是 pop：保持键存在、语义明确，
+    #   下游 .get() 的行为一致，且状态文件里能看出"本任务尚无载荷"。
+    state["mechanics_result"] = None
+    state["load_case_file"] = None
+    state["load_is_estimate"] = None
+    state["load_confirmed_at"] = None
+    state["load_confirmed_value"] = None
+    state["load_confirmed_answer"] = None
+    # 上下文与已选方案同理：新任务不许沿用上一局的分析文本。
+    state["context"] = None
+    state["user_choice"] = None
+    state["choice_detail"] = None
+    state["parallel_mode"] = None
     # ── 【观察点1/5 修复】为新任务创建隔离的交付目录 ─────────────────────
     # 原缺陷：新旧任务共用同一交付目录 → 同名零件直接覆盖上一轮成果且无提示。
     _wd_info = prepare_task_workdir(task_desc, state)
@@ -3738,6 +3787,12 @@ def cmd_init(task_desc):
     state["assembly_inputs"] = None
     state["finished_at"] = None
     state["param_depth"] = None
+    # ══ 【BUG-12 修复】上一局的房间草案 / 编制不得带进新任务 ═══════════════
+    # 现场：新任务 init 后 roomProposal 仍是上一轮的 7 房间（总装验证/工程图
+    #   因 parts 为空被 DUPLICATE_OR_EMPTY_ROOM_OWNERSHIP 拒）—— 说明草案
+    #   跟着任务一起"继承"了。新任务必须从"没有编制"开始。
+    for _k in ("roomProposal", "room_proposal", "rooms_planned", "waves"):
+        state.pop(_k, None)
     save_state(state)
     # ── 【未记录 BUG 修复】新任务开始时，把 task_id 同步进 mode_state ───────
     # 目的：让 mode_state 里的房间能按"归属任务"被识别。
@@ -4100,7 +4155,12 @@ def cmd_provide_context(context_text):
                     "★ 答完且分类不是 no_change 时，插件 revision+1、下游凭据作废，"
                     "已登记的建模编制也随之失效，必须重新 register-design。"),
             },
-            "message": nl.join([
+            "message": (
+                "先用 engineering_analysis_step action=templates 查看支持的设备类型，然后调用 start，提交原始需求消息 ID、设备类型、"
+                "设计边界、已知工况和交付深度。插件派发 1.1，整理基线后从 status 取开工审核题。"
+                "主对话调用 ask_user_question 并用 capture 回填其消息 ID。"
+                "专家卡求解完毕后用 review 提交房间编制并请用户审核当前版本。"
+                if _expert_templates_configured() else nl.join([
                 "已识别设计范围: 【%s】（七阶段没有题数配额，澄清按决策缺口触发）"
                 % ("详细" if depth == "full" else "精简"),
                 "",
@@ -4134,14 +4194,18 @@ def cmd_provide_context(context_text):
                 "",
                 "查看进度：python workflow_gate.py seven-status",
                 "查看凭证：python mode2_flow.py recheck-design",
-            ]),
+            ])),
             "question_budget": _budget,
-            "next_command": ("请按上面的【七阶段】流程推进：先创建总计子代理并 attach，"
+            "next_command": (
+                "人工批准专家卡版本后，用 mode2_flow.py register-design 登记建模编制，"
+                "再用 workflow_gate.py provide_context 提交用户已确认的工况。"
+                if _expert_templates_configured() else
+                            ("请按上面的【七阶段】流程推进：先创建总计子代理并 attach，"
                              "由它 launch 三个角色跑完 63 个小步。\n"
                              "分析收尾后（四角色都已 end），把本轮澄清的答案汇总后调用：\n"
                              "  python \"<工程模式根目录>\\tools\\workflow_gate.py\" "
                              "provide_context \"<全部回答原文>\"\n"
-                             "⚠️ 是命令行脚本，不是 DSH 工具（BUG-03）。"),
+                             "⚠️ 是命令行脚本，不是 DSH 工具（BUG-03）。")),
             # ── 把下一步（力学估算 + select 前置）也一并交代清楚 ────────────
             "next_after_mechanics": (
                 "力学估算通过后，**第一步改为确认模式 + 固定两问（并行/单行、是否AI自主）**；"
@@ -4831,7 +4895,69 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
     if state.get("step") == "user_selected" and _pmode_val in ("sequential", "parallel"):
         pass
     elif state.get("step") != "mechanics_done":
-        return {"ok": False, "error": "请先完成力学估算！"}
+        return {"ok": False, "error": "请先完成力学估算！",
+                # ══ 【BUG-12/五修复 · 现场 2026-11-29】把"为什么被拦、怎么走"说清 ══
+                # 现场：任务停在 step=context_asked，调用方直接 select，
+                #   只拿到一句「请先完成力学估算！」——没有说是哪一次调用缺的，
+                #   也没有说载荷文件因此不存在。于是流程带着"无载荷"一路跑到
+                #   七阶段 63/63，交付的是空壳框架（这是本次最贵的 bug）。
+                # 口径：拦是必须的（没有载荷就没有设计基准），但必须【可操作】。
+                "gate": "MECHANICS_NOT_DONE",
+                "step": state.get("step"),
+                "mechanics_done_ts": state.get("mechanics_done_ts"),
+                "load_case_file": state.get("load_case_file"),
+                "load_case_exists": bool(state.get("load_case_file")
+                                         and os.path.exists(state.get("load_case_file"))),
+                "message": ("当前 step=%s，力学估算尚未执行，载荷工况未落盘。\n"
+                            "必须先补这一步：\n"
+                            "  python \"<工程模式根目录>\\tools\\workflow_gate.py\" "
+                            "provide_context \"<第二段问题（载荷/材料/工况）的回答原文>\"\n"
+                            "它会调用 estimate_mechanics + write_load_case_file，"
+                            "落盘 load_cases/gate_load_case.json 并把 step 推到 mechanics_done。\n"
+                            "⚠️ 没有载荷就进入七阶段，设计取值会全是空壳框架"
+                            "（载荷/材料/安全系数全标缺口），无法建模。"
+                            % state.get("step"))}
+    # ══ 【BUG-12 修复 · 第二道闸】step 对了，但载荷文件其实不存在/为空 ══════
+    # 为什么还要查这道：step=mechanics_done 只证明"曾经跑过估算"，
+    #   而载荷文件可能被 init 的残留归档挪走、被人工删掉、或落盘失败
+    #   （write_load_case_file 返回 ok=False 时 state 里仍会记 load_case_file）。
+    #   实测现场：load_case_file 指向一个**不存在的路径**，而 step 校验能过。
+    #   口径：载荷是设计的唯一基准，宁可在这里停住，也不能带着空基准往下跑。
+    # ⚠️ 只在【首次 select】校验：波次推进（user_selected）时载荷早已消费过，
+    #   此时再要求文件存在，只会把"文件被清理后无法推进波次"变成新死锁。
+    if _is_first:
+        _lc_path = state.get("load_case_file")
+        _lc_ok = False
+        if _lc_path and os.path.exists(_lc_path):
+            try:
+                with open(_lc_path, "r", encoding="utf-8-sig") as _lf:
+                    _lc_obj = json.load(_lf) or {}
+                _lc_ok = bool(_lc_obj.get("loads") or _lc_obj.get("load")
+                              or _lc_obj.get("nominal_load_n"))
+            except Exception:
+                _lc_ok = False
+        if not _lc_ok:
+            return {"ok": False,
+                    "gate": "LOAD_CASE_NOT_PERSISTED",
+                    "step": state.get("step"),
+                    "load_case_file": _lc_path,
+                    "load_case_exists": bool(_lc_path and os.path.exists(_lc_path)),
+                    "error": ("力学估算记录存在，但载荷工况文件【不存在或没有载荷数值】"
+                              "（%s）。载荷是设计的唯一基准，不能带着空基准进入建模。"
+                              % (_lc_path or "load_case_file 未记录")),
+                    "message": ("请重跑一次力学估算以重新落盘：\n"
+                                "  python \"<工程模式根目录>\\tools\\workflow_gate.py\" "
+                                "provide_context \"<第二段问题的回答原文>\"\n"
+                                "落盘后确认 load_cases/gate_load_case.json 里有 "
+                                "loads.nominal_load_n / material 等字段，再 select。")}
+    if state.get("step") == "user_selected" and _pmode_val in ("sequential", "parallel"):
+        pass
+    elif state.get("step") != "mechanics_done":
+        # 注意：这条 elif 必须保留 —— 它是"波次推进"路径的放行条件。
+        # 上面那条 MECHANICS_NOT_DONE 已经拦住了真正没走估算的情况，
+        # 这里再判一次是为了兼容 step=user_selected 的后续波次（它们不回 mechanics_done）。
+        return {"ok": False, "error": "请先完成力学估算！",
+                "gate": "MECHANICS_NOT_DONE", "step": state.get("step")}
     # ── 【固定两问】不再校验"系统提问账本" ──────────────────────────────
     # 用户反馈：账本机制实用价值低且反复造成流程卡顿（记录不全就被判定"没问"），
     #   已整体移除 —— 包括宿主侧的写入（tools/post-execute）与这里的核对。

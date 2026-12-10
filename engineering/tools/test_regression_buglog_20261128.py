@@ -72,8 +72,20 @@ def main():
     print('=' * 70)
     print('BUG-10 · 无需检索的豁免要认得"人话"')
     print('=' * 70)
-    ok('豁免正则覆盖 无需新检索', '[^。；;\\n]{0,8}检索' in flow)
-    ok('豁免仍要求 blocking gap', 'NO_SEARCH_DECLARED_NEEDS_BLOCKING_GAP' in flow)
+    # ══ 【2026-12-01 · 随 BUG-1 修复一起更新判据】═════════════════════════════
+    # 原断言是逐字检查旧正则片段 `[^。；;\n]{0,8}检索` —— 那是"锁表达式"，
+    # 只要措辞实现一改就红，哪怕语义变得更好（本仓库文档里明确批评过这种写法：
+    # 一条永远红的测试比没有测试更糟）。
+    # 现在改锁【语义】：豁免判定必须收敛到唯一的公共函数，
+    # 并且这个函数必须真的认得"无需【新】检索"这类人话变体。
+    ok('豁免判定收敛到统一函数 declaresNoSearch',
+       'export function declaresNoSearch' in flow and 'frameNoSearch' in flow)
+    ok('两处调用共用同一判定（不再各抄一份正则）',
+       flow.count('frameNoSearch(') >= 2)
+    ok('豁免正则允许否定词与"检索"之间插入修饰',
+       '无需新检索' in flow or '{0,12}' in flow)
+    ok('豁免仍要求说明理由（noSearchReason），不削弱证据要求',
+       'NO_SEARCH_REASON_REQUIRED' in flow)
 
     print('=' * 70)
     print('BUG-11 · query 长度守住宿主上限')

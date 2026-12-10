@@ -206,6 +206,15 @@ python "<工程模式根目录>\tools\workflow_gate.py" provide_context "<用户
 
 ### 第 3.6 步：★★ 主对话 spawn【总计子代理】→ 接上七阶段插件 → 它再开三个子代理
 
+配置了已复核的专家卡库时，主对话使用 `engineering_analysis_step` 启动专家卡分析。
+传入 `start` 所需的 `machineType`、`requirementMessageId`、`boundary`、`operatingConditions` 和 `depth`。
+插件创建分析子代理，并在该会话首次处理 1.1 前接通记忆服务。
+从 `status.question.items` 取正式工单，保留题目编号及原文，通过 `ask_user_question`
+完成开工确认和缺项回复。随后调用 `capture` 并提供工具回执的 `messageId`。
+`ready_for_review` 时，主对话逐卡用 `record` 查看结果和依据，并以 `review` 的
+`rooms` 登记房间方案。人工批准后执行 `mode2_flow.py register-design`。
+专家卡接入、卡库格式及回放命令参见工程分析插件的 `EXPERT-CARDS.md`。
+
 > 🔴 **【2026-11-18 · 十阶段 → 七阶段】本节整段重写。**
 > 旧版这里的 `analyst-bind` / `begin-stage` / `mark-stage-done` / `ask` /
 > `set-subagent-plan` **全部已删除**（连同十阶段引擎本体）。

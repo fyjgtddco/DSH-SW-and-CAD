@@ -154,6 +154,63 @@ def state_dir_for(task_id=None):
     return None, "unconfigured"
 
 
+def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_records, denied):
+    state = json.loads(path.read_text(encoding="utf-8"))
+    handoff = state.get("handoff") or {}
+    approval = state.get("approval") or {}
+    if (state.get("schema") != "dsh-expert-cards@1" or state.get("taskId") != task_id
+            or state.get("root") != root_session_id or approval.get("actor") != root_session_id
+            or state.get("phase") != "approved" or not approval.get("messageId") or not approval.get("question")
+            or not approval.get("digest") or approval["digest"] != handoff.get("digest")
+            or state.get("baselineVersion") != handoff.get("baselineVersion")
+            or state.get("active") or state.get("pendingClose") or state.get("question")):
+        return denied("专家卡结果须由真人批准对应版本后才能登记。", code="EXPERT_HUMAN_APPROVAL_REQUIRED")
+    archive = path.parent / f"{task_id}.expert-records"
+    record_list = []
+    reviewed_index = []
+    if not state["cards"] or not state["startupApproval"]["messageId"]:
+        return denied("专家卡缺开工确认或已选卡片。", code="EXPERT_RECORD_INVALID")
+    for card in state["cards"]:
+        row = state["results"][card["id"]]
+        for name in ("result", "calculations"):
+            proof = row["receipt"][name]
+            archived = Path(proof["path"]).resolve()
+            if archived.parent != archive.resolve():
+                return denied("专家卡记录路径不属于当前任务。", code="EXPERT_RECORD_INVALID")
+            raw = archived.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != proof["sha256"]:
+                return denied("专家卡证据读取失败或已改动。", code="EXPERT_RECORD_INVALID")
+            body = json.loads(raw)
+            if body["identity"] != row["identity"] or body["identity"]["taskId"] != task_id:
+                return denied("专家卡记录身份与任务不符。", code="EXPERT_RECORD_INVALID")
+            if name == "result" and any(body.get(k) != row.get(k) for k in
+                                        ("parameters", "basis", "checks", "unresolved")):
+                return denied("专家卡结果和存档不一致。", code="EXPERT_RECORD_INVALID")
+        reviewed_index.append({"id": card["id"], "result": row["receipt"]["result"]["sha256"],
+                               "calculations": row["receipt"]["calculations"]["sha256"]})
+        record_list.append(row)
+    if reviewed_index != handoff["index"]:
+        return denied("人工审核后专家卡结果发生变更。", code="EXPERT_REVIEW_STALE")
+    specs = [row["parameters"]["cadSpec"]["value"] for row in record_list if "cadSpec" in row["parameters"]]
+    cad = handoff["cadSpec"]
+    ids = _cad_part_ids(cad)
+    parts = [p for room in handoff["rooms"] for p in room["parts"]]
+    if specs != [cad] or not ids or len(parts) != len(ids) or set(parts) != ids:
+        return denied("专家卡 CAD 规格或房间零件与已审结果不一致。", code="EXPERT_CAD_SPEC_INVALID")
+    ticket = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False,
+                                      separators=(",", ":")).encode("utf-8")).hexdigest()
+    if sealed_ticket is not None and ticket != sealed_ticket:
+        return denied("专家卡已审版本变更，必须重新登记。", code="EXPERT_REVIEW_STALE")
+    result = {"ok": True, "task_id": task_id, "ticket": ticket, "revision": int(state["baselineVersion"]),
+              "analyst_session_id": state["workers"]["design"], "rooms": handoff["rooms"],
+              "rationale": "按人工批准的专家卡结果分配建模零件", "scope": state["baseline"]["depth"],
+              "design_inputs": state["baseline"]["inputs"], "cad_spec": cad}
+    if include_records:
+        result["design_record"] = state
+        result["end_reasons"] = {"human": approval}
+    return result
+
+
 def read_design(task_id, root_session_id, sealed_ticket=None, *, include_records=False):
     """重查七阶段凭证。任何一项不满足都返回 ok=False（fail-closed）。"""
     def denied(reason, **extra):
@@ -174,6 +231,9 @@ def read_design(task_id, root_session_id, sealed_ticket=None, *, include_records
     if not _dir.is_absolute():
         return denied("必须配置绝对路径 DSH_SEVEN_STAGE_STATE_DIR 并与 DSH 宿主一致。")
     try:
+        expert_path = _dir / f"{task_id}.expert.json"
+        if expert_path.is_file():
+            return _read_expert_design(expert_path, task_id, root_session_id, sealed_ticket, include_records, denied)
         state = json.loads((_dir / f"{task_id}.json").read_text(encoding="utf-8"))
         if (state["schema"] != "dsh-engineering/seven-stage-state@1"
                 or state["taskId"] != task_id or state["root"] != root_session_id
@@ -213,7 +273,33 @@ def read_design(task_id, root_session_id, sealed_ticket=None, *, include_records
                 return denied(f"步骤 {row['step']} 未核对适用的真人输入。",
                               code="STEP_HUMAN_EVIDENCE_REQUIRED", step=row["step"])
             review, design, knowledge = row["review"], row["design"], row["knowledge"]
-            if (not row["outputs"] or not knowledge["searches"] or not knowledge["sources"]
+            # ══ 【BUG-13 修复 · 现场 2026-11-29 · 任务 20261129_145340_2462AEBA】══
+            # 现场：63/63 ready、五角色全部 end(complete)、房间草案已落盘，
+            #   但 register-design 返回 SEVEN_STAGE_HANDOFF_REQUIRED
+            #   「步骤 1.2 缺当前版知识、设计或复审证据」。
+            #
+            # 根因（不是 recover 把证据弄丢了，是判据本身与引擎规则冲突）：
+            #   Node 侧 flow.js 的 submit 门禁允许 frame 声明「无需检索」的小步
+            #   用 sources:[] 提交，代价是必须写 noSearchReason（≥8 字），
+            #   理由归档进 slot.knowledge.noSearchReason（**不占 gaps、不算缺证**）。
+            #   而这里仍然要求 `knowledge["searches"]` 与 `knowledge["sources"]`
+            #   都非空 —— 对纯汇总/决策类小步这是**不可能满足**的条件。
+            #   实测该任务 63 步里 62 步走的是无检索豁免（1.1 才有真实检索），
+            #   于是从 1.2 起必然报「缺证据」，且与恢复次数无关。
+            #
+            # 修法（不放宽证据要求，只让读闸认同一件事）：
+            #   · 有真实来源 → 与原来完全一致（这条仍是硬要求）；
+            #   · 无来源但其一）本步 knowledge 带合法 noSearchReason，
+            #           其二）本步有真实检索记录（searches 非空）——
+            #     视为"证据面已闭合"，与 Node 侧 submit 放行口径逐字对齐。
+            #   ⚠️ 判据必须与 flow.js 一致，否则就是"插件放行、读闸拒收"
+            #      这种最难查的双口径分裂（本仓库踩过多次）。
+            no_search_reason = str(knowledge.get("noSearchReason") or "").strip()
+            # 证据面闭合 = 有真实来源 ∪ 有合法的无检索声明（≥8 字，与 Node 侧同阈值）。
+            # ⚠️ 这里【不再】硬性要求 searches 非空：无检索豁免的小步本来就没有
+            #   检索记录（sources:[] + searches:[] 是它的合法终态）。
+            evidence_ok = bool(knowledge["sources"]) or len(no_search_reason) >= 8
+            if (not row["outputs"] or not evidence_ok
                     or review["verdict"] not in ("pass", "conditional") or review["kind"] != "review"
                     or review["revision"] != row["revision"] or review["designId"] != design["id"]
                     or review["knowledgeId"] != knowledge["id"]
