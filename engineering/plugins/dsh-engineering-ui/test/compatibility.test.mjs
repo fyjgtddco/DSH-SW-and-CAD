@@ -263,13 +263,17 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
     //   导致 test:compatibility 长期红 —— 而它恰恰是"路由注册完整性"的唯一守门人，
     //   红了就没人看，等于这道门失效。
     // ── 【2026-11-26 运行日志面板】+3 = 40 ───────────────────────────────
-    //   /run-log 是七阶段运行日志摘要（lib/run-log/run-log-route.mjs），
+    //   /run-log 是分析运行日志摘要（lib/run-log/run-log-route.mjs），
     //   /run-log/view.mjs 与 /run-log/view.css 是它的浏览器半静态资源
     //   （同源、同一个 guardRoute 守卫，固定在 apply 里注册两条）。
     // ── 【2026-11-26 诊断日志】+1(monitor-log) = 41 ──────────────────────
     //   /monitor-log 是外部监控器诊断日志的只读宿主转发（lib/run-log/
     //   monitor-log-route.mjs）。只读端点，不进 SENSITIVE_ROUTES。
-    assert.equal(h.routes.size, 42, '路由数量应为 42，包含会话运行控制端点');
+    // ── 【2026-12-11 工程模型插件】+1(engineering-plugins) = 43 ───────────
+    //   /engineering-plugins 是左栏「工程模型插件」目录的只读数据源
+    //   （lib/engineering-catalog.mjs + lib/run-log/engineering-catalog-route.mjs）。
+    //   只读端点，同样不进 SENSITIVE_ROUTES。
+    assert.equal(h.routes.size, 43, '路由数量应为 43，包含工程插件目录端点');
     // ── 清单必须与 lib/index.js 的 ctx.webServer.register 一一对应 ──────
     // 漏写一条 → 路由存在但没被这条断言保护；多写一条 → 直接失败。
     for (const p of [
@@ -298,13 +302,15 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
       '/dsh-engineering-ui/mem-guard',
       '/dsh-engineering-ui/webots-context', '/dsh-engineering-ui/webots-report',
       '/dsh-engineering-ui/webots-evidence', '/dsh-engineering-ui/webots-attribute',
-      // 【2026-11-26】七阶段运行日志摘要 + 浏览器半静态资源
+      // 【2026-11-26】分析运行日志摘要 + 浏览器半静态资源
       '/dsh-engineering-ui/run-log',
       '/dsh-engineering-ui/run-log/view.mjs',
       '/dsh-engineering-ui/run-log/view.css',
       // 【2026-11-26】外部监控器诊断日志（只读宿主转发）
       '/dsh-engineering-ui/monitor-log',
       '/dsh-engineering-ui/run-control',
+      // 【2026-12-11】工程模型插件目录（只读）
+      '/dsh-engineering-ui/engineering-plugins',
     ]) {
       assert.ok(h.routes.has(p), 'missing route ' + p);
     }
@@ -339,6 +345,7 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
       '/dsh-engineering-ui/run-log/view.css',
       '/dsh-engineering-ui/monitor-log',
       '/dsh-engineering-ui/run-control',
+      '/dsh-engineering-ui/engineering-plugins',
     ]).size, h.routes.size, '路由清单与注册数必须一致（清单有重复或漏项）');
     assert.equal(h.hooks.has('agent/turn-stopping'), true);
   } finally { h.dispose(); }

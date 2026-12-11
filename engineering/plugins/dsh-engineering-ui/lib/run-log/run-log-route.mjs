@@ -5,13 +5,13 @@
  *   ① index.js 已经 350KB+，再往里加一段"会话谱系 + 状态文件定位 + 版本核对"
  *      就彻底没法单测；
  *   ② 本模块只依赖注入进来的四个宿主原语（readSessionLog / listDescendants /
- *      stateDirCandidates / stepsJsonCandidates），可以脱离宿主直接跑用例；
+ *      stateDirCandidates），可以脱离宿主直接跑用例；
  *   ③ 宿主只负责"注册 + 传依赖"，业务判定全部在这里，与本仓库既有的
  *      lib/run-log/monitor-log-route.mjs 同一分层。
  *
  * 只读，永不写会话、不调工具、不注入提示词。数据来源就两处：
  *   · 宿主持久化会话日志（readSessionLog：open(id,'read') → read() → close()）；
- *   · 七阶段插件写的任务状态文件 <stateDir>/<taskId>.json + 同版 steps.json。
+ *   · 专家卡插件写的任务状态文件 <stateDir>/<taskId>.expert.json。
  *
  * 安全边界（与接入手册第 2 节一致）：
  *   · rootSessionId 只允许宿主 ID 口径（调用方传入 ID_RE），不做模糊匹配；
@@ -37,7 +37,8 @@ try {
   HERE = '';
 }
 
-const STATE_SCHEMA = 'dsh-engineering/seven-stage-state@1';
+// 【2026-12-10】只认专家卡侧车：七阶段状态 schema 已随引擎下线。
+const STATE_SCHEMA = 'dsh-expert-cards@1';
 // 一次最多读几个子会话：与接入手册 MAX_SESSIONS=24 相比刻意收紧，
 // 因为本路由会被面板轮询，5 份日志（含 2MB 级的子会话）已经够重。
 const MAX_CHILD_SESSIONS = 12;
@@ -107,34 +108,16 @@ const mtimeOf = (file) => {
   try { return fs.statSync(file).mtimeMs; } catch (e) { return 0; }
 };
 
-/** steps.json 缓存：路径 → {at, spec}。 */
-const stepsCache = new Map();
 
-function loadSteps(candidates, specHash) {
-  const now = Date.now();
-  let fallback = null;
-  for (const file of candidates) {
-    if (typeof file !== 'string' || !path.isAbsolute(file)) continue;
-    let entry = stepsCache.get(file);
-    if (!entry || (now - entry.at) > STEPS_CACHE_MS) {
-      const spec = safeJson(file);
-      entry = { at: now, spec };
-      stepsCache.set(file, entry);
-    }
-    if (!Array.isArray(entry.spec?.steps) || !entry.spec.steps.length) continue;
-    if (!specHash || entry.spec.sha256 === specHash) return entry.spec;
-    fallback ??= entry.spec;
-  }
-  return fallback;
-}
+// 【2026-12-10 · 七阶段下线】七阶段（63 小步 / steps.json）已整体删除，
+// 分析路径只剩专家卡：
+//   · 有 <taskId>.expert.json → 按「开工审核 / 按卡求解 / 人工审核」三阶段投影；
+//   · 没有侧车 → 明确返回"尚未开始分析"，不再回退任何按步号投影的旧路径。
 
-// 阶段简称对应《设计依据 V0.3》的七个流程标题。步骤编号、标题和顺序取自插件规格。
-const STAGE_NAMES = ['现场与边界', '工件与工艺', '需求与验收', '功能与路线',
-  '骨架与接口', '零件与连接', '整机集成'];
-
-export function projectEngineeringWorkflow(spec, state) {
+export function projectEngineeringWorkflow(state) {
   if (state?.schema==='dsh-expert-cards@1') {
     const cards=Array.isArray(state.cards) ? state.cards : [];
+    const project=state.analysisKind==='project';
     const active=state.active?.identity;
     const finished=state.phase==='approved';
     const hasStartup=Boolean(state.startupApproval);
@@ -142,53 +125,35 @@ export function projectEngineeringWorkflow(spec, state) {
     const cardStatus=card=>active?.cardId===card.id ? (state.phase==='blocked' ? 'waiting' : 'active')
       : Object.hasOwn(state.results ?? {},card.id) ? 'complete' : 'pending';
     const row=(id,title,status,outputs=[])=>({id,title,status,outputs});
-    return {ok:true,expert:true,phase,taskId:state.taskId,revision:Number(state.baselineVersion),
+    return {ok:true,expert:true,analysisKind:state.analysisKind,phase,taskId:state.taskId,revision:Number(state.baselineVersion),
       analysisError:state.lastError,completed:cards.filter(c=>cardStatus(c)==='complete').length,total:cards.length,
       current:active ? {id:active.stepId,title:active.cardId==='baseline' ? '任务基线' :
-        cards.find(c=>c.id===active.cardId)?.problem ?? '专家卡',waiting:state.phase==='blocked'} : null,
+        active.cardId==='final-review' ? '系统工程师独立复核' :
+          cards.find(c=>c.id===active.cardId)?.problem ?? (project ? '工程问题' : '专家卡'),waiting:state.phase==='blocked'} : null,
       stages:[
-        {id:1,title:'开工审核',steps:[row('1.1','确认任务基线与选卡',hasStartup ? 'complete' :
-          state.phase==='startup_review' ? 'waiting' : 'active')]},
-        {id:2,title:'按卡求解',steps:cards.length ? cards.map((c,i)=>row('2.'+(i+1),c.problem,cardStatus(c),
-          (c.outputs ?? []).map(f=>f.key))) : [row('2','等待确认选卡','pending')]},
-        {id:3,title:'人工审核',steps:[row('3.1','核对专家卡及建模规格',finished ? 'complete' :
+        {id:1,title:'开工审核',steps:[row('1.1',project ? '系统工程师查漏与人工确认基线' : '确认任务基线与选卡',hasStartup ? 'complete' :
+          ['startup_review','blocked'].includes(state.phase) ? 'waiting' : 'active')]},
+        {id:2,title:project ? '按依赖求解' : '按卡求解',steps:cards.length ? cards.map((c,i)=>row('2.'+(i+1),c.problem,cardStatus(c),
+          (c.outputs ?? []).map(f=>f.key))) : [row('2',project ? '等待需求基线确认' : '等待确认选卡','pending')]},
+        {id:3,title:project ? '独立复核与人工审核' : '人工审核',steps:project ? [
+          row('3.1','系统工程师复核功能、机构、工况及互换性',
+            state.independentReview?.parameters?.verdict==='pass' && !state.pendingClose ? 'complete' :
+              state.phase==='returned' ? 'revisit' : active?.cardId==='final-review' ? 'active' : 'pending'),
+          row('3.2','人工批准当前建模规格版本',finished ? 'complete' :
+            state.phase==='final_review' ? 'waiting' : state.phase==='returned' ? 'revisit' : 'pending')
+        ] : [row('3.1','核对专家卡及建模规格',finished ? 'complete' :
           state.phase==='returned' ? 'revisit' : ['ready_for_review','final_review'].includes(state.phase) ? 'waiting' : 'pending')]}
       ]
     };
   }
-  const steps = Array.isArray(spec?.steps) ? spec.steps : [];
-  if (!steps.length) return { ok: false, error: '未找到工程流程规格' };
-  if (state?.specHash && state.specHash !== spec.sha256) {
-    return { ok: false, error: '当前任务的流程版本与已安装规格不一致' };
-  }
-  const records = Array.isArray(state?.records) ? state.records : [];
-  const history = Array.isArray(state?.history) ? state.history : [];
-  const complete = new Set(records.map(record => record?.step));
-  const invalidated = new Set(history.flatMap(row => Array.isArray(row?.invalidated)
-    ? row.invalidated.map(record => record?.step) : []));
-  const current = state && !['setup', 'ready', 'partial'].includes(state.phase)
-    ? steps[state.cursor] ?? null : null;
-  const waiting = Boolean(state?.question || state?.waitReason || state?.phase === 'evidence_wait');
-  const stages = new Map();
-  for (const step of steps) {
-    const n = step.stage;
-    if (!stages.has(n)) stages.set(n, { id: n, title: STAGE_NAMES[n - 1] ?? `阶段 ${n}`, steps: [] });
-    const status = step.id === current?.id ? (waiting ? 'waiting' : 'active')
-      : complete.has(step.id) ? 'complete' : invalidated.has(step.id) ? 'revisit' : 'pending';
-    stages.get(n).steps.push({ id: step.id, title: step.title, status,
-      outputs: Array.isArray(step.outputs) ? step.outputs : [],
-      procedure: typeof step.procedure === 'string' ? step.procedure : '' });
-  }
-  return {
-    ok: true, taskId: state?.taskId ?? null, phase: state?.phase ?? null,
-    version: spec.version, current: current ? { id: current.id, title: current.title, waiting } : null,
-    completed: steps.filter(step => complete.has(step.id)).length, total: steps.length,
-    stages: [...stages.values()],
-  };
+  // 没有专家卡侧车 = 本任务还没开始分析（或只跑了旧引擎的遗留状态）。
+  // 这里【不再】回退任何"按步号投影"的路径：没有第二种分析引擎了。
+  return { ok: true, expert: false, phase: null, taskId: null, current: null,
+    completed: 0, total: 0, stages: [], analysisError: null };
 }
 
 /**
- * 按"离当前部署越近越权威"的顺序找该根会话的七阶段状态文件。
+ * 按"离当前部署越近越权威"的顺序找该根会话的专家卡状态文件。
  * @returns {{state:object|null, file:string|null, dir:string|null, stale:string[]}}
  */
 function findState(rootSessionId, dirs, taskId) {
@@ -199,7 +164,9 @@ function findState(rootSessionId, dirs, taskId) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch (e) { continue; }
     for (const name of names) {
-      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}\.json$/.test(name)) continue;
+      // 专家卡侧车的文件名是 <taskId>.expert.json —— 任务 ID 本身不含点，
+      // 所以这里必须显式允许中间的 .expert 段，否则永远扫不到侧车。
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(?:\.expert)?\.json$/.test(name)) continue;
       const file = path.join(dir, name);
       const state = safeJson(file);
       if (!state || state.schema !== STATE_SCHEMA) continue;
@@ -223,7 +190,6 @@ function findState(rootSessionId, dirs, taskId) {
  * @param {(id:string)=>Promise<{header:object,events:Array,inheritedEventCount?:number}|null>} deps.readSessionLog
  * @param {(rootId:string)=>Promise<Array<object>>} deps.listDescendants
  * @param {()=>string[]} deps.stateDirCandidates 七阶段状态目录候选（绝对路径，按优先级）
- * @param {()=>string[]} deps.stepsJsonCandidates steps.json 候选（绝对路径）
  * @param {(id:string)=>boolean} [deps.isLiveSession] 该会话此刻是否还在宿主里跑
  * @param {(req:any)=>URLSearchParams} deps.queryOf
  * @param {(res:any,status:number,body:any)=>void} deps.send
@@ -232,7 +198,7 @@ function findState(rootSessionId, dirs, taskId) {
  */
 export function createRunLogHandler(deps) {
   const {
-    readSessionLog, listDescendants, stateDirCandidates, stepsJsonCandidates,
+    readSessionLog, listDescendants, stateDirCandidates,
     isLiveSession, childMonitor, workflowFile, readMonitorBoard, queryOf, send, warn, idRe,
   } = deps || {};
   const ID = idRe instanceof RegExp ? idRe : /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -243,7 +209,6 @@ export function createRunLogHandler(deps) {
     throw new TypeError('run-log: readSessionLog / listDescendants / queryOf / send 均为必需');
   }
   const stateDirs = typeof stateDirCandidates === 'function' ? stateDirCandidates : () => [];
-  const stepsCands = typeof stepsJsonCandidates === 'function' ? stepsJsonCandidates : () => [];
 
   return async function runLogHandler(req, res) {
     if (req.method !== 'GET') {
@@ -268,14 +233,13 @@ export function createRunLogHandler(deps) {
           } catch { /* A missing sidecar is normal for an earlier analysis. */ }
         }
       }
-      const spec = loadSteps(stepsCands(), state?.specHash);
-      const analysis = projectEngineeringWorkflow(spec, state);
+      const analysis = projectEngineeringWorkflow(state);
       const board = wf?.user_choice && readMonitorBoard ? await readMonitorBoard(wf.task_id).catch(() => null) : null;
       const latest = readSessionWorkflow(file, rootSessionId);
       const execution = projectWorkflowExecution(file, latest?.task_id === wf?.task_id ? latest : null,
         analysis.expert ? analysis : state, board);
       try { res.setHeader('cache-control', 'no-store'); } catch (e) {}
-      return send(res, 200, { ...analysis, ok: true, analysisError: analysis.error,
+      return send(res, 200, { ...analysis, ok: true,
         taskId: wf?.task_id ?? analysis.taskId ?? null, execution });
     }
     const download = String((q.get && q.get('download')) || '') === '1';
@@ -439,19 +403,7 @@ export function createRunLogHandler(deps) {
           : '未找到该根会话的七阶段状态文件，阶段信息改取工具回执。');
       }
 
-      // ── 同版 steps.json：版本对不上就只补步号，总步数按回执显示 ─────────
-      let steps = null;
-      if (found.state) {
-        steps = loadSteps(stepsCands(), found.state.specHash);
-        if (steps) {
-          if (found.state.specHash && steps.sha256 &&
-              String(found.state.specHash) !== String(steps.sha256)) {
-            warnings.push('步骤规格与任务版本不一致，总步数改按工具回执显示。');
-          }
-        } else {
-          warnings.push('步骤规格暂时不可读，总步数改按工具回执显示。');
-        }
-      }
+      // 【2026-12-10】七阶段 steps.json 已删除：不再补步号，面板只用专家卡阶段。
 
       let mode = 'history';
       try {
@@ -465,7 +417,7 @@ export function createRunLogHandler(deps) {
         rootSessionId,
         sessions: kept,
         state: found.state,
-        steps,
+        steps: null,
         mode,
         warnings,
         observedAt: Date.now(),

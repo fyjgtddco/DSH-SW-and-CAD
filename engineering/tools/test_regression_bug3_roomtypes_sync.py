@@ -15,15 +15,15 @@ r"""回归测试：Bug③ 房间类型未同步进 mode2_plan.json 的 rooms 快
       更早还有 drawing 导致 CONFIG_MISSING_FINAL_WAVES。
 
 ════════════════════════════════════════════════════════════════════════════
-【2026-11-18 · 十阶段 → 七阶段】本测试改造
+【2026-11-18 · 十阶段 → 专家卡】本测试改造
 --------------------------------------------------------------------------
 'set-subagent-plan' 与 'analyst-bind' 已随十阶段引擎删除。编制现在只能由
-七阶段插件 read_design 的房间草案经 register-design 落盘。因此：
+专家卡 read_design 的房间草案经 register-design 落盘。因此：
 
   · C/D/E/F/G 改为直接驱动 _normalize_rooms_from_design + 手工写 plan
-    （不依赖 workflow_state / 七阶段凭证文件，保持本测试的自足性）；
-  · G3 端到端改为【反向锁定】：没有七阶段凭证时 select 必须 fail-closed
-    （这正是七阶段版最关键的拒绝行为）；
+    （不依赖 workflow_state / 专家卡凭证文件，保持本测试的自足性）；
+  · G3 端到端改为【反向锁定】：没有专家卡凭证时 select 必须 fail-closed
+    （这正是专家卡版最关键的拒绝行为）；
   · 快照同步（sync-rooms）与三处一致性（room-types）的断言原样保留 —— 
     它们与引擎无关，是被 Bug③ 直接打坏的那部分。
 
@@ -37,7 +37,7 @@ r"""回归测试：Bug③ 房间类型未同步进 mode2_plan.json 的 rooms 快
 【D】旧类型被真正改写：提交 drivetrain/sensor/drawing，快照里必须是
      transmission/housing/drafting（不许把旧值原样写进快照）。
 【E】只读自检命令 room-types：能读出三处并判一致；制造不一致时报 conflict。
-【F】select 在没有七阶段凭证时必须拒绝（fail-closed，不放行建模）。
+【F】select 在没有专家卡凭证时必须拒绝（fail-closed，不放行建模）。
 
 运行：python test_regression_bug3_roomtypes_sync.py
 """
@@ -84,7 +84,7 @@ def fresh():
 
 
 def write_plan(d, **kv):
-    """直接写计划文件（不经凭证 -> 不依赖 workflow_state / 七阶段状态）。"""
+    """直接写计划文件（不经凭证 -> 不依赖 workflow_state / 专家卡状态）。"""
     plan = mf.load_plan(d)
     plan.update(kv)
     mf.save_plan(plan, d)
@@ -126,7 +126,7 @@ def register_like(d, rooms=None, rationale="按功能分解与机构综合划房
     }
     plan["subagent_config"] = {
         "rooms": _snap, "total_rooms": len(_snap),
-        "rooms_source": "七阶段插件 read_design（roomProposal）",
+        "rooms_source": "专家卡 read_design（review 提交的 rooms）",
         "rooms_rationale": rationale,
         "room_parts": {r["name"]: r.get("parts") or [] for r in norm},
         "room_types_normalized": [{"room": r["name"], "raw": r.get("type_raw"),
@@ -195,8 +195,8 @@ def main():
         names = [x[0] for x in snap]
         check("★ 快照房间名与编制一致",
               names == [x["name"] for x in ROOMS_LEGACY], names)
-        check("快照带 rooms_source 溯源（指向七阶段）",
-              "七阶段" in str(cfg.get("rooms_source")), cfg.get("rooms_source"))
+        check("快照带 rooms_source 溯源（指向专家卡）",
+              "专家卡" in str(cfg.get("rooms_source")), cfg.get("rooms_source"))
         check("快照带 room_parts（零件范围）",
               "DSH_底盘" in ((cfg.get("room_parts") or {}).get("底盘结构件") or []),
               cfg.get("room_parts"))
@@ -360,8 +360,8 @@ def main():
         shutil.rmtree(d, ignore_errors=True)
 
     # ══════════════════════════════════════════════════════════════════
-    section("G3. 端到端：没有七阶段凭证时 select 必须 fail-closed")
-    # 十阶段版这里是"跑完十阶段 → select 放行"。七阶段版没有可伪造的
+    section("G3. 端到端：没有专家卡凭证时 select 必须 fail-closed")
+    # 十阶段版这里是"跑完十阶段 → select 放行"。专家卡版没有可伪造的
     # 十阶段产物，真正要锁的是【拒绝路径】：凭证不存在 → 绝不放行建模。
     import subprocess
     _sd = tempfile.mkdtemp(prefix="bug3e2e_state_")
@@ -401,13 +401,15 @@ def main():
         check("端到端：拿到本任务 work_dir", bool(_wd), _wd)
 
         _sel = _run(_WG, "select", "B,D")
-        check("★ 无七阶段凭证 → select 拒绝",
+        check("★ 无专家卡凭证 → select 拒绝",
               _sel.get("ok") is False, _sel.get("ok"))
-        check("★ 拒绝码是 SEVEN_STAGE_HANDOFF_REQUIRED",
-              _sel.get("gate") == "SEVEN_STAGE_HANDOFF_REQUIRED",
+        # 【2026-12-10 · 专家卡下线】拒绝码统一成专家卡口径。
+        check("★ 拒绝码是 EXPERT_HANDOFF_REQUIRED",
+              _sel.get("gate") == "EXPERT_HANDOFF_REQUIRED",
               _sel.get("gate"))
-        check("★ 拒绝体给出可操作步骤（attach → launch → propose_rooms）",
-              any("attach" in str(x) for x in (_sel.get("how") or [])),
+        check("★ 拒绝体给出可操作步骤（start → capture → review → register-design）",
+              any("engineering_analysis_step" in str(x) or "register-design" in str(x)
+                  for x in (_sel.get("how") or [])),
               _sel.get("how"))
         check("★ 拒绝时不生成任何房间（不放行建模）",
               not (_sel.get("subagent_config") or {}).get("rooms"), _sel)
@@ -418,7 +420,7 @@ def main():
         shutil.rmtree(_env["DSH_SEVEN_STAGE_STATE_DIR"], ignore_errors=True)
 
     # ══════════════════════════════════════════════════════════════════
-    section("H. CLI 全路径（七阶段子命令可构建并真跑）")
+    section("H. CLI 全路径（专家卡子命令可构建并真跑）")
     _bad = []
     for _s in ["room-types", "rooms-template", "register-design",
                "recheck-design", "seven-status", "subagent-plan"]:

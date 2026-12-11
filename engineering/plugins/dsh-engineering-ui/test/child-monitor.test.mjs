@@ -30,7 +30,7 @@ test('starts with planner, archives settled child output, and keeps tracking ano
     listChildren: async () => [], warn: () => {},
     service: { ensure: async () => { checks += 1; }, status: () => ({ state: 'ready' }) } });
   try {
-    monitor.observe(root, planner, true, '总计子代理（七阶段分析）');
+    monitor.observe(root, planner, true, '专家卡 design');
     assert.equal(checks, 1);
     monitor.observe(root, worker, true);
     monitor.observe(root, planner, false);

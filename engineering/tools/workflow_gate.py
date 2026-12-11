@@ -28,11 +28,6 @@ except Exception:
 STATE_PATH = os.path.join(STATE_DIR, "workflow_state.json")
 
 
-def _expert_templates_configured():
-    configured = os.environ.get("DSH_EXPERT_TEMPLATES")
-    local = os.path.join(os.path.dirname(os.environ.get("DSH_SEVEN_STAGE_WORKFLOW_FILE") or STATE_PATH),
-                         "expert-cards.json")
-    return bool(configured or os.path.isfile(local))
 # ── 【本次修复·双副本遮蔽】脚本目录必须【优先】于状态目录 ──────────────
 # 缺陷（fix-physics 实测）：原顺序是先把 STATE_DIR 插到 sys.path[0]，
 #   再"如果 BASE_DIR 不在 sys.path 才插入"。而 BASE_DIR 通常已在 sys.path
@@ -68,9 +63,10 @@ except Exception:  # 模块缺失时降级为"不强制"，绝不锁死流程
     _cc = None
 
 # ══════════════════════════════════════════════════════════════════════════
-# 【2026-11-18 · 十阶段 → 七阶段】分析引擎固定为 seven_v03
+# 【2026-12-10 · 只保留专家卡】分析引擎固定为 seven_v03（版本标记，不是七阶段引擎）
 # ══════════════════════════════════════════════════════════════════════════
-# 用户要求：「先删除十阶段分析所有的原本的文件，然后按照七阶段文档加功能」。
+# 用户要求：「删掉七阶段的所有代码，只保留专家卡」。
+# 分析路径现在只有一条：宿主工具 engineering_analysis_step（专家卡）。
 #
 # 已【删除】的十阶段强制契约（不再是"禁用"，是删除）：
 #   · 十阶段按序推进（begin-stage / mark-stage-done / stage-status / refresh-stage）
@@ -81,8 +77,8 @@ except Exception:  # 模块缺失时降级为"不强制"，绝不锁死流程
 # 取而代之（代码级，不靠提示词）：
 #   · 每个新任务在 init 时【由服务端配置】固定 analysis_engine=seven_v03；
 #   · 同时记录 seven_stage_root_session_id（真实根会话 ID）——
-#     七阶段插件的 attach 要求调用者就是它；
-#   · 房间草案只能来自 seven_stage_gate.read_design()（宿主写的凭证文件），
+#     专家卡插件只认它作为 start / capture / review 的调用者；
+#   · 房间草案只能来自 expert_stage_gate.read_design()（宿主写的凭证文件），
 #     模型无法自报 ticket / revision / 分析者会话 ID；
 #   · select / 恢复开工 / 交付前一律用【已保存 ticket】重查，设计一变即失效。
 #
@@ -90,7 +86,7 @@ except Exception:  # 模块缺失时降级为"不强制"，绝不锁死流程
 #   理由：这些是用户点名要强制的东西，静默降级等于没做。
 ANALYSIS_ENGINE = "seven_v03"
 
-#: workflow_state 里记录真实根会话 ID 的键（七阶段 attach 的唯一入口凭据）
+#: workflow_state 里记录真实根会话 ID 的键（专家卡 start 的唯一入口凭据）
 SEVEN_STAGE_ROOT_KEY = "seven_stage_root_session_id"
 
 _m2 = None
@@ -106,7 +102,7 @@ def _m2_require():
     """取 mode2_flow 模块；不可用时返回 (None, 错误说明)。
 
     为什么不像 _cc 那样降级：choice_contract 只提供题面，缺了还能走；
-    而 mode2_flow 是用户要求的【下游强制约束本体】（七阶段凭证复核 /
+    而 mode2_flow 是用户要求的【下游强制约束本体】（专家卡凭证复核 /
     房间编制 / 交付总闸），缺了必须显式暴露。
     """
     if _m2 is None:
@@ -129,7 +125,7 @@ def _m2_work_dir(state=None):
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# 【2026-11-18 · 七阶段引擎】真实根会话 ID + 引擎固定
+# 【2026-12-10 · 专家卡】真实根会话 ID + 引擎固定
 # ══════════════════════════════════════════════════════════════════════════
 def _trusted_root_session_id():
     """取【由宿主取得的】真实根会话 ID。
@@ -140,7 +136,7 @@ def _trusted_root_session_id():
       ③ DSH_PARENT_SESSION_ID —— 当前处在子代理里时，用它回溯一级
       ④ 读不到 → None（调用方 fail-closed，绝不猜）
 
-    为什么不能用模型自报：见七阶段交接文档「信任根」一节 ——
+    为什么不能用模型自报：见 expert_stage_gate.py 顶部「信任根」一节 ——
     模型自报的 planner / root 一律不采信，凭证只认宿主写的那份状态文件。
     """
     for _k in ("DSH_ROOT_SESSION_ID", "DSH_SESSION_ID", "DSH_PARENT_SESSION_ID"):
@@ -157,7 +153,7 @@ def _ensure_seven_stage_root(state):
     """把真实根会话 ID 钉进任务状态；返回其值（取不到 → None）。
 
     只在 init 调用一次。后续 attach 时插件会核对「调用者 == 这个 id」，
-    因此这里写错就等于整个七阶段流程无法启动 —— 失败必须显式暴露，
+    因此这里写错就等于整个专家卡分析无法启动 —— 失败必须显式暴露，
     不能像旧 analyst-bind 那样由模型自己报一个 id。
     """
     sid = _trusted_root_session_id()
@@ -186,12 +182,12 @@ def _engine_gate():
     if eng != ANALYSIS_ENGINE:
         return {"ok": False, "gate": "ANALYSIS_ENGINE_MISMATCH",
                 "error": ("当前任务的 analysis_engine=%r，本版只支持 %r；"
-                          "十阶段引擎已删除（现为七阶段 seven_v03），旧任务请用旧版本工具链收尾。"
+                          "十阶段与七阶段引擎均已删除（现只有专家卡），旧任务请用旧版本工具链收尾。"
                           % (eng, ANALYSIS_ENGINE)),
                 "expected": ANALYSIS_ENGINE}
     if not str(st.get(SEVEN_STAGE_ROOT_KEY) or "").strip():
         return {"ok": False, "gate": "SEVEN_STAGE_ROOT_SESSION_MISSING",
-                "error": ("任务状态里没有 %s —— 七阶段插件无法核对真实根会话，"
+                "error": ("任务状态里没有 %s —— 专家卡插件无法核对真实根会话，"
                           "分析流程无法启动。请重新 init（宿主须注入 DSH_SESSION_ID）。"
                           % SEVEN_STAGE_ROOT_KEY),
                 "how": ["确认宿主注入了 DSH_SESSION_ID / DSH_ROOT_SESSION_ID；",
@@ -209,7 +205,7 @@ def state_engine():
 
 
 def _seven_stage_state():
-    """只读：当前任务的七阶段插件状态（宿主写的状态文件）。读不到返回 {}。
+    """只读：当前任务的专家卡状态（宿主写的状态文件）。读不到返回 {}。
 
     用于把"分析到哪一步 / 还有没有待办 / 是否已结束"如实转给门禁，
     而不是让模型口头声称"分析完了"。
@@ -222,13 +218,13 @@ def _seven_stage_state():
         # ══ 【2026-11-19 · 会话 c9c2fd56 现场】这里以前只认环境变量 ══════════
         # 现场：环境里没设 DSH_SEVEN_STAGE_STATE_DIR（插件走的是"同级 seven_stage/"
         #   回落），于是 seven-status 恒返回 seven_progress:{}，
-        #   而状态文件其实好好躺在 tools/seven_stage/<taskId>.json。
+        #   而状态文件其实好好躺在 tools/seven_stage/<taskId>.expert.json。
         #   后果：主对话 11:44:29 查进度 → 看到"什么都没有"，误判分析没启动。
-        # 现在：统一走 seven_stage_gate.state_dir_for()（env → 同级 seven_stage），
+        # 现在：统一走 expert_stage_gate.state_dir_for()（env → 同级 seven_stage），
         #   与 Node 侧 resolvePaths()、与 read_design() 三处逐字一致。
         _sd = None
         try:
-            import seven_stage_gate as _ssg
+            import expert_stage_gate as _ssg
             _sd, _src = _ssg.state_dir_for(_tid)
         except Exception:
             _sd = None
@@ -236,7 +232,12 @@ def _seven_stage_state():
             _sd = os.environ.get("DSH_SEVEN_STAGE_STATE_DIR") or ""
         if not _sd or not os.path.isabs(_sd):
             return {}
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", _tid):
+        # 【2026-12-10 · BUG-002】本文件没有模块级 import re（历史上每处都写
+        #   `import re as _re` 就地导入）。这里原来写裸 `re.fullmatch`，于是
+        #   seven-status 读专家卡进度时抛 NameError，被吞成 read_error ——
+        #   面板上看就是"进度读不到"。改成与全文一致的就地导入。
+        import re as _re
+        if _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", _tid):
             _expert = os.path.join(_sd, f"{_tid}.expert.json")
             if os.path.isfile(_expert):
                 with open(_expert, encoding="utf-8") as _f:
@@ -247,21 +248,10 @@ def _seven_stage_state():
                             "revision": int(_s["baselineVersion"]), "steps_done": len(_s["results"]),
                             "steps_total": len(_s["cards"]), "open_question": _q[0]["id"] if _q else None,
                             "current": (_s.get("active") or {}).get("identity"), "failures": []}
-        _p = os.path.join(_sd, "%s.json" % _tid)
-        if not os.path.exists(_p):
-            return {}
-        with open(_p, "r", encoding="utf-8-sig") as _f:
-            _s = json.load(_f) or {}
-        _records = _s.get("records") or []
-        return {"phase": _s.get("phase"), "revision": _s.get("revision"),
-                "cursor": _s.get("cursor"), "steps_done": len(_records),
-                "steps_total": 63,
-                "open_question": (_s.get("question") or {}).get("id"),
-                "jobs": sorted((_s.get("jobs") or {}).keys()),
-                "failures": sorted((_s.get("failures") or {}).keys()),
-                "members": sorted((_s.get("members") or {}).keys()),
-                "ended": sorted((_s.get("ended") or {}).keys()),
-                "state_file": _p}
+        # 【2026-12-10 · 七阶段下线】这里不再回退读 <taskId>.json。
+        #   那份文件是七阶段引擎的状态，引擎已删除；继续读它会让门禁把
+        #   "上一轮七阶段任务跑到一半"误当成"本任务分析有进度"。
+        return {}
     except Exception as _e:
         return {"read_error": repr(_e)}
 
@@ -1339,8 +1329,8 @@ def _mode_confirm_message(task_desc, state=None):
         "【模式确认】",
         "  本次按【模式二 · 大型复杂器械/多零件装配体】流程执行：",
         "  主对话（大屋）编排多个子代理（小屋），每个小屋独立建模；",
-        "  由【总计子代理】先按七阶段流水线分析，并决定本轮开几个子代理。",
-        "  （零件数量不再固定为 3 个 —— 由总计子代理的分析结论决定。）",
+        "  先走专家卡分析（engineering_analysis_step），再按结论登记本轮子代理编制。",
+        "  （零件数量不再固定为 3 个 —— 由专家卡分析结论决定。）",
         "",
         "请依次用系统问题询问用户以下【两项固定问题】（题面由代码固定，不可改写）：",
         "  ① 的 ask_user_question 问题 ID 必须为 engineering_startup_parallel。先问 ①，再问 ②。",
@@ -1409,9 +1399,9 @@ def _ask_depth_question(task_desc):
         "    · 强需求（详细范围）：需要严格校核，参数要有设计依据",
         "    · 不强（精简范围）：先出大致结构即可，细节由你按经验定",
         "",
-        "⚠️ 【2026-11-18 七阶段】本题只决定【设计范围】的详略，**不再决定题数**：",
+        "⚠️ 【2026-12-10 专家卡】本题只决定【设计范围】的详略，**不再决定题数**：",
         "   旧引擎的「强 10~50 / 弱 5~10」题数硬约束已随十阶段引擎一起删除。",
-        "   现在的真人澄清由七阶段插件按【明确决策缺口】触发（question→capture→interpret）。",
+        "   现在的真人澄清由专家卡按【卡片声明的输入与审核节点】触发（question→capture）。",
     ])
 
 
@@ -3236,7 +3226,7 @@ def cmd_init(task_desc):
 
     随后：
         第 2 步 → 强需求 / 弱需求（题数区间 10~50 / 5~10）
-        第 3 步 → 启动【总计子代理】按七阶段流水线分析，AI 按需提问
+        第 3 步 → 走专家卡分析（engineering_analysis_step），AI 按需提问
         第二步（原第一步）→ 多子代理并行建零件（数量由总计子代理决定）
 
     ⚠️ 实测教训：只把题数校验接进 provide_context、却没改 init，
@@ -3627,7 +3617,7 @@ def cmd_init(task_desc):
 
     # ══ 【BUG-08 修复】载荷工况必须按任务隔离，绝不能让上一局的静默沿用 ══════
     # 现场：本任务 init 之后，tools/load_cases/gate_load_case.json 里躺着的仍是
-    #   上一轮"七阶段接线回归：小型压装机"的内容 —— Q235 / 50000N / [100,100,100] /
+    #   上一轮"分析接线回归：小型压装机"的内容 —— Q235 / 50000N / [100,100,100] /
     #   汽车语义的三向工况。若不手动重跑 provide_context，减速器就会被按
     #   50kN 压装力、100mm 立方域、Q235 去校核，**强度与寿命结论全错，而且门禁不报错**。
     #   "静默的错误基准"比报错危险得多 —— 报错会停，错基准会一路跑到底。
@@ -3722,7 +3712,7 @@ def cmd_init(task_desc):
     state["step"] = "mode_confirm_asked"
     state["task"] = task_desc
     state["created_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    # ══ 【2026-11-18 · 七阶段】新任务一律固定分析引擎 ══════════════════
+    # ══ 【2026-12-10 · 专家卡】新任务一律固定分析引擎 ══════════════════
     # 用户要求：「给每个新任务固定分析引擎」。这里由**服务端配置**决定，
     # 不是模型参数，也不接受命令行覆盖 —— 否则模型可以自己"退回旧引擎"。
     # 旧任务（升级前建立）按它们已记录的引擎收尾，新任务一律 seven_v03。
@@ -3730,11 +3720,11 @@ def cmd_init(task_desc):
     state.pop("engine_override", None)
     _root_sid = _ensure_seven_stage_root(state)
     if not _root_sid:
-        # 宿主没注入会话 id → 七阶段 attach 无法核对，整个分析流程起不来。
+        # 宿主没注入会话 id → 专家卡 start 无法核对，整个分析流程起不来。
         # fail-closed：把原因写进状态，init 的返回体会显式告警。
         state["seven_stage_blocked"] = ("SEVEN_STAGE_ROOT_SESSION_MISSING: "
                                         "宿主未注入 DSH_SESSION_ID / DSH_ROOT_SESSION_ID，"
-                                        "七阶段插件无法核对真实根会话。")
+                                        "专家卡插件无法核对真实根会话。")
     # ── 【FL-02 修复】记录本次流程的起始时刻，供 select 做时序校验 ────────
     # 实测缺陷：workflow_state.json 里的残留状态（上一次正常流程留下的
     #   step=mechanics_done）可让新的 select 直接通过，跳过 init 与两段提问。
@@ -3747,7 +3737,7 @@ def cmd_init(task_desc):
     state["context_asked_ts"] = None
     state["mechanics_done_ts"] = None
     # ══ 【BUG-12/五修复 · 现场 2026-11-29 / 2026-12-01】载荷字段必须整组清空 ══
-    # 现场：七阶段 63/63 跑完，但 gate_load_case.json 始终没有落盘，
+    # 现场：分析全部跑完，但 gate_load_case.json 始终没有落盘，
     #   12 字段设计规格全被"值留空、标缺口"占位，分析实质是空壳框架。
     #
     # 根因（两处叠加，第二处以前没人查过）：
@@ -3756,8 +3746,8 @@ def cmd_init(task_desc):
     #      于是新任务一开始就"看起来已经有载荷结论"，而 select 的
     #      FL-02 时序校验只看 mechanics_done_ts —— 这一层能过；
     #   ② 更糟的是 load_case_file 仍指向上一任务的文件路径，
-    #      七阶段 attach 时把这个路径原样交给状态机（index.js 只判断
-    #      isAbsolute，不校验存在），于是 loadCaseOf() 读到的是
+    #      专家卡插件把这个路径原样带进任务包（index.js 只判断
+    #      isAbsolute，不校验存在），于是读到的是
     #      **上一局残留的基准**，或者读不到却因为"路径存在"而不报 pending。
     #   "静默的错误基准"比报错危险得多：报错会停，错基准会一路跑到底
     #   —— 这正是 BUG-08 当初归档文件想解决的问题，但归档了文件却没清状态。
@@ -3842,12 +3832,12 @@ def cmd_init(task_desc):
             "flow_order": [
                 "1. 确认模式（模式二）+ 并行策略 D/E + 是否 AI 自主 A/B/C  ← 本次",
                 # 【BUG-2 修复 · 2026-11-28】这里原先还写着「题数区间：强 10~50、弱 5~10」，
-                #   而题数配额早在七阶段换代时就删掉了（见下面 provide_context 返回的
-                #   question_budget.note：「七阶段引擎不设题数配额」）。两处自相矛盾，
+                #   而题数配额早在分析引擎换代时就删掉了（见下面 provide_context 返回的
+                #   question_budget.note：「分析引擎不设题数配额」）。两处自相矛盾，
                 #   会让模型以为仍有 10~50 的硬约束，凭空凑题或不敢提问。
-                "2. 强需求/弱需求（决定设计范围详略；七阶段不设题数配额）",
-                "3. 总计子代理按七阶段分析（AI 按需提问）",
-                "4. 多子代理并行建零件（数量由总计子代理决定）",
+                "2. 强需求/弱需求（决定设计范围详略；专家卡不设题数配额）",
+                "3. 专家卡按需提问（AI 按卡片声明的输入缺口提问）",
+                "4. 多子代理并行建零件（数量由专家卡分析结论决定）",
                 "5. 总装与验证 → 出图",
             ],
             # ── 【残留检测】把"开始前清掉了什么"透明地报给用户 ──────────
@@ -4051,9 +4041,9 @@ def cmd_provide_context(context_text):
         #     但不能超过10题。所有的问题都要交给AI自己分析。」
         #
         # 因此：
-        # ══ 【2026-11-18 · 七阶段】不再有题数配额 ══════════════════════
+        # ══ 【2026-12-10 · 专家卡】不再有题数配额 ══════════════════════
         # 旧实现这里调 mode2_flow.set_depth 登记"强 10~50 / 弱 5~10"的题数区间，
-        # 并要求每题挂到十阶段的某个阶段上。七阶段引擎把真人澄清
+        # 并要求每题挂到某个阶段上。专家卡把真人澄清
         # （question → capture → interpret）整体交给了宿主插件：
         #   · 何时问，由插件登记的**明确决策缺口**决定，不看配额；
         #   · 原话必须来自宿主消息（模型自己写的文本无法冒充真人原话）；
@@ -4067,7 +4057,7 @@ def cmd_provide_context(context_text):
                 "label": ("详细设计范围（强需求）" if depth == "full"
                           else "精简设计范围（弱需求）"),
                 "asked": None, "min": None, "max": None,
-                "note": ("七阶段引擎不设题数配额：真人澄清由插件的 "
+                "note": ("专家卡不设题数配额：真人澄清由插件的 "
                          "question → capture → interpret 三段接管，"
                          "以插件登记的明确决策缺口为准。"),
             }
@@ -4075,9 +4065,9 @@ def cmd_provide_context(context_text):
         # ══ 【BUG-8 修复】环境体检前置到"开工之前" ═════════════════════════════
         # 现场：用户/模型一路顺畅走到 attach → launch → bind → frame，
         #   才在 search 那一步撞墙，前面全部白做。
-        # 七阶段真正的硬性环境依赖现在只剩两条（联网 key 依赖已随 BUG-1 移除，
+        # 分析真正的硬性环境依赖现在只剩两条（联网 key 依赖已随 BUG-1 移除，
         #   搜索改由插件发工单、真实主对话用宿主 web_search 执行）：
-        #     ① 七阶段状态目录（DSH_SEVEN_STAGE_STATE_DIR 或 <workflow 目录>/seven_stage）
+        #     ① 分析状态目录（DSH_SEVEN_STAGE_STATE_DIR 或 <workflow 目录>/seven_stage）
         #     ② 插件已加载（内嵌在 engineering preset 里，无需单独配置）
         # 这里的体检是【只读探测 + 显式披露】，不阻断流程（避免误报把新用户卡死），
         # 但只要有问题，就在 message 最前面打 ⚠️ 大标题并给出修法。
@@ -4094,9 +4084,9 @@ def cmd_provide_context(context_text):
             try:
                 # 直接复用 Python 闸门的解析函数 —— 保证体检读的和 attach 写的是同一口径，
                 # 不能另起一套推导（那正是"Node 写 A 目录、Python 读 B 目录"的老坑）。
-                # 延迟导入：workflow_gate 顶层不依赖 seven_stage_gate，避免循环引用。
+                # 延迟导入：workflow_gate 顶层不依赖 expert_stage_gate，避免循环引用。
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-                import seven_stage_gate as _ssg
+                import expert_stage_gate as _ssg
                 _sd_probe, _sd_src = _ssg.state_dir_for(None)
             except Exception as _e:
                 _sd_probe, _sd_src = None, "probe_failed:%r" % (_e,)
@@ -4104,9 +4094,9 @@ def cmd_provide_context(context_text):
                 _env_checks.append({
                     "id": "seven_stage_state_dir_missing",
                     "level": "warn",
-                    "detail": "七阶段状态目录的父目录不存在（首次运行会自动创建）：%s"
+                    "detail": "分析状态目录的父目录不存在（首次运行会自动创建）：%s"
                               % os.path.dirname(_sd_probe),
-                    "fix": "正常可忽略；若 attach 报 STATE_DIR 相关错误，检查 DSH_SEVEN_STAGE_STATE_DIR。",
+                    "fix": "正常可忽略；若 start 报 STATE_DIR 相关错误，检查 DSH_SEVEN_STAGE_STATE_DIR。",
                 })
         # 载荷工况文件：分析角色要靠它拿额定载荷/材料/安全系数（插件会注入任务包）
         _lc_probe = state.get("load_case_file")
@@ -4125,15 +4115,15 @@ def cmd_provide_context(context_text):
                 "ok": not any(x["level"] == "error" for x in _env_checks),
                 "checked": ["seven_stage_state_dir", "plugin_loaded", "load_case_file"],
                 "issues": _env_checks,
-                "note": ("联网不再需要任何 key：七阶段插件自己【不联网】，"
-                         "由真实主对话用宿主内置 web_search 执行检索工单。"),
+                "note": ("联网不再需要任何 key：分析阶段只读手册索引，"
+                         "需要外部事实时由主对话用宿主内置 web_search 执行。"),
             },
             "param_depth": depth,
             "param_depth_label": "强需求(全量)" if depth == "full" else "不强(精简)",
             "question_count": total,
-            # ── 【2026-11-18 · 七阶段】不再有题数配额 ────────────────────────
+            # ── 【2026-12-10 · 专家卡】不再有题数配额 ───────────────────────
             # 旧字段 question_budget / budget_enforced_by / budget_error 保留键名，
-            # 但内容改为七阶段语义（engine + 澄清链路），且**不再有 min/max**。
+            # 但内容改为专家卡语义（engine + 澄清链路），且**不再有 min/max**。
             "question_budget": _budget,
             "budget_enforced_by": None,     # 十阶段的题数校验已删除
             "budget_error": _m2err,
@@ -4142,74 +4132,51 @@ def cmd_provide_context(context_text):
                 "enforced": bool(_cc is not None),
                 "stage": "context",
                 "mode": "on_demand",
-                "required_questions": None,   # 七阶段没有固定题数
-                "clarify_contract": ("question → capture → interpret"),
+                "required_questions": None,   # 专家卡没有固定题数
+                "clarify_contract": ("status.question → ask_user_question → capture"),
                 "must_use": "ask_user_question",
                 "rule": (
-                    "七阶段不设题数区间：真人澄清由插件按【明确决策缺口】触发。"
-                    "总计子代理用 action=question 登记缺口（写清当前决策/所需信息/"
-                    "为什么缺/不知道时怎么取得）；真实主对话把问题转给用户，"
-                    "再用 action=capture 采集【宿主消息里的用户原话】；"
-                    "总计子代理最后 action=interpret 分类并回退到受影响的最早小步。"
+                    "专家卡不设题数区间：真人澄清由插件按【卡片声明的输入与审核节点】触发。"
+                    "插件把问题写进 status.question，真实主对话用 ask_user_question "
+                    "原样问用户，再用 action=capture 回填【宿主答复的消息 ID】。"
                     "禁止用正文文字代替提问，禁止模型自己编写「用户答复」。"
-                    "★ 答完且分类不是 no_change 时，插件 revision+1、下游凭据作废，"
-                    "已登记的建模编制也随之失效，必须重新 register-design。"),
+                    "★ 现场输入变化时用 action=revise：受影响卡片及其下游结果、"
+                    "人工批准全部作废，已登记的建模编制也随之失效，必须重新 register-design。"),
             },
-            "message": (
-                "先用 engineering_analysis_step action=templates 查看支持的设备类型，然后调用 start，提交原始需求消息 ID、设备类型、"
-                "设计边界、已知工况和交付深度。插件派发 1.1，整理基线后从 status 取开工审核题。"
-                "主对话调用 ask_user_question 并用 capture 回填其消息 ID。"
-                "专家卡求解完毕后用 review 提交房间编制并请用户审核当前版本。"
-                if _expert_templates_configured() else nl.join([
-                "已识别设计范围: 【%s】（七阶段没有题数配额，澄清按决策缺口触发）"
+            # ── 【2026-12-10 · 只保留专家卡一条路径】────────────────────────
+            # 现场：这里原来按"有没有配卡库"分叉，同时给出七阶段与专家卡两条路径，
+            #   模型两边都试、用户看到两条互相矛盾的下一步。
+            # 现在只有一条：专家卡（engineering_analysis_step）。七阶段代码已删除。
+            "message": nl.join([
+                "已识别设计范围: 【%s】（分析不设题数配额，澄清按决策缺口触发）"
                 % ("详细" if depth == "full" else "精简"),
                 "",
                 "─" * 62,
-                "【模式二 · 第 3 步：创建总计子代理并接上七阶段插件】",
+                "【模式二 · 第 3 步：工程分析与建模编制】",
                 "─" * 62,
                 "",
-                "★ 分析已整体交给独立插件，工具名 engineering_seven_stage。",
-                "  会话谱系：主对话 --fork--> 总计子代理 --launch--> 知识/设计/反驳",
+                "★ 主对话通过宿主工具 engineering_analysis_step 接入工程分析。",
                 "",
-                "  1) ★ 用 subagent_fork 真正创建【总计子代理】（不必自己跑分析）：",
-                "       subagent_fork(description=\"总计子代理（七阶段分析）\", prompt=<只让它等 attach>)",
-                "",
-                "  2) 主对话立刻 attach（只有真实根会话能做，代码强制）：",
-                "       engineering_seven_stage(taskId=<task_id>, action=\"attach\",",
-                "         dataJson='{\"planner\":\"<总计子代理 sessionId>\",\"messageIds\":[\"<原始需求消息ID>\"]}')",
-                "",
-                "  3) 总计子代理收到通知 → action=launch，插件用宿主原生 startActivation",
-                "     建三个二级会话（maxDepth=2），每个角色先 action=bind 再干活。",
-                "",
-                "  4) 之后按 action=status 的 stepContract 逐步推进 63 个小步：",
-                "       1.x 现场 → 2.x 工件工艺 → 3.x 需求验收 → 4.x 功能路线",
-                "       → 5.x 骨架载荷 → 6.x 逐件设计 → 7.x 整合反驳",
-                "     每步都必须有【知识(真实联网来源) + 设计 + 独立复审】三件套。",
-                "",
-                "  5) 真人缺口：总计 action=question → 主对话把问题给用户 →",
-                "     主对话 action=capture（只认宿主 user 消息）→ 总计 action=interpret。",
-                "",
-                "  6) 收尾：总计 action=propose_rooms 提交房间草案，四角色依次 end；",
-                "     主对话再 python mode2_flow.py register-design 登记编制。",
+                "  1) action=start 开工。可传 requirementMessageId 和 depth；",
+                "     消息 ID 省略时采集最近一条真人原文。系统工程师先独立查漏。",
+                "  2) status.question 出现时，展示待确认的基线或本版复核结论，原样调用 ask_user_question，",
+                "     再用 action=capture 回填【宿主答复的消息 ID】；",
+                "  3) 插件按依赖派设计求解，完成后自动派给同一系统工程师独立复核。",
+                "     复核退回时用 action=retry_cards，dataJson.cardIds 列出退回的问题编号。",
+                "  4) 真人批准之后，在【真实根会话】执行：",
+                "       python \"<工程模式根目录>\\tools\\mode2_flow.py\" register-design",
                 "",
                 "查看进度：python workflow_gate.py seven-status",
                 "查看凭证：python mode2_flow.py recheck-design",
-            ])),
+            ]),
             "question_budget": _budget,
             "next_command": (
-                "人工批准专家卡版本后，用 mode2_flow.py register-design 登记建模编制，"
-                "再用 workflow_gate.py provide_context 提交用户已确认的工况。"
-                if _expert_templates_configured() else
-                            ("请按上面的【七阶段】流程推进：先创建总计子代理并 attach，"
-                             "由它 launch 三个角色跑完 63 个小步。\n"
-                             "分析收尾后（四角色都已 end），把本轮澄清的答案汇总后调用：\n"
-                             "  python \"<工程模式根目录>\\tools\\workflow_gate.py\" "
-                             "provide_context \"<全部回答原文>\"\n"
-                             "⚠️ 是命令行脚本，不是 DSH 工具（BUG-03）。")),
+                "人工批准工程分析版本后，用 mode2_flow.py register-design 登记建模编制，"
+                "再用 workflow_gate.py provide_context 提交用户已确认的工况。"),
             # ── 把下一步（力学估算 + select 前置）也一并交代清楚 ────────────
             "next_after_mechanics": (
                 "力学估算通过后，**第一步改为确认模式 + 固定两问（并行/单行、是否AI自主）**；"
-                "在 select 之前必须已完成：七阶段 ready + 真实根会话执行过 "
+                "在 select 之前必须已完成：工程分析 approved + 真实根会话执行过 "
                 "mode2_flow.py register-design（房间草案来自 roomProposal）。"),
         }
 
@@ -4227,15 +4194,15 @@ def cmd_provide_context(context_text):
     #   · 若已达到区间，正常放行。
     # 这样既保留了"不因门禁细节卡死新用户"，又把"跳过按需提问"这件事显式化，
     # 避免"以为问了 10 题、实际只问了 1 题"的错觉。
-    # ══ 【2026-11-18 · 七阶段】题数校验整体删除 ══════════════════════════
+    # ══ 【2026-12-10 · 专家卡】题数校验整体删除 ══════════════════════════
     # 旧实现这里用 mode2_flow.question_report 比对"强 ≥10 / 弱 ≥5"的下界，
-    # 没达标就挂一条 question_budget_warning。七阶段引擎没有题数概念
+    # 没达标就挂一条 question_budget_warning。专家卡没有题数概念
     # （真人澄清按决策缺口触发），这条校验已不再有意义，改为只回传
     # 插件的真实进展，供上游判断"分析到哪一步"。
     _budget_warn = None
     _seven_progress = _seven_stage_state() or None
     if _seven_progress and _seven_progress.get("read_error"):
-        _budget_warn = ("七阶段状态读取失败（%s）—— 无法确认分析进度，"
+        _budget_warn = ("专家卡状态读取失败（%s）—— 无法确认分析进度，"
                         "请检查 DSH_SEVEN_STAGE_STATE_DIR。"
                         % _seven_progress.get("read_error"))
     # 第0题答案 + 第二段答案拼在一起，保证力学估算能看到全部关键词
@@ -4429,7 +4396,7 @@ def _archive_finished(state, done_count, total, message):
                     _ls3 += [
                         "",
                         "任务【不得】宣告完成。请先补齐上述各项：",
-                        "  ① 七阶段分析走完并交出凭证（mode2_flow.py seven-status 查看）；",
+                        "  ① 专家卡分析走完并由真人批准（mode2_flow.py seven-status 查看）；",
                         "  ② 真人澄清的原话都已被 interpret（不留待办消息）；",
                         "  ③ 房间草案已由真实根会话登记（mode2_flow.py register-design）；",
                         "  ④ 每个零件保存后由监控器记账（part-saved），验收时核对三大防线凭据；",
@@ -4900,7 +4867,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                 # 现场：任务停在 step=context_asked，调用方直接 select，
                 #   只拿到一句「请先完成力学估算！」——没有说是哪一次调用缺的，
                 #   也没有说载荷文件因此不存在。于是流程带着"无载荷"一路跑到
-                #   七阶段 63/63，交付的是空壳框架（这是本次最贵的 bug）。
+                #   分析全部跑完，交付的却是空壳框架（这是本次最贵的 bug）。
                 # 口径：拦是必须的（没有载荷就没有设计基准），但必须【可操作】。
                 "gate": "MECHANICS_NOT_DONE",
                 "step": state.get("step"),
@@ -4914,7 +4881,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                             "provide_context \"<第二段问题（载荷/材料/工况）的回答原文>\"\n"
                             "它会调用 estimate_mechanics + write_load_case_file，"
                             "落盘 load_cases/gate_load_case.json 并把 step 推到 mechanics_done。\n"
-                            "⚠️ 没有载荷就进入七阶段，设计取值会全是空壳框架"
+                            "⚠️ 没有载荷就开始分析，设计取值会全是空壳框架"
                             "（载荷/材料/安全系数全标缺口），无法建模。"
                             % state.get("step"))}
     # ══ 【BUG-12 修复 · 第二道闸】step 对了，但载荷文件其实不存在/为空 ══════
@@ -5067,7 +5034,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
     #      未给出编制时，**不允许**创建任何建模小屋（下面会拦）。
     _m2mod, _m2err = _m2_require()
     _m2_block = None
-    # ══ 【2026-11-18 · 七阶段】引擎闸门（先于任何下游动作）══════════════
+    # ══ 【2026-12-10 · 专家卡】引擎闸门（先于任何下游动作）══════════════
     # 用户要求：「在 select 实际写所有权、房间启动、监控器登记等动作之前先校验引擎」。
     # 旧引擎已删除，因此这里只认 seven_v03 + 真实根会话 ID 已登记；
     # 不通过时【不改任何状态】，直接返回可操作的拒绝体。
@@ -5102,7 +5069,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             if not _sp_task or str(_sp_task) != str(_task_now3):
                 _sp_stale = True
                 _sp_ok = False
-        # ── 七阶段凭证重查（比对已保存 ticket）──────────────────────────
+        # ── 专家卡凭证重查（比对已保存 ticket）──────────────────────────
         # 这是"设计被用户改答后必须重做"的唯一机器判据：
         #   · 插件 revision+1 → read_design 算出的 ticket 变化 → 这里对不上；
         #   · 凭证本身失效（缺步、缺复审、有未解释原话）也会在这里暴露。
@@ -5111,7 +5078,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             _seven = _m2mod.recheck_design(_wd3)
         except Exception as _sve:
             _seven = {"ok": False,
-                      "gate": "SEVEN_STAGE_RECHECK_ERROR",
+                      "gate": "EXPERT_RECHECK_ERROR",
                       "error": repr(_sve)}
         _seven_ok = bool(_seven.get("ok"))
         _seven_rev = _seven.get("revision")
@@ -5134,11 +5101,11 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "plan_ticket": _sp_ticket,
             "ticket_matches_plan": bool(_seven_ticket_match),
             "authority": _m2mod.SUBPLAN_AUTHORITY,
-            "rule": ("子代理数量不固定 —— 必须由【真实根会话】先让七阶段插件"
-                     "read_design 交出房间草案，再调 mode2_flow.py register-design "
-                     "登记编制。零件验收由外部监控器按 part-saved 事件 + "
-                     "三大防线逐件核验；七阶段凭证未通过或编制未登记前，"
-                     "不得创建任何建模小屋。"),
+            "rule": ("子代理数量不固定 —— 必须由【真实根会话】先让专家卡分析交出"
+                     "房间草案（engineering_analysis_step review + 真人批准），"
+                     "再调 mode2_flow.py register-design 登记编制。"
+                     "零件验收由外部监控器按 part-saved 事件 + 三大防线逐件核验；"
+                     "专家卡凭证未通过或编制未登记前，不得创建任何建模小屋。"),
         }
     save_state(state)
     _sync_mode_gate(choice, parallel)
@@ -5246,7 +5213,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                     rooms = [(r["name"], r.get("type") or "structural") for r in _planned]
                     state["subagent_config"]["rooms"] = rooms
                     state["subagent_config"]["total_rooms"] = len(rooms)
-                    state["subagent_config"]["rooms_source"] = ("七阶段插件 read_design"
+                    state["subagent_config"]["rooms_source"] = ("专家卡 read_design"
                                                                "（roomProposal）")
                     state["subagent_config"]["rooms_rationale"] = _sp_ok.get("rationale")
                     # 每个房间的零件范围也以编制为准（覆盖硬编码的 _room_parts_scope）
@@ -5608,24 +5575,24 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "subagent_plan": _m2_block,
             "how": ["让真实根会话为本任务重新登记编制：",
                     "  python mode2_flow.py register-design",
-                    "（编制只能来自七阶段 read_design 的房间草案；"
+                    "（编制只能来自专家卡 read_design 的房间草案；"
                     "旧的 set-subagent-plan 已删除）"],
         }
 
     # ★ 提问台账属于上一轮任务 → 同样不放行
-    # 【2026-11-18】七阶段的"台账"就是插件状态文件里的 facts（真人口径）。
+    # 【2026-12-10】分析的"台账"就是宿主写的专家卡状态文件（真人口径）。
     #   残留的旧计划文件若带着 question_ledger_stale，说明这是十阶段遗留现场，
     #   直接按"本任务未开始分析"处理。
     if _m2_block and _m2_block.get("question_ledger_stale"):
         return {
             "ok": False,
-            "gate": "SEVEN_STAGE_ANALYSIS_PENDING",
+            "gate": "EXPERT_ANALYSIS_PENDING",
             "step": "mechanics_done",
-            "error": ("本任务的七阶段分析尚未开始（残留的是上一轮的十阶段提问台账）。"),
+            "error": ("本任务的专家卡分析尚未开始（残留的是上一轮的旧提问台账）。"),
             "question_report": _m2_block.get("question_report"),
-            "how": ["按七阶段流程重新分析本任务：",
-                    "  主对话 engineering_seven_stage action=attach →",
-                    "  总计子代理 action=launch → 跑完 63 小步 → register-design"],
+            "how": ["按专家卡流程重新分析本任务：",
+                    "  主对话 engineering_analysis_step action=start →",
+                    "  按状态处理真人问题，完成独立复核和人工批准后 register-design"],
         }
 
     # ★ 【截图第 5 条】载荷为估算值却未经用户复核 → 拒绝开工。
@@ -5685,11 +5652,11 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                 "本闸校验的是门禁状态文件里的 load_is_estimate / load_confirmed_at，"
                 "这两个字段只有 confirm-load 命令会写。"),
         }
-    # ── 【2026-11-18 · 七阶段】真人澄清未清 → 拒绝开工 ────────────────────
-    # 旧实现这里拦的是"十阶段产物过期（stale）"。七阶段的等价判据是：
-    #   · 还有未作答的 question（插件里的 question.id 非空）；
-    #   · 有已捕获但未 interpret 的真人原话（facts 里缺 interpretation）；
-    #   · 有角色上报的 failures / 仍有未完成 job。
+    # ── 【2026-12-10 · 专家卡】真人澄清未清 → 拒绝开工 ────────────────────
+    # 等价判据（读的都是宿主写的专家卡状态文件，不是模型自报）：
+    #   · 还有未作答的 question（startup_review / input / final_review）；
+    #   · 仍有未完成的卡（active 非空）；
+    #   · 有卡片被判失败（failures 非空）。
     # 任何一项存在 → 编制所依据的输入仍可能变，据此开工就是拿过期结论建模。
     if _m2_block and _m2_block.get("subagent_plan_ready"):
         _pr = _m2_block.get("seven_progress") or {}
@@ -5703,39 +5670,36 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
         if _pend:
             return {
                 "ok": False,
-                "gate": "SEVEN_STAGE_ANALYSIS_PENDING",
+                "gate": "EXPERT_ANALYSIS_PENDING",
                 "step": "mechanics_done",
-                "error": ("【模式二强制】七阶段分析仍有未完成项（%s）—— "
+                "error": ("【模式二强制】专家卡分析仍有未完成项（%s）—— "
                           "禁止据此开工。" % "；".join(_pend)),
-                "seven_progress": _pr,
-                "how": ["1) 总计子代理：action=status 看当前 stepContract；",
-                        "2) 有待答问题时：真实根会话 question → capture，"
-                        "总计子代理再 interpret；",
-                        "3) 有角色故障时：action=retry（限次）或 action=partial；",
+                "analysis_progress": _pr,
+                "how": ["1) 真实根会话：engineering_analysis_step action=status 看当前卡与问题；",
+                        "2) 有待答问题时：主对话用 ask_user_question 提问，再 action=capture 回填消息 ID；",
+                        "3) 卡片被退回时：action=retry_cards 指定受影响的卡；",
                         "4) 全部清空后再 select。"],
                 "plan_file": _m2_block.get("plan_file"),
             }
 
-    # ══ 【2026-11-18 · 七阶段】分析凭证未通过 → 拒绝开小屋 ═══════════════
+    # ══ 【2026-12-10 · 专家卡】分析凭证未通过 → 拒绝开小屋 ═══════════════
     if _m2_block and not _m2_block.get("seven_stage_ok"):
         return {
             "ok": False,
-            "gate": "SEVEN_STAGE_HANDOFF_REQUIRED",
+            "gate": "EXPERT_HANDOFF_REQUIRED",
             "step": "mechanics_done",
-            "error": ("【模式二强制】七阶段分析凭证未通过 —— 拒绝放行创建建模小屋："
+            "error": ("【模式二强制】专家卡分析凭证未通过 —— 拒绝放行创建建模小屋："
                       + str(_m2_block.get("seven_stage_error") or "")),
-            "why": ("房间草案只能来自七阶段插件的 read_design（宿主写的凭证文件）。"
-                    "63 个小步、四角色完成理由、独立复审结论、房间草案指纹缺一不可；"
-                    "模型口头声称「分析完了」不算。"),
-            "seven_progress": _m2_block.get("seven_progress"),
+            "why": ("房间草案只能来自专家卡的 read_design（宿主写的凭证文件）。"
+                    "已选卡片逐张求解完成、两份存档哈希未变、CAD 规格通过校验、"
+                    "真人批准当前版本 —— 缺一不可；模型口头声称「分析完了」不算。"),
+            "analysis_progress": _m2_block.get("seven_progress"),
             "how": [
-                "1) 真实主对话：用 subagent_fork 创建一级【总计子代理】；",
-                "2) 真实主对话：调 engineering_seven_stage action=attach"
-                "（taskId + planner=总计子代理的真实 sessionId）；",
-                "3) 总计子代理：action=launch 启动知识/设计/反驳三个二级会话；",
-                "4) 三个角色各自 action=bind，然后按 status 的 stepContract 逐步提交；",
-                "5) 总计子代理：action=propose_rooms 提交房间草案，再按角色顺序 end；",
-                "6) 回到根会话：python mode2_flow.py register-design 登记编制后再 select。",
+                "1) 真实根会话：engineering_analysis_step action=start，绑定真人原始需求；",
+                "2) 按 status.question 用 ask_user_question 提问，再 action=capture 回填消息 ID；",
+                "3) 依次完成开工确认、按依赖求解、系统工程师复核；",
+                "4) 独立复核通过后，请真人批准当前建模版本；",
+                "5) 批准后回到根会话：python mode2_flow.py register-design 登记编制再 select。",
             ],
             "plan_file": _m2_block.get("plan_file"),
         }
@@ -5743,12 +5707,13 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
     if _m2_block and not _m2_block.get("ticket_matches_plan"):
         return {
             "ok": False,
-            "gate": "SEVEN_STAGE_DESIGN_CHANGED",
+            "gate": "EXPERT_DESIGN_CHANGED",
             "step": "mechanics_done",
-            "error": ("七阶段设计版本与已登记编制不一致（登记 %r → 当前 %r）—— "
+            "error": ("专家卡设计版本与已登记编制不一致（登记 %r → 当前 %r）—— "
                       "用户改答后下游结论已作废，必须重新登记编制。"
                       % (_m2_block.get("plan_ticket"), _m2_block.get("seven_stage_ticket"))),
-            "why": ("插件在用户改答后 revision+1，受影响最早小步及其下游消息凭据全部作废。"
+            "why": ("插件在用户改答（action=revise）后 revision+1，"
+                    "受影响卡片及其下游结果、人工批准全部作废。"
                     "继续按旧编制开房间 = 拿过期结论建模。"),
             "how": ["真实根会话：python mode2_flow.py register-design 重新登记；",
                     "然后重新执行 select（房间表会按最新草案重建）。"],
@@ -5761,11 +5726,11 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "gate": "MODE2_SUBAGENT_PLAN_REQUIRED",
             "step": "mechanics_done",
             "error": ("【模式二强制】尚未登记子代理编制 —— 拒绝放行创建建模小屋。"),
-            "why": ("房间数量与零件范围必须来自七阶段的分析结论（roomProposal），"
+            "why": ("房间数量与零件范围须依据已批准的工程分析结果，"
                     "不能退回代码默认房间表，也不能由模型自己写 --decided-by 冒充。"),
             "subagent_plan": _m2_block,
             "how": [
-                "1) 让七阶段插件跑到 ready（三个角色 + 总计 + 真实根都 end）；",
+                "1) 让工程分析跑到 approved（求解、独立复核和真人批准当前版本）；",
                 "2) 在【真实根会话】里执行：",
                 "     python mode2_flow.py register-design",
                 "3) 再回来执行 select（房间表完全按草案生成，不再追加固定角色）。",
@@ -7156,11 +7121,11 @@ def _main_body():
                                                 "register-design / recheck-design / seven-status / "
                                                 "subagent-plan / rooms-template / room-types / "
                                                 "parts-board / export-docx / pre-delivery"
-                                                "（旧十阶段子命令已删除，现为七阶段）；"
+                                                "（旧十阶段/七阶段子命令已删除，现为专家卡）；"
                                                 "python %s mode2 --help 查看全部" % _me,
-                              "register-design": "【七阶段】真实根会话登记房间编制（唯一入口）："
+                              "register-design": "【专家卡】真实根会话登记房间编制（唯一入口）："
                                                  "python %s register-design" % _me,
-                              "seven-status": "【七阶段】查看分析凭证 + 编制是否就绪"
+                              "seven-status": "【专家卡】查看分析凭证 + 编制是否就绪"
                                               "（stage-status 为旧别名）："
                                               "python %s seven-status" % _me,
                               "pre-delivery": "【模式二】交付前总闸自检（缺项会列出）："
@@ -7323,7 +7288,7 @@ def _main_body():
         sys.exit(_rc)
     elif cmd in ("seven-status", "stage-status", "stages"):
         # 【2026-11-18】stage-status 旧名保留为别名（外部脚本还在调），
-        # 但返回体换成了七阶段证据：引擎、根会话、凭证、编制、进度。
+        # 但返回体换成了分析证据：引擎、根会话、凭证、编制、进度。
         _m2c, _m2e = _m2_require()
         if _m2c is None:
             print(json.dumps({"ok": False, "error": _m2e}, ensure_ascii=False, indent=2))
@@ -7352,7 +7317,7 @@ def _main_body():
         print(json.dumps(_r, ensure_ascii=False, indent=2))
         sys.exit(0 if _eng.get("ok") else 1)
     elif cmd in ("register-design", "register_design"):
-        # 【2026-11-18 · 七阶段】真实根会话把 read_design 的房间草案登记为编制。
+        # 【2026-12-10 · 专家卡】真实根会话把 read_design 的房间草案登记为编制。
         _m2c, _m2e = _m2_require()
         if _m2c is None:
             print(json.dumps({"ok": False, "error": _m2e}, ensure_ascii=False, indent=2))

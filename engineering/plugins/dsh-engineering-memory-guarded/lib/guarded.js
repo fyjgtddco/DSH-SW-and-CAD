@@ -115,7 +115,8 @@ function recentPages(messages, previous, revised, redacted = new Set()) {
     }
     if (message.role === 'tool' && !message.isError && message.source?.kind === 'tool') {
       const tool = calls.get(message.toolCallId ?? message.source.callId);
-      if (tool === 'ask_user_question' || tool === 'engineering_seven_stage') {
+      // 【2026-12-10】分析工具只剩 engineering_analysis_step（专家卡）。
+      if (tool === 'ask_user_question' || tool === 'engineering_analysis_step') {
         let result;
         try { result = JSON.parse(messageText(message)); }
         catch { continue; }
@@ -129,9 +130,9 @@ function recentPages(messages, previous, revised, redacted = new Set()) {
             if (!pages.has(id)) pages.set(id, { kind: 'answer', id, text });
           }
         }
-        if (tool === 'engineering_seven_stage' && result?.ok !== false &&
+        if (tool === 'engineering_analysis_step' && result?.ok !== false &&
             /^[\w.-]{1,80}$/.test(result?.taskId ?? '') && /^[a-z_]{1,40}$/.test(result?.phase ?? '')) {
-          const step = result.current?.step;
+          const step = result.current?.id;
           pages.set('workflow', { kind: 'workflow', id: 'workflow', task: result.taskId,
             step: typeof step === 'string' && /^\d+(\.\d+)*$/.test(step) ? step : '', phase: result.phase });
         }

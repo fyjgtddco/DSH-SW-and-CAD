@@ -334,9 +334,9 @@ if (-not (Test-Path $UiSrc)) {
         if (Test-Path $GuardSrc) {
             Copy-Tree $GuardSrc (Join-Path $nm 'dsh-engineering-memory-guarded') ('guard@' + $prof)
         }
-        # [2026-11-18] Seven-stage analysis plugin: files only, never a bundle.
-        #   Its lib/steps.json (63 sub-steps) MUST ship with it -- without it
-        #   flow.js throws on import and the preset row fails to mount.
+        # [2026-12-10] Expert-card analysis plugin (package name unchanged):
+        #   files only, never a bundle. lib/index.js + lib/expert-cards.js MUST
+        #   ship with it; steps.json / flow.js were deleted with the old engine.
         if (Test-Path $SevenSrc) {
             Copy-Tree $SevenSrc (Join-Path $nm 'dsh-engineering-seven-stage') ('seven@' + $prof)
         }

@@ -1,22 +1,23 @@
 // ══════════════════════════════════════════════════════════════════════════
-// view.mjs — 「七阶段运行日志」面板的浏览器半（由宿主同源发布，动态 import）
+// view.mjs — 「分析运行日志」面板的浏览器半（由宿主同源发布，动态 import）
 // ══════════════════════════════════════════════════════════════════════════
 // 与独立预览版的唯一差异（对齐 DSH 工程模式页面）：
 //   ① 下载文件名追加本地时间戳，同一任务多次导出不会互相覆盖；
 //   ② 其余逻辑与 model.mjs 的摘要口径逐字一致，不做第二套判定。
 // 本文件只读：不写会话、不调工具、不发网络请求（请求由宿主传入的 load 发出）。
+// 【2026-12-10 · 七阶段下线】角色只剩：主对话 / 执行子代理 / 设计。
 const roles = {
-  root: '主对话', planner: '总计子代理', knowledge: '知识', design: '设计',
-  review: '反驳 / 复审', unknown: '身份未确认',
+  root: '主对话', worker: '执行子代理', design: '设计', unknown: '身份未确认',
 };
 const kinds = {
   workflow: '流程', tool: '工具', model: '模型', turn: '回合',
   agent: 'Agent', message: '消息', compaction: '上下文压缩',
 };
+// 专家卡的生命周期状态（与 expert-cards.js 的 phase 逐字对应）。
 const phases = {
-  setup: '绑定角色', frame: '确定步骤范围', knowledge: '搜集知识', preflight: '预审',
-  design: '设计', review: '复审', resolve: '处理异议', commit: '登记完成',
-  evidence_wait: '等待补证', ready: '分析完成', partial: '部分交付',
+  startup_review: '等待开工审核', solving: '正在求解', closing: '正在保存分析记录',
+  blocked: '等待补充工程条件', ready_for_review: '待复核', independent_review: '系统工程师正在独立复核',
+  final_review: '等待人工审核', approved: '人工审核已通过', returned: '分析结果已退回', dispatch_failed: '派题失败',
 };
 const states = {
   model: '未见模型返回', tool: '未见工具返回', running: '回合未记录结束',
@@ -67,7 +68,7 @@ function renderWorkflow(workflow, observedAt, history) {
   const wrapper = element('section', { class: 'rl-workflow', 'aria-label': '流程状态' });
   if (!workflow) {
     wrapper.append(element('div', { class: 'rl-card' }, element('h2', {}, '流程状态'),
-      element('p', { class: 'rl-muted' }, '当前会话未读到可确认的七阶段状态。可继续查看 Agent 和会话日志。')));
+      element('p', { class: 'rl-muted' }, '当前会话未读到可确认的分析状态。可继续查看 Agent 和会话日志。')));
     return wrapper;
   }
   const w = workflow;
@@ -267,7 +268,7 @@ export function mountLogPanel(container, { load, intervalMs = 2500 } = {}) {
 
   const root = element('div', { class: 'dsh-runlog' },
     element('header', { class: 'rl-header' },
-      element('div', {}, element('h1', {}, '七阶段运行日志'), status, updated),
+      element('div', {}, element('h1', {}, '分析运行日志'), status, updated),
       element('div', { class: 'rl-actions' }, refresh, download, downloadStatus)),
     notice, workflow, roster, slowest,
     element('section', { 'aria-label': '事件时间线' },

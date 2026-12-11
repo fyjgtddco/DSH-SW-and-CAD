@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""【A12 回归测试 · 七阶段版】rooms 示例与校验器必须同源
+"""【A12 回归测试 · 专家卡版】rooms 示例与校验器必须同源
 
 现场（d921be74:475）：
     子代理照抄任务书里的 rooms 示例后登记编制，被拒：
@@ -7,9 +7,9 @@
     —— 校验器强制每个 room 有 type，而提示词里流传的示例只有
     {name, parts, why, depends_on}，示例与校验器不同源，模型只能反复试错。
 
-【2026-11-18 · 十阶段 → 七阶段】
-    'set-subagent-plan' 已被删除（编制只能来自七阶段 read_design）。
-    本测试改为锁定七阶段版的三件事：
+【2026-11-18 · 十阶段 → 专家卡】
+    'set-subagent-plan' 已被删除（编制只能来自专家卡 read_design）。
+    本测试改为锁定专家卡版的三件事：
       A. rooms-template 本身合法（每个房间都带 type，且 type 落在规范类型表内）；
       B. 类型口径与校验器【同源】（allowed_types == CANONICAL_ROOM_TYPES）；
       C. 同一份房间草案经 _normalize_rooms_from_design 规范化后：
@@ -99,7 +99,7 @@ for _tp in ("assembly", "drafting"):
     ck("模板已含收尾房间类型 %s（免得靠自动补齐）" % _tp,
        _tp in [r.get("type") for r in _rooms])
 ck("模板给出 usage（怎么用）", bool(tpl.get("usage")))
-ck("usage 指向七阶段入口 register-design",
+ck("usage 指向专家卡入口 register-design",
    any("register-design" in str(x) for x in (tpl.get("usage") or [])),
    tpl.get("usage"))
 ck("★ usage 不再教人调已删除的 set-subagent-plan",

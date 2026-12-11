@@ -1,4 +1,6 @@
-# DSH 专家卡分析
+# DSH 专家卡分析（历史资料）
+
+专家卡入口和执行流程已停用。新任务使用工程分析，按需求基线和参数依赖派题，经过独立复核与人工批准。旧任务记录可读。下文记录旧版协议，供维护历史资料。
 
 启动、求解和人工审核通过宿主工具 `engineering_analysis_step` 完成。主会话仍使用工程模式的 `workflow_gate.py init` 登记 taskId 和真实根会话。配置卡库后，新任务从专家卡工具开始。旧任务的七阶段记录仍能查询。
 
@@ -12,9 +14,15 @@
 `templates` 查看已启用的设备类型，用 `lookup {query}` 查询同目录 `handbook-index.jsonl`。索引所载文件路径相对
 `handbook-manifest.json` 的 source。按所选卡片完成求解后，若卡片无独立的 CAD 输出，插件会追加 DSH 的零件装配规格步骤。
 
+子代理拓扑是固定的四个：`start` 时一次建齐总计子代理与其下三个 L2（knowledge / design / review），
+建好后都处于待命状态，只有当前卡片对应的角色会被唤醒。
+
 实际例证与覆盖范围应由手册复核者确认。试验卡只用于测试。不具备复核卡时工具返回 `EXPERT_TEMPLATE_LIBRARY_REQUIRED` 或 `EXPERT_NO_REVIEWED_TEMPLATES`。
 
-`start` 接收 `machineType`、真人原始需求的 `requirementMessageId`、`boundary`、`operatingConditions`、`depth`。1.1 执行者提交 `parameters.assessment`、计算或整理记录、依据，工具将基线和候选卡发给主对话。主对话使用 `status.question.items` 的题号及原文走宿主问答。选择题由用户自填选卡 ID 的 JSON 数组。数值题包含模板规定的单位。随后用宿主问答结果消息 ID 调用 `capture`。
+`start` 接收 `machineType`、`boundary`、`operatingConditions`、`depth`，以及可选的 `requirementMessageId`。
+省略 `requirementMessageId`（或传空串、传对不上的值）时，插件自动取最近一条 `source=user` 的真人原文；
+只有多轮对话里必须锁定最初那条需求时才显式填。需要先看有哪些可选 id，调只读的 `action=messages`，
+返回 `{id, source, text}` 列表。准入条件没有放宽：仍然只认真人来源。1.1 执行者提交 `parameters.assessment`、计算或整理记录、依据，工具将基线和候选卡发给主对话。主对话使用 `status.question.items` 的题号及原文走宿主问答。选择题由用户自填选卡 ID 的 JSON 数组。数值题包含模板规定的单位。随后用宿主问答结果消息 ID 调用 `capture`。
 
 ## 分析和记忆接口
 

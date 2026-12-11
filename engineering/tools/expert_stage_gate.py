@@ -1,0 +1,264 @@
+"""专家卡凭证的只读读闸（DSH 宿主是唯一写入方）。
+
+════════════════════════════════════════════════════════════════════════════
+它是什么
+════════════════════════════════════════════════════════════════════════════
+专家卡插件（宿主进程里的 Cordis 插件 `dsh-engineering-seven-stage`，只注册工具
+`engineering_analysis_step`）把每个任务的分析状态写进
+`<stateDir>/<task_id>.expert.json`，逐卡的结果与计算记录另存进
+`<stateDir>/<task_id>.expert-records/`。这些文件由宿主写、由 ACL 保护，
+模型工具碰不到 —— 这就是凭证的信任根。
+
+Python 侧（门禁 / 建模 / 交付）要判断「这次设计能不能开工」，只能读这些文件，
+**不能**采信模型自报的任何字段（ticket / revision / 分析者会话 ID 都一样）。
+
+════════════════════════════════════════════════════════════════════════════
+【2026-12-10 · 七阶段下线】
+════════════════════════════════════════════════════════════════════════════
+现场：门禁第 3 步同时给出两条分析路径（七阶段 63 小步 / 专家卡），模型会两边都试。
+用户要求删掉七阶段、只保留专家卡。本文件是原 `seven_stage_gate.py` 的替代：
+
+  · 删掉了 `_STEPS` / `_SPEC_HASH` / `steps.json` 指纹与 63 小步的全部判据；
+  · `read_design()` 只剩专家卡一条读法（人工批准 + 存档哈希 + CAD 规格 + 房间覆盖）；
+  · `state_dir_for()` 口径【一个字都没改】—— 状态目录仍是
+    `<workflow_state 所在目录>/seven_stage`，专家卡侧车就落在那里。
+
+判据一条都不放宽：
+  · 必须是本任务、本真实根会话的 `dsh-expert-cards@1` 状态；
+  · 必须有真人批准（approval.actor=真实根会话、有 messageId / question / digest）；
+  · 批准时的 digest 必须与当前 handoff 一致，baselineVersion 也必须一致；
+  · 没有在途步骤（active）、没有待确认关闭（pendingClose）、没有待答问题；
+  · 每张卡的 result / calculations 存档必须仍在任务目录内、哈希未变、
+    身份与台账一致，且与人工审核时的索引逐项相同；
+  · CAD 规格必须通过零件/尺寸/定位校验，且房间零件完整覆盖这些零件。
+
+调用约定（未变）：
+
+    登记编制（真实根会话，只调一次）：
+
+        from expert_stage_gate import read_design
+        draft = read_design(current_task_id, trusted_root_session_id)
+        draft["ok"] 才允许把 draft["rooms"] 交给编制校验；把 draft["ticket"] 存下来。
+
+    重查（select / 恢复开工 / 建模放权 / 交付前）：
+
+        current = read_design(current_task_id, trusted_root_session_id, saved_ticket)
+        # saved_ticket 非空，current["ok"] 才能继续调用原本的下游门禁。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+
+#: 专家卡状态文件的 schema（宿主侧 expert-cards.js 的 `schema` 常量）
+_SCHEMA = "dsh-expert-cards@1"
+
+
+def _cad_part_ids(cad):
+    parts, placement = cad["parts"], cad["placement"]
+    ids = {p["id"] for p in parts}
+    if not ids or len(ids) != len(parts) or len(placement) != len(parts):
+        return set()
+    def number(value):
+        return type(value) in (int, float) and math.isfinite(value)
+    for part in parts:
+        dimensions = part["dimensions"]
+        if (not part["geometry"].strip() or not part["materialOrModel"].strip()
+                or not any(d["unit"] == "mm" for d in dimensions)
+                or not all(d["name"].strip() and d["basis"].strip()
+                           and number(d["value"]) and d["value"] > 0
+                           and d["unit"] in ("mm", "deg") for d in dimensions)):
+            return set()
+    if {p["part"] for p in placement} != ids:
+        return set()
+    for pos in placement:
+        if (pos["to"] not in ids | {"ground"} or not pos["datum"].strip()
+                or not all(len(pos[key]) == 3 and all(number(v) for v in pos[key])
+                           for key in ("position_mm", "rotation_deg"))):
+            return set()
+    links = {p["part"]: p["to"] for p in placement}
+    for part in ids:
+        for _ in ids:
+            part = links.get(part, part)
+        if part != "ground":
+            return set()
+    return ids
+
+
+def _workflow_state_path():
+    """权威 workflow_state.json 的绝对路径（读不到返回 None）。
+
+    只读、失败即 None —— 绝不猜路径。与 mode2_flow / workflow_gate 同源，
+    都走 _store.state_dir()。
+    """
+    try:
+        import _store as _st
+        _sd = _st.state_dir()
+    except Exception:
+        return None
+    if not _sd:
+        return None
+    return os.path.join(_sd, "workflow_state.json")
+
+
+def state_dir_for(task_id=None):
+    """解析分析状态目录。**必须与 Node 侧逐字一致**。
+
+    优先级：
+      ① DSH_SEVEN_STAGE_STATE_DIR（部署方显式配置，必须是绝对路径）
+      ② <workflow_state.json 所在目录>/seven_stage
+      ③ None（调用方 fail-closed）
+
+    ⚠️ 环境变量名保留 `DSH_SEVEN_STAGE_STATE_DIR`：它是【部署契约】的一部分
+       （preset / sync 脚本 / 已装机器都用这个名字），改名会让现有部署读不到
+       自己的状态目录。目录里的内容早已只有专家卡侧车，与七阶段无关。
+
+    Returns: (path_or_None, source)
+    """
+    raw = os.environ.get("DSH_SEVEN_STAGE_STATE_DIR", "")
+    if raw and Path(raw).is_absolute():
+        return raw, "env:DSH_SEVEN_STAGE_STATE_DIR"
+    wf = _workflow_state_path()
+    if wf:
+        _d = os.path.join(os.path.dirname(wf), "seven_stage")
+        if Path(_d).is_absolute():
+            return _d, "sibling-of-workflow_state/seven_stage"
+    return None, "unconfigured"
+
+
+def expert_state_path(task_id, state_dir=None):
+    """该任务的专家卡状态文件绝对路径（不保证存在）。"""
+    base = state_dir or state_dir_for(task_id)[0]
+    if not base:
+        return None
+    return os.path.join(base, "%s.expert.json" % task_id)
+
+
+def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_records, denied):
+    state = json.loads(path.read_text(encoding="utf-8"))
+    handoff = state.get("handoff") or {}
+    approval = state.get("approval") or {}
+    if (state.get("schema") != _SCHEMA or state.get("taskId") != task_id
+            or state.get("root") != root_session_id or approval.get("actor") != root_session_id
+            or state.get("phase") != "approved" or not approval.get("messageId") or not approval.get("question")
+            or not approval.get("digest") or approval["digest"] != handoff.get("digest")
+            or state.get("baselineVersion") != handoff.get("baselineVersion")
+            or state.get("active") or state.get("pendingClose") or state.get("question")):
+        return denied("工程分析结果须由真人批准对应版本后才能登记。", code="EXPERT_HUMAN_APPROVAL_REQUIRED")
+    archive = path.parent / f"{task_id}.expert-records"
+    project = state.get("analysisKind") == "project"
+    if project:
+        startup = state["startupApproval"]
+        initial, final = state["baselineAssessment"], state["independentReview"]
+        reviewer = state["workers"]["review"]
+        frozen = state["baseline"]["frozen"]
+        if (startup["actor"] != root_session_id or not startup["question"]
+                or startup["reviewer"] != reviewer or reviewer == state["workers"]["design"]
+                or startup["result"] != initial["receipt"]["result"]["sha256"]
+                or frozen["requirement"] != state["baseline"]["requirement"]
+                or any(initial["parameters"][key] != frozen[key] for key in
+                       ("functions", "boundaries", "operatingConditions", "acceptance", "depth", "inputs"))
+                or final["parameters"]["verdict"] != "pass" or final["parameters"]["issues"]
+                or final["parameters"]["digest"] != handoff["digest"]):
+            return denied("开工基线或独立复核与当前交付版本不一致。", code="PROJECT_REVIEW_STALE")
+        for row, card_id, step_id in ((initial, "baseline", "1.1"), (final, "final-review", "3.1")):
+            identity = row["identity"]
+            if (row["worker"] != reviewer or identity["taskId"] != task_id
+                    or identity["cardId"] != card_id or identity["stepId"] != step_id
+                    or (step_id == "3.1" and identity["baselineVersion"] != state["baselineVersion"])):
+                return denied("独立复核的会话或步骤不符。", code="PROJECT_REVIEW_STALE")
+            for name in ("result", "calculations"):
+                proof = row["receipt"][name]
+                recorded = Path(proof["path"]).resolve()
+                if recorded.parent != archive.resolve():
+                    return denied("审核存档路径不属于当前任务。", code="PROJECT_REVIEW_STALE")
+                raw = recorded.read_bytes()
+                body = json.loads(raw)
+                if (hashlib.sha256(raw).hexdigest() != proof["sha256"]
+                        or body["identity"] != identity or body["worker"] != reviewer
+                        or (name == "result" and body["parameters"] != row["parameters"])):
+                    return denied("审核证据缺失或已改动。", code="PROJECT_REVIEW_STALE")
+    record_list = []
+    reviewed_index = []
+    if not state["cards"] or not state["startupApproval"]["messageId"]:
+        return denied("专家卡缺开工确认或已选卡片。", code="EXPERT_RECORD_INVALID")
+    for card in state["cards"]:
+        row = state["results"][card["id"]]
+        for name in ("result", "calculations"):
+            proof = row["receipt"][name]
+            archived = Path(proof["path"]).resolve()
+            if archived.parent != archive.resolve():
+                return denied("专家卡记录路径不属于当前任务。", code="EXPERT_RECORD_INVALID")
+            raw = archived.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != proof["sha256"]:
+                return denied("专家卡证据读取失败或已改动。", code="EXPERT_RECORD_INVALID")
+            body = json.loads(raw)
+            if body["identity"] != row["identity"] or body["identity"]["taskId"] != task_id:
+                return denied("专家卡记录身份与任务不符。", code="EXPERT_RECORD_INVALID")
+            if name == "result" and any(body.get(k) != row.get(k) for k in
+                                        ("parameters", "basis", "checks", "unresolved")):
+                return denied("专家卡结果和存档不一致。", code="EXPERT_RECORD_INVALID")
+        reviewed_index.append({"id": card["id"], "result": row["receipt"]["result"]["sha256"],
+                               "calculations": row["receipt"]["calculations"]["sha256"]})
+        record_list.append(row)
+    if reviewed_index != handoff["index"]:
+        return denied("人工审核后专家卡结果发生变更。", code="EXPERT_REVIEW_STALE")
+    specs = [row["parameters"]["cadSpec"]["value"] for row in record_list if "cadSpec" in row["parameters"]]
+    cad = handoff["cadSpec"]
+    ids = _cad_part_ids(cad)
+    parts = [p for room in handoff["rooms"] for p in room["parts"]]
+    if specs != [cad] or not ids or len(parts) != len(ids) or set(parts) != ids:
+        return denied("专家卡 CAD 规格或房间零件与已审结果不一致。", code="EXPERT_CAD_SPEC_INVALID")
+    ticket = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False,
+                                      separators=(",", ":")).encode("utf-8")).hexdigest()
+    if sealed_ticket is not None and ticket != sealed_ticket:
+        return denied("专家卡已审版本变更，必须重新登记。", code="EXPERT_REVIEW_STALE")
+    result = {"ok": True, "task_id": task_id, "ticket": ticket, "revision": int(state["baselineVersion"]),
+              "analyst_session_id": state["workers"]["design"], "rooms": handoff["rooms"],
+              "rationale": "按人工批准的工程分析结果分配建模零件", "scope": state["baseline"]["depth"],
+              "design_inputs": state["baseline"]["inputs"], "cad_spec": cad}
+    if include_records:
+        result["design_record"] = state
+        result["end_reasons"] = {"human": approval}
+    return result
+
+
+def read_design(task_id, root_session_id, sealed_ticket=None, *, include_records=False):
+    """重查专家卡凭证。任何一项不满足都返回 ok=False（fail-closed）。
+
+    没有专家卡状态文件时不再回退任何其它引擎 —— 七阶段读闸已随引擎一起删除，
+    这里必须报"尚未开始"，而不是让调用方以为"还能走另一条路"。
+    """
+    def denied(reason, **extra):
+        out = {"ok": False, "gate": "EXPERT_HANDOFF_REQUIRED", "error": reason}
+        out.update(extra)
+        return out
+
+    if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", task_id):
+        return denied("任务 ID 不合法。")
+    if not root_session_id:
+        return denied("缺少由 DSH 宿主取得的真实根会话 ID。")
+    state_dir, source = state_dir_for(task_id)
+    if not state_dir:
+        return denied("专家卡状态目录未配置：请设置绝对路径 DSH_SEVEN_STAGE_STATE_DIR，"
+                      "或确保本任务交付目录可用（会回落到 <交付目录>/seven_stage）。",
+                      state_dir_source=source)
+    _dir = Path(state_dir)
+    if not _dir.is_absolute():
+        return denied("必须配置绝对路径 DSH_SEVEN_STAGE_STATE_DIR 并与 DSH 宿主一致。")
+    try:
+        expert_path = _dir / f"{task_id}.expert.json"
+        if not expert_path.is_file():
+            return denied("本任务还没有工程分析记录。请让主对话调用 "
+                          "engineering_analysis_step action=start 开工，"
+                          "完成参数求解、独立复核和人工批准后再登记建模编制。",
+                          code="EXPERT_ANALYSIS_NOT_STARTED", state_dir_source=source)
+        return _read_expert_design(expert_path, task_id, root_session_id,
+                                   sealed_ticket, include_records, denied)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as err:
+        return denied(f"当前专家卡凭证不可读取或不完整（{type(err).__name__}）。",
+                      state_dir=state_dir, state_dir_source=source, detail=str(err)[:200])

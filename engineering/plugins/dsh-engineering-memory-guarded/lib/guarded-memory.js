@@ -214,7 +214,7 @@ export function readableSummary(graph, pages) {
   append('用户要求', pages.filter(page => page.kind === 'user').map(page => page.text));
   append('问答确认', pages.filter(page => page.kind === 'answer')
     .map(page => page.id.slice(page.id.indexOf('/') + 1) + ' · ' + page.text));
-  append('七阶段进度（压缩时的工具记录）', pages.filter(page => page.kind === 'workflow')
+  append('分析进度（压缩时的工具记录）', pages.filter(page => page.kind === 'workflow')
     .map(page => [page.task, page.step && '步骤 ' + page.step, '阶段 ' + page.phase].filter(Boolean).join(' · ')));
   if (pages.some(page => page.kind === 'user-evidence')) {
     sections.push('包含旧数值的历史条目已归档。当前尺寸以经审核的活动约束为准。');

@@ -100,10 +100,17 @@ test('actual host apply keeps connection and read-only routes available without 
  //   否则 apply() 跑到 createMonitorLogHandler(...) 就 ReferenceError。
  //   该路由的正确性由 test/monitor-log.test.mjs 独立覆盖。
  const createMonitorLogHandler=()=>async()=>{};
- // 【2026-11-26】七阶段运行日志路由（另路接入）同样被剥掉 import，也要补桩：
+ // 【2026-11-26】分析运行日志路由（另路接入）同样被剥掉 import，也要补桩：
  //   /run-log 及其两块静态资源的路由逻辑由 run-log 面板自己的用例覆盖。
  const createRunLogHandler=()=>async()=>{};
  const createRunLogAssetHandler=()=>async()=>{};
+ // 【2026-12-11】工程插件目录路由（/engineering-plugins）同样被剥掉 import，
+ //   必须补桩，否则 apply() 跑到 createEngineeringCatalogHandler(...) 就
+ //   ReferenceError，整个「宿主半能否装配」的用例跟着红。
+ //   该路由的正确性由 test/engineering-catalog.test.mjs 独立覆盖。
+ const createEngineeringCatalogHandler=()=>async()=>{};
+ // 目录数据也是被剥掉的 import（import * as engineeringCatalog），同样补桩。
+ const engineeringCatalog={CATALOG:[],STAGES:[],resolveCatalog:()=>[],summarize:()=>({})};
  const CONFIG_NAME='sw_monitor.json';
  const classifyModelError=e=>({kind:'unknown',message:String(e&&e.message||e)});
  const backoffMsOf=()=>0;
@@ -125,7 +132,7 @@ test('actual host apply keeps connection and read-only routes available without 
   hasStandaloneMarker,collectWaitingEvidence,turnGuardIsAnalystAgent,readAnalystSessionId,latestContextWindow,
   memGuardEnabled,maxActiveSubagents,reclaimThresholdPct,reclaimIntervalMs,evaluateConcurrency,
   countOccupiedChildren,memorySnapshot,createReclaimer,createMonitorLogHandler,
-  createRunLogHandler,createRunLogAssetHandler,createRunControl,
+  createRunLogHandler,createRunLogAssetHandler,createRunControl,createEngineeringCatalogHandler,engineeringCatalog,
   childRunMonitor:()=>({dispose(){}}),monitorService:()=>({}),
   DefenseSigner:class{writeRuntime(){}startGuard(){}stopGuard(){}},process:{env:{...env},platform:process.platform,cwd:()=>temp},console:{log(){},warn(){},error(){}},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},URL,URLSearchParams};
  vm.runInNewContext(source+'\nthis.boot=apply;',sandbox);const dispose=sandbox.boot(ctx2);

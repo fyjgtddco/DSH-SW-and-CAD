@@ -85,7 +85,7 @@ function renderAt(pages) {
 function pageOf(label) {
   if (label === '日常使用') return 'daily';
   if (label === '开发者使用') return 'developer';
-  if (label === '七阶段运行日志') return 'dev-seven';
+  if (label === '分析运行日志') return 'dev-seven';
   if (label === '外部监控插件') return 'dev-monitor';
   return label;
 }
@@ -131,26 +131,26 @@ console.log('\n=== 2. 开发者使用 = 目录页（不是面板） ===');
 const dev = renderPage('developer');
 check('标题是「开发者使用」', dev.text.includes('开发者使用'));
 check('出现「开发者目录」', dev.text.includes('开发者目录'));
-check('目录含「七阶段运行日志」', dev.text.includes('七阶段运行日志'));
+check('目录含「分析运行日志」', dev.text.includes('分析运行日志'));
 check('目录含「外部监控插件」', dev.text.includes('外部监控插件'));
 check('目录页有说明「只读」', dev.text.includes('只读'));
 check('★ 目录页不渲染任何日志面板', !dev.text.includes('外部监控插件 · 诊断日志'));
-check('目录页不渲染七阶段面板', !dev.text.includes('七阶段运行日志\u0000') && !dev.text.includes('子步骤进度'));
+check('目录页不渲染分析面板', !dev.text.includes('分析运行日志\u0000') && !dev.text.includes('子步骤进度'));
 check('有返回「栏目首页」按钮', dev.text.includes('← 栏目首页'));
 check('有「切换到日常使用」按钮', dev.text.includes('切换到日常使用'));
 
 console.log('\n=== 3. 子面板：只渲染自己那一块 ===');
 const seven = renderPage('dev-seven');
-check('七阶段面板标题正确', seven.text.includes('七阶段运行日志'));
-check('★ 七阶段页【不含】监控器面板', !seven.text.includes('外部监控插件 · 诊断日志'));
+check('分析面板标题正确', seven.text.includes('分析运行日志'));
+check('★ 分析页【不含】监控器面板', !seven.text.includes('外部监控插件 · 诊断日志'));
 check('★ 返回按钮是「← 开发者目录」', seven.text.includes('← 开发者目录'));
 check('提供互跳按钮「看外部监控插件」', seven.text.includes('看外部监控插件'));
 
 const mon = renderPage('dev-monitor');
 check('监控器面板标题正确', mon.text.includes('外部监控插件'));
-check('★ 监控器页【不含】七阶段面板', !mon.text.includes('子步骤进度'));
+check('★ 监控器页【不含】分析面板', !mon.text.includes('子步骤进度'));
 check('★ 返回按钮是「← 开发者目录」', mon.text.includes('← 开发者目录'));
-check('提供互跳按钮「看七阶段日志」', mon.text.includes('看七阶段日志'));
+check('提供互跳按钮「看分析日志」', mon.text.includes('看分析日志'));
 
 console.log('\n=== 4. 日常使用 = 两级（2026-11-28） ===');
 const daily = renderPage('daily');
@@ -179,7 +179,7 @@ check('daily-agent 锁 forceTab=agent', /forceTab:\s*'agent'/.test(srcDaily));
 console.log('\n=== 5. 面板互斥：任何时刻只渲染一块 ===');
 // ⚠️ 判据必须用【组件根节点的 className】，不能用文案：
 //   · 「外部监控插件」这几个字在目录卡片和互跳按钮里也有 → 文案会假阳性；
-//   · 七阶段的「子步骤进度」由 view.mjs 异步挂载，静态树里根本不存在；
+//   · 分析的「子步骤进度」由 view.mjs 异步挂载，静态树里根本不存在；
 //   · 插件里本就有一个 id="dsh-engineering-runlog-style"（样式），
 //     用 includes('eng-runlog') 也会命中它 → 必须精确匹配 className 分词。
 const hasPanelClass = (t, cls) => t.nodes.some(n =>

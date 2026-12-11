@@ -79,13 +79,13 @@ provider: filesystem
 
 ## 一、架构总览
 
-> 🔴 **【2026-10-28】** 房间表**不再固定**。数量与细分由【总计子代理】按功能分解决定，
+> 🔴 **【2026-10-28】** 房间表**不再固定**。数量与细分由【专家卡分析结论】按功能分解决定，
 > 主对话只照着 `select` 返回的 `wave1` 开房间。下图是**流程形状**，不是固定房间清单。
 
 大屋（主对话）
   |  用户交互 | 门禁 | fork 编排 | 结果汇总 | 最终交付
   |
-  +---> [总计子代理] 七阶段分析（engineering_seven_stage）+ 主对话 register-design 登记编制
+  +---> [专家卡分析] engineering_analysis_step + 主对话 register-design 登记编制
   |        | 产出：编制（rooms.json）—— **房间数由它决定**
   |        v
   +---> wave1（同一条回复一次性 fork 全部）：
@@ -189,7 +189,7 @@ python "<工程模式根目录>\tools\mode_gate.py" room-board --json
 这三个功能是贯穿多屋协作流程的**验证层**，运行在每个小屋内部：
 
 > 注：本节用「小屋1/2/3」指代编制里的前几个**建模房间**（示例叫法）。
-> 实际房间名与数量**以总计子代理的编制为准**，不是固定三间。
+> 实际房间名与数量**以专家卡分析结论的编制为准**，不是固定三间。
 
 ### ① 领域特定验证代理（蓝线）— 作用于小屋1/2/3
 
@@ -260,7 +260,7 @@ python "<工程模式根目录>\tools\mode_gate.py" room-board --json
 
 ### 2.5.1 唯一事实源：任务级 `up` 契约
 
-整个任务只允许**一个**"上"。它在开工时由**总计子代理**一次性写定，
+整个任务只允许**一个**"上"。它在开工时由**主对话按专家卡分析结论**一次性写定，
 落在任务目录 `reports/up_contract.json`，之后**建模 / 总装 / 出图三波共用同一份**：
 
 ```json
@@ -269,7 +269,7 @@ python "<工程模式根目录>\tools\mode_gate.py" room-board --json
   "world_up": "Z",
   "world_up_sign": 1,
   "origin_mode": "center_bottom",
-  "decided_by": "总计子代理",
+  "decided_by": "专家卡分析",
   "summary": "整机 +Z 朝上；原点=底面中心；回转件主轴写 main_axis",
   "rooms": { "结构件": {"up_axis": "Z", "up_sign": 1}, "传动件": {"up_axis": "Z", "up_sign": 1} }
 }
@@ -369,12 +369,12 @@ assert_orientation(m, [(n, load_pr(n)) for n in planned], world_up=contract["wor
 5. 调 **mode_gate.py room-end <房间名>** 解锁串行锁
 6. 将结果压缩后，再处理下一个小屋
 
-并行模式（D）—— 三波式推进，**房间表由总计子代理决定**：
+并行模式（D）—— 三波式推进，**房间表由专家卡分析结论决定**：
 
 > 🔴 **【2026-10-28】旧版这里写死了「第1波 = 结构件+传动机构+壳体机架 三个房间」的固定表**，
 > 该表**已废弃（deprecated）**，连同它那个"爆发期"式叫法一起停用。
-> 房间表的唯一来源 = 七阶段插件的 roomProposal（主对话用 `mode2_flow.py register-design` 落盘）
-> 登记的编制（总计子代理产出）；`select` 的 `wave1` 只是把它读出来，**不追加任何固定房间**。
+> 房间表来自已批准的工程分析结果，由主对话通过 `mode2_flow.py register-design` 登记。
+> 登记的编制（专家卡 review 产出）；`select` 的 `wave1` 只是把它读出来，**不追加任何固定房间**。
 > **代码默认表不得作为兜底。**
 
 ```
@@ -464,15 +464,12 @@ SW 使用权 = 外部监控器统一发放（进程级 FIFO 票据，不再是"�
 （【B2 修复】旧版铁律笼统写"禁止调用 mode_gate.py"，与 C 模式要求的
  "小屋进度旁路上报" 直接矛盾，导致 C 模式无法合规执行。现按命令语义区分。）
 
-> 🔴 **【2026-11-18】「总计子代理」是唯一例外**（它不是建模小屋，职责是七阶段分析）：
-> **允许**调工具 `engineering_seven_stage` ——
-> `launch` / `bind` / `status` / `frame` / `calculate` / `explore` / `submit` /
-> `commit` / `rework` / `rewind` / `question` / `interpret` / `propose_rooms` /
-> `partial` / `yield` / `blocked` / `retry` / `end` / `read` / `export` / `deliver`，
-> 外加只读的 `mode2_flow.py seven-status` / `parts-board`。
-> ⚠️ 十阶段的 `analyst-bind` / `begin-stage` / `mark-stage-done` / `ask` /
+> 🔴 **【2026-12-10】执行子代理是唯一例外**（它不是建模小屋，职责是求解单张专家卡）：
+> **允许**调工具 `engineering_analysis_step` 的 `read` / `request` / `submit`
+> （四个身份字段必须原样回填）。
+> ⚠️ 旧引擎的 `analyst-bind` / `begin-stage` / `mark-stage-done` / `ask` /
 > `answer-question` / `refresh-stage` / `set-subagent-plan` 与 `ask_user.py` 提问桥
-> **已随引擎删除**；真人澄清改由插件 `question → capture → interpret` 三步完成
+> **已随引擎删除**；真人澄清改由插件生成问题、主对话 `ask_user_question` → `capture` 完成
 > （`capture` 只能由**真实主对话**调，它才拿得到宿主 user 消息）。
 > 它**仍然禁止**调 `mode_gate.py` 的编排命令（room-start / room-end / subagent-assign / recover 等）——
 > 那是主对话的职责。**别的命令都不许由小屋碰。**
@@ -527,7 +524,7 @@ python "<工程模式根目录>\tools\mode_gate.py" whoami "<你的房间名>"
 > 【A12 修复】`rooms.*` 也补上了 `type` 字段（与 register-design 的编制同口径，
 > 取值见 `mode2_flow.py rooms-template` 的 `allowed_types`）。`part_ownership` 是
 > **只读产物**（由 `select` 生成、`verify-ownership` 核对），**不要手写**；要改房间/类型，
-> 唯一入口是总计子代理重跑 `propose_rooms` 再 `register-design`（缺 `type` 会被拒，模板用
+> 唯一入口是主对话重跑 `review` 再 `register-design`（缺 `type` 会被拒，模板用
 > `python mode2_flow.py rooms-template --out rooms.json` 拿）。
 
 **大屋**：把每个房间的 keywords 写进小屋 prompt（"只允许产出这些零件"）。
@@ -652,7 +649,7 @@ python "<工程模式根目录>\tools\mode_gate.py" residue-check --clean  # 体
 ## 五、小屋配置模板（示例 · 非固定表，实际以编制为准）
 
 > 🔴 **【2026-10-28】** 下面只是**常见示例**，**不是默认编制**。
-> 实际房间表来自七阶段 roomProposal（数量/细分由分析结论决定），
+> 实际房间表来自专家卡 review 的 rooms（数量/细分由分析结论决定），
 > 可能与下面的 5 个房间完全不同 —— **禁止把本节当成固定房间表来开局**。
 
 ### 小屋1：结构件设计（示例）
@@ -714,7 +711,7 @@ python "<工程模式根目录>\tools\mode_gate.py" residue-check --clean  # 体
 ## 七、并行优化策略（三波式，代码级强制）
 
 并行模式由 workflow_gate.py select 按波次放行，AI 无法跳波。
-**房间表的唯一来源 = 七阶段 roomProposal**（主对话 `mode2_flow.py register-design` 落盘），
+**房间表的唯一来源 = 专家卡 rooms**（主对话 `mode2_flow.py register-design` 落盘），
 **代码默认表不得作为兜底**。
 
 | 波次 | 名称 | 房间 | 启动方式 | 前置条件 |
@@ -724,7 +721,7 @@ python "<工程模式根目录>\tools\mode_gate.py" residue-check --clean  # 体
 | wave3 | 出图期 | 工程图输出 | 单独创建 | 总装 room-end |
 
 > 🔴 旧版「第1波 = 结构件+传动机构+壳体机架 三个房间」的固定表
-> **已废弃（deprecated）**：房间数与细分由总计子代理决定，可能是 2 个，也可能是 7 个。
+> **已废弃（deprecated）**：房间数与细分由专家卡分析结论决定，可能是 2 个，也可能是 7 个。
 
 ## 六点五、任务目录分层与收尾清理（2026-11-07，代码级）
 
@@ -807,8 +804,8 @@ SW 使用权（多屋并行时）：
 
 大屋执行流程（房间示例：结构件 / 传动机构 / 壳体机架 —— **由编制决定，非固定**）：
 1. [进度: 10%] init → 问两问 → provide_context #1/#2（模式、强度）
-2. [进度: 15%] **spawn 总计子代理**（attach → launch 三角色 → 63 小步 → propose_rooms → register-design）
-   主对话只等它结束（`wait_agent` / `list_agents`）
+2. [进度: 15%] **主对话开启工程分析**。需求确认、求解、独立复核和人工批准后执行 `register-design`。
+   卡片求解由插件派出的执行子代理完成，主对话只负责提问与回填
 3. [进度: 20%] provide_context #3（力学估算）→ 问 A/B/C 与 D/E → select
 → wave1 = 编制全部建模房间
 4. [进度: 25%] wave1：各房间 room-start → **一条回复一次性 fork 全部**

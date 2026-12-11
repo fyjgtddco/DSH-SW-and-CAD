@@ -87,13 +87,19 @@ import { MonitorBridge, CONFIG_NAME as SW_MONITOR_CONFIG_NAME } from './sw-monit
 //   再次收到 monitor.py 的 monitor_diagnostics 表后，宿主只负责补 task/epoch 转发。
 import { createMonitorLogHandler } from './run-log/monitor-log-route.mjs';
 import { readSessionWorkflow } from './run-log/workflow-execution.mjs';
-// 【七阶段运行日志 · 宿主侧】GET /dsh-engineering-ui/run-log 与两块同源静态资源。
-//   会话谱系校验、状态文件定位、steps.json 版本核对都在这个模块里，
+// 【分析运行日志 · 宿主侧】GET /dsh-engineering-ui/run-log 与两块同源静态资源。
+//   会话谱系校验、专家卡状态文件定位都在这个模块里，
 //   lib/index.js 只负责把宿主原语（readSessionLog / listDescendants / findToolsDir）
 //   注入进去并登记路由。浏览器半（view.mjs / view.css）也由同一目录发布，
 //   面板看到的就是宿主下发的同一份摘要，中间没有第二套判定。
 import { createRunLogHandler, createRunLogAssetHandler } from './run-log/run-log-route.mjs';
 import { childRunMonitor, monitorService } from './run-log/child-monitor.mjs';
+// 【工程插件目录 · 宿主侧】GET /dsh-engineering-ui/engineering-plugins。
+//   左栏「工程模型插件」面板的数据源：插件/技能/引擎清单 + 磁盘上的真实安装态。
+//   只读端点，因此不进 SENSITIVE_ROUTES（面板一打开就要数据，加令牌必 403）。
+//   目录数据在 lib/engineering-catalog.mjs，宿主只负责注入"包根 / DSH_HOME / profile"。
+import { createEngineeringCatalogHandler } from './run-log/engineering-catalog-route.mjs';
+import * as engineeringCatalog from './engineering-catalog.mjs';
 import { installMemoryTrace, memoryPageRoute } from './memory-contract.js';
 import { createRunControl, isReviewSignature } from './run-control.js';
 // 【A4】错误码归一 + 退避（纯函数模块，可脱离宿主单测）
@@ -2477,15 +2483,15 @@ export function apply(ctx) {
     }
   }
 
-  // ══ 【2026-11-18 · 七阶段接管】旧守卫让位的判据 ════════════════════
-  // 用户要求（合并交接第 7 条）：被七阶段插件接管的真实根 / 总计 / 二级会话
-  // 从旧催办文案退出，由新守卫管理；旧钩子要把"临时等待"与"真正结束"区分开。
+  // ══ 【2026-12-10 · 专家卡接管】旧守卫让位的判据 ════════════════════
+  // 被专家卡插件接管的会话（根会话的分析回合、以及每张卡的执行子代理）
+  // 从旧催办文案退出，由插件自己的生命周期管理。
   //
   // 判据（只看宿主写的状态文件，绝不看模型自述）：
-  //   ① 找到七阶段状态目录（DSH_SEVEN_STAGE_STATE_DIR，或与 workflow_state
-  //      同级的 seven_stage/ —— 与 mode2_flow / seven_stage_gate 同一套解析）；
-  //   ② 目录里存在某个任务文件，其 ended.root 为空（任务未终结）；
-  //   ③ 本会话 id 出现在该任务的 members / planner / root / childForRole 中。
+  //   ① 找到分析状态目录（DSH_SEVEN_STAGE_STATE_DIR，或与 workflow_state
+  //      同级的 seven_stage/ —— 与 mode2_flow / expert_stage_gate 同一套解析）；
+  //   ② 目录里存在某个任务文件，其 phase 不是 approved（分析未终结）；
+  //   ③ 本会话 id 出现在该任务的 root / workers 中。
   // 任一不满足 → false（保守回退旧逻辑）。
   //
   // 为什么"未终结"才算接管：任务 ready/partial 且四个角色都办了结束理由后，
@@ -2516,14 +2522,15 @@ export function apply(ctx) {
         let st = null;
         try { st = readJsonSafe(path.join(dir, name)); } catch (e) { st = null; }
         if (!st || typeof st !== 'object') continue;
-        if (st.schema !== 'dsh-engineering/seven-stage-state@1') continue;
-        // 任务已终结（真实根办过结束）→ 插件不再管这批会话
-        if (st.ended && st.ended.root) continue;
+        // 【2026-12-10】只认专家卡侧车。七阶段状态（<taskId>.json）已随引擎下线，
+        //   它的 schema 不再匹配，于是旧的七阶段任务不会把守卫一直挡在外面。
+        if (st.schema !== 'dsh-expert-cards@1') continue;
+        // 人工批准 = 分析已终结 → 插件不再管这批会话
+        if (st.phase === 'approved') continue;
         const ids = new Set();
         if (st.root) ids.add(String(st.root));
-        if (st.planner) ids.add(String(st.planner));
-        for (const v of Object.values(st.members || {})) ids.add(String(v));
-        for (const v of Object.values(st.childForRole || {})) ids.add(String(v));
+        for (const v of Object.values(st.workers || {})) ids.add(String(v));
+        if (st.active && st.active.worker) ids.add(String(st.active.worker));
         if (ids.has(sid)) return true;
       }
     } catch (e) {}
@@ -2573,10 +2580,9 @@ export function apply(ctx) {
       if (signal && signal.aborted) return;
       // 【Bug2 修复】只有 engineering 预设的会话才拦截结束。
       if (!isGuardSession(agent)) return;
-      // ── 【2026-11-18 · 七阶段接管】════════════════════════════════════
-      // 用户要求（合并交接第 7 条）：「让新守卫接管同一批会话」。
-      // 被七阶段插件接管的真实根 / 总计 / 三个二级会话，结束语义由插件
-      // 自己的 agent/turn-stopping 守卫判定（yield / blocked / end + 原因）。
+      // ── 【2026-12-10 · 专家卡接管】════════════════════════════════════
+      // 被专家卡插件接管的会话（根会话的分析回合、执行子代理），结束语义由
+      // 插件自己判定（yield / blocked / submit + 原因）。
       // 旧守卫若同时催办，就会一边说"你还没干活"、一边说"请登记结束原因"，
       // 两套文案互相打架 —— 实测那种环境下模型会反复空转。
       //
@@ -2586,7 +2592,7 @@ export function apply(ctx) {
       try {
         if (sevenStageTakesOver(agent)) {
           guardState.delete(agent.id);
-          console.warn('[dsh-engineering-ui] guard 让位：【七阶段插件已接管】session=' + agent.id);
+          console.warn('[dsh-engineering-ui] guard 让位：【专家卡插件已接管】session=' + agent.id);
           return;
         }
       } catch (e) {}
@@ -7476,10 +7482,10 @@ export function apply(ctx) {
   // 两条日志路由都放在 apply() 的最末尾，理由见本块开头的位置说明：
   //   联合验收脚本会按路由路径字面量之后的窗口取素材，放在前段会被历史注释误伤。
   // ══════════════════════════════════════════════════════════════════════════
-  // 【七阶段运行日志】GET /dsh-engineering-ui/run-log（以及 view.mjs / view.css）
+  // 【分析运行日志】GET /dsh-engineering-ui/run-log（以及 view.mjs / view.css）
   // ══════════════════════════════════════════════════════════════════════════
   // 面板位置：会话视图 →「开发者使用」。它把这个根会话（含子代理）的宿主事件
-  //   与七阶段插件的任务状态整理成一份摘要下发，供人核对"做到第几步/谁在等谁/
+  //   与专家卡插件的任务状态整理成一份摘要下发，供人核对"做到第几步/谁在等谁/
   //   哪儿花时间/为什么停住"。
   //
   // 三条硬约束（改之前先看）：
@@ -7487,7 +7493,7 @@ export function apply(ctx) {
   //      观测本身不能增加被观测会话的排队与上下文开销；
   //   ② 权限：rootSessionId 走宿主 ID 口径；子会话必须能用 header.parentSession
   //      沿父链回到该根（在 run-log-route.mjs 里逐个核对），回不去的丢弃并提示；
-  //   ③ 归属：七阶段状态文件必须 schema 一致且 state.root === rootSessionId，
+  //   ③ 归属：专家卡状态文件必须 schema 一致且 state.root === rootSessionId，
   //      否则忽略 —— 同一台机器上跑过两个任务时，最容易在这里串数据。
   //
   // ⚠️ 本路由是只读的，【不】加进 SENSITIVE_ROUTES（否则面板每次轮询都要本机
@@ -7495,11 +7501,9 @@ export function apply(ctx) {
   //    仍然全部由外层 guardRoute 负责。
   // ⚠️ 注册位置必须在 swMonitorBridge 之后（与本文件既有顺序一致），
   //    静态资源路由也要一起注册：面板靠它们拿 view.mjs / view.css。
-  const SEVEN_STAGE_STATE_SCHEMA = 'dsh-engineering/seven-stage-state@1';
-
-  /** 七阶段状态目录候选（绝对路径，按优先级，第一个命中的即权威）。
+  /** 分析状态目录候选（绝对路径，按优先级，第一个命中的即权威）。
    *
-   *  顺序与 Python 侧 seven_stage_gate.state_dir_for() / 七阶段插件
+   *  顺序与 Python 侧 expert_stage_gate.state_dir_for() / 专家卡插件
    *  install() 的推导逐字一致，否则会出现"插件写了、面板读不到"的错配：
    *    ① 显式配置：config.stateDir → DSH_SEVEN_STAGE_STATE_DIR
    *    ② dirname(workflow_state.json)/seven_stage —— 插件与门禁的默认落点
@@ -7536,65 +7540,6 @@ export function apply(ctx) {
     } catch (e) {}
     try { push(os.homedir() + path.sep + '.dsh' + path.sep + '.agent-presets'
       + path.sep + 'engineering' + path.sep + 'tools' + path.sep + 'seven_stage'); } catch (e) {}
-    return out;
-  }
-
-  /** steps.json 候选：先看七阶段插件包（安装副本优先），再看仓库工作区。
-   *
-   *  只用于补"步号 / 总步数"，读不到就退回工具回执里的 progress，
-   *  所以这里宁可多列几个候选，也不做严格的存在性断言。
-   */
-  function sevenStageStepsCandidates() {
-    const out = [];
-    const push = (file) => {
-      if (typeof file !== 'string' || !file.trim()) return;
-      const abs = path.resolve(file.trim());
-      if (path.isAbsolute(abs) && !out.includes(abs)) out.push(abs);
-    };
-    try {
-      const explicit = String(process.env.DSH_SEVEN_STAGE_STEPS_FILE || '').trim();
-      if (explicit) push(explicit);
-    } catch (e) {}
-    const home = (() => {
-      try {
-        return String(process.env.DSH_HOME || '').trim()
-          || (String(process.env.USERPROFILE || process.env.HOME || '').trim()
-              ? path.join(process.env.USERPROFILE || process.env.HOME, '.dsh') : '');
-      } catch (e) { return ''; }
-    })();
-    // 优先读取与当前 UI 插件同一部署的七阶段插件。
-    if (HERE_LIB_DIR) push(path.join(HERE_LIB_DIR, '..', '..', 'dsh-engineering-seven-stage', 'lib', 'steps.json'));
-    // ① profile 里的安装副本（宿主真正加载的那份）
-    try {
-      if (home) {
-        for (const prof of ['web', 'desktop']) {
-          push(path.join(home, 'profiles', prof, 'node_modules',
-            'dsh-engineering-seven-stage', 'lib', 'steps.json'));
-        }
-      }
-    } catch (e) {}
-    // ② 仓库工作区的插件包（未同步时靠这条）
-    try {
-      const toolsDir = findToolsDir();
-      if (toolsDir) {
-        push(path.join(toolsDir, '..', '..', 'plugins',
-          'dsh-engineering-seven-stage', 'lib', 'steps.json'));
-      }
-    } catch (e) {}
-    // ③ 仓库工作区的插件包（未同步时靠这条）。用 cwd 而非写死本机路径 ——
-    //    写死路径会在换机器/换盘符后静默失效，而这条只影响"总步数"的显示精度，
-    //    走 cwd 失败也只是退回工具回执里的 progress，代价可接受。
-    try {
-      push(path.join(process.cwd(), 'engineering', 'plugins',
-        'dsh-engineering-seven-stage', 'lib', 'steps.json'));
-    } catch (e) {}
-    // ④ 插件自身包根旁边（<tools>/../../plugins 到不了时的兜底）
-    try {
-      if (HERE_LIB_DIR) {
-        push(path.join(HERE_LIB_DIR, '..', '..', '..',
-          'dsh-engineering-seven-stage', 'lib', 'steps.json'));
-      }
-    } catch (e) {}
     return out;
   }
 
@@ -7663,7 +7608,6 @@ export function apply(ctx) {
       },
       listDescendants: runLogChildren,
       stateDirCandidates: sevenStageStateDirCandidates,
-      stepsJsonCandidates: sevenStageStepsCandidates,
       workflowFile: engineeringWorkflowFile,
       readMonitorBoard: readEngineeringMonitorBoard,
       childMonitor,
@@ -7685,6 +7629,57 @@ export function apply(ctx) {
       handler: createRunLogAssetHandler(asset),
     })));
   }
+
+  // ══ 【工程模型插件】GET /dsh-engineering-ui/engineering-plugins ══════════
+  // 左栏「工程模型插件」面板的数据源（用户需求 2026-12-11：把工程模式
+  //   自带的插件像「插件」页那样列出来，每一个点开都能看到它干什么、
+  //   在哪一步起作用）。
+  //
+  // 三条约束（改之前先看）：
+  //   ① 只读：不装、不卸、不改任何 profile —— 这是目录，不是管理器；
+  //   ② 状态必须来自磁盘：installed / source / missing 由 resolveCatalog()
+  //      真的去 stat 文件得出，绝不让面板"猜"出已启用；
+  //   ③ 注册位置放在 apply() 末尾：与 /run-log 系列同段，避免被
+  //      前段历史注释里的路径字面量误伤（联合验收脚本按窗口取素材）。
+  //
+  // ⚠️ 不进 SENSITIVE_ROUTES：面板一打开就要数据；加令牌则环境里通常没配
+  //    → 一进页面就 403。loopback / 跨站 / 限流仍由外层 guardRoute 负责。
+  disposers.push(ctx.webServer.register(guardRoute({
+    kind: 'exact',
+    path: PREFIX + '/engineering-plugins',
+    handler: createEngineeringCatalogHandler({
+      fs,
+      path,
+      // 目录数据由宿主注入：路由模块因此不 import 任何本地文件
+      //   （见该文件顶部说明：'../' 相对路径会让 vm/data: 加载的宿主测试整批崩）。
+      catalog: engineeringCatalog,
+      // 包根 = 本文件所在 lib/ 的上一级（__dirname 在 ESM 下不存在，用 HERE_LIB_DIR）。
+      packageRoot: () => (HERE_LIB_DIR ? path.join(HERE_LIB_DIR, '..') : null),
+      dshHome: () => {
+        const home = process.env.USERPROFILE || process.env.HOME || '';
+        return process.env.DSH_HOME || (home ? path.join(home, '.dsh') : null);
+      },
+      // 当前 profile：DSH 给每次工具调用注入 DSH_PROFILE_DIR（shell-env 契约）。
+      //   拿不到时退回 <DSH_HOME>/profiles/desktop（本机默认桌面版）。
+      profileDir: () => {
+        const explicit = String(process.env.DSH_PROFILE_DIR || '').trim();
+        if (explicit && fs.existsSync(explicit)) return explicit;
+        const home = process.env.USERPROFILE || process.env.HOME || '';
+        const dshHome = process.env.DSH_HOME || (home ? path.join(home, '.dsh') : '');
+        if (!dshHome) return null;
+        const profiles = path.join(dshHome, 'profiles');
+        try {
+          const names = fs.readdirSync(profiles).filter((n) => {
+            try { return fs.statSync(path.join(profiles, n)).isDirectory(); } catch (e) { return false; }
+          });
+          if (!names.length) return null;
+          const preferred = names.includes('desktop') ? 'desktop' : names[0];
+          return path.join(profiles, preferred);
+        } catch (e) { return null; }
+      },
+      send,
+    }),
+  })));
 
   return () => {
     for (const st of modelChainState.values()) {

@@ -1,11 +1,12 @@
-const ROLES = ['root', 'planner', 'knowledge', 'design', 'review'];
-const LABELS = {root:'主对话', planner:'总计子代理', knowledge:'知识', design:'设计', review:'反驳', unknown:'未绑定角色'};
-const PHASE_OWNER = {frame:'planner', knowledge:'knowledge', design:'design', preflight:'review',
-  review:'review', resolve:'planner', commit:'planner'};
+// 【2026-12-10 · 七阶段下线】分析角色只剩两种：
+//   root   —— 真实主对话（发起 start / capture / review）
+//   worker —— 执行子代理（每张专家卡一个）
+const ROLES = ['root', 'worker', 'design'];
+const LABELS = {root:'主对话', worker:'执行子代理', design:'设计', unknown:'未绑定角色'};
 const TOOL_LABELS = {web_search:'联网检索', wait_agent:'等待子代理', ask_user_question:'等待真人答复',
   subagent_fork:'启动子代理', send_message:'发送消息', list_agents:'查询子代理'};
 const HOST_SOURCE = 'DSH 会话';
-const AUDIT_SOURCE = '七阶段台账';
+const AUDIT_SOURCE = '工程分析台账';
 const clean = (v, max = 220) => typeof v === 'string'
   ? v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, max) || null : null;
 export const validId = v => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(v);
@@ -175,7 +176,7 @@ function readActivities(session, role, mode, add, onStatus) {
       case 'user/message': {
         const source = d.message?.source?.kind ?? d.source?.kind;
         if (source === 'plugin:dsh-engineering-seven-stage') {
-          emit(e,{kind:'message',title:'收到七阶段插件消息'});
+          emit(e,{kind:'message',title:'收到工程分析插件消息'});
         } else if (source === 'user' || source === 'direct') {
           emit(e,{kind:'message',title:'收到用户消息'});
         }
@@ -300,24 +301,27 @@ export function buildSnapshot({rootSessionId, sessions, state, steps, mode = 'hi
     }
     return false;
   };
-  const authoritative = state?.schema === 'dsh-engineering/seven-stage-state@1' &&
+  // 【2026-12-10 · 七阶段下线】分析状态只剩专家卡侧车（dsh-expert-cards@1）。
+  //   七阶段状态（seven-stage-state@1）已随引擎删除，这里不再认它，
+  //   否则旧的 63 小步任务会被当成"当前分析"，把角色名映射到已经不存在的会话。
+  const authoritative = state?.schema === 'dsh-expert-cards@1' &&
     state.root === rootSessionId && id(state.taskId) ? state : null;
   if (state && !authoritative) notices.push('状态文件与此根会话不匹配，已忽略。');
   const participants = [...source.values()].filter(s => belongs(s.header.id));
   const roleOf = new Map([[rootSessionId,'root']]);
   if (authoritative) {
-    if (id(state.planner)) roleOf.set(state.planner,'planner');
-    for (const role of ROLES.slice(2)) if (id(state.members?.[role])) roleOf.set(state.members[role],role);
+    // 专家卡侧车的 workers 是 { role: sessionId }：每张卡由一个执行子代理求解。
+    for (const [role, sid] of Object.entries(state.workers ?? {})) if (id(sid)) roleOf.set(sid, role);
+    if (id(state.active?.worker)) roleOf.set(state.active.worker, 'worker');
   }
   for (const session of participants) {
     if (roleOf.has(session.header.id)) continue;
     const descriptor = sessionRows(session).find(e => e.type === 'subagent/descriptor');
     const label = descriptor?.data?.label ?? session.projection?.agent?.label ?? session.label;
-    const role = typeof label === 'string' ? /^七阶段分析 (knowledge|design|review)$/.exec(label)?.[1] : null;
-    if (role && source.get(session.header.parentSession)?.header.parentSession === rootSessionId) {
-      roleOf.set(session.header.id,role);
-    } else if (label === '总计子代理（七阶段分析）' && session.header.parentSession === rootSessionId) {
-      roleOf.set(session.header.id,'planner');
+    // 专家卡插件的执行子代理 label 形如「专家卡 design」。
+    const role = typeof label === 'string' ? /^专家卡 ([A-Za-z0-9_-]+)$/.exec(label)?.[1] : null;
+    if (role && ROLES.includes(role) && session.header.parentSession === rootSessionId) {
+      roleOf.set(session.header.id, role);
     }
   }
   const events = [], receipts = [];
@@ -361,7 +365,7 @@ export function buildSnapshot({rootSessionId, sessions, state, steps, mode = 'hi
       r.changedAt > changed.changedAt).at(-1)?.changedAt) ?? null;
   }
   const workflow = authoritative ? projectState(state,steps,recent) : recent ?? null;
-  if (!authoritative) notices.push(workflow ? '阶段取自最后一条完整工具回执。' : '暂无可核对的七阶段进度。');
+  if (!authoritative) notices.push(workflow ? '阶段取自最后一条完整工具回执。' : '暂无可核对的分析进度。');
   if (mode === 'live') notices.push('运行内容来自 DSH 会话事件，已提交的模型回复和工具结果会出现在时间线。');
   events.sort((a,b) => b.at-a.at || (b.seq ?? 0)-(a.seq ?? 0) || a.id.localeCompare(b.id));
   const slowest = events.filter(e => ['tool','model'].includes(e.kind) && e.durationMs > 0)

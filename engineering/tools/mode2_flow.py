@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""mode2_flow —— 模式二（大型复杂器械装配）的【代码级强制契约】（七阶段引擎版）
+"""mode2_flow —— 模式二（大型复杂器械装配）的【代码级强制契约】（专家卡引擎版）
 
 ═══════════════════════════════════════════════════════════════════════════
 本模块存在的唯一理由
@@ -13,9 +13,9 @@
 全部升级为**可以被调用、会返回失败、能阻断流程**的代码契约。
 
 ═══════════════════════════════════════════════════════════════════════════
-【2026-11-18 · 十阶段 → 七阶段】
+【2026-11-18 · 十阶段 → 专家卡】
 ═══════════════════════════════════════════════════════════════════════════
-用户要求：「先删除十阶段分析所有的原本的文件，然后按照七阶段文档加功能」。
+用户要求：「先删除十阶段分析所有的原本的文件，然后按照专家卡文档加功能」。
 
 **已彻底删除**（不是禁用、不是降级，是删除）：
   · 十阶段流水线本体（STAGES / STAGE_IDS / STAGE_LABELS / STAGE_NEEDS）；
@@ -24,24 +24,24 @@
   · 按需提问体系的题数与阶段挂载校验（ask / answer-question /
     import-answers / questions / validate_question_budget / QUESTION_LIMITS）；
   · 总计子代理的身份绑定（analyst-bind / analyst-guard / analyst-status /
-    analyst-heartbeat / analyst_liveness）—— 该职能由七阶段插件的
+    analyst-heartbeat / analyst_liveness）—— 该职能由专家卡分析的
     **真实会话谱系校验**接管，不再靠「自己报一个 sessionId」；
   · 子代理编制登记入口 set-subagent-plan / require_stages_complete。
 
-**为什么连提问体系也删**：七阶段插件的真人澄清由插件自己的
+**为什么连提问体系也删**：专家卡分析的真人澄清由插件自己的
 question → capture → interpret 三段接管（原话必须来自宿主消息），
 旧的「强 10~50 / 弱 5~10」题数硬约束属于另一套口径，两者并存必然打架。
 
 ═══════════════════════════════════════════════════════════════════════════
 本模块现在负责什么
 ═══════════════════════════════════════════════════════════════════════════
-  ① **七阶段凭证的下游消费与复核** —— 房间草案只能来自
-     `seven_stage_gate.read_design()` 读到的凭据；编制登记时把
+  ① **专家卡凭证的下游消费与复核** —— 房间草案只能来自
+     `expert_stage_gate.read_design()` 读到的凭据；编制登记时把
      ticket / revision / 分析者会话 ID 一并落盘。
   ② **房间类型规范化** —— 编制里的 type 必须落在规范类型表内，
      规范失败 = 明确报错（历史 Bug③/⑥：drivetrain/sensor 被静默豁免校核）。
   ③ **零件进度表 / 删件策略 / 房间实时状态** —— 数据源是外部监控器。
-  ④ **交付前总闸** —— 七阶段凭证 + 监控器 verify-task + docx 汇总。
+  ④ **交付前总闸** —— 专家卡凭证 + 监控器 verify-task + docx 汇总。
 
 设计原则：**fail-closed**。任何"信息不足"的情形都返回 ok=False 并说明原因，
 绝不静默放行。这样上游（门禁/主对话）无法"假装做过了"。
@@ -78,13 +78,13 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PLAN_FILE = "mode2_plan.json"
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 一、七阶段引擎标识 + 编制权威
+# 一、专家卡引擎标识 + 编制权威
 # ═══════════════════════════════════════════════════════════════════════════
 #: workflow_state.analysis_engine 的唯一合法值。旧引擎已删除，不存在回退分支。
 ANALYSIS_ENGINE = "seven_v03"
 
-#: 编制只能来自七阶段插件里的「总计子代理」角色（planner）。
-SUBPLAN_AUTHORITY = "总计子代理"
+#: 编制只能来自专家卡分析里的「总计子代理」角色（planner）。
+SUBPLAN_AUTHORITY = "专家卡分析"
 
 #: 每轮至少一个房间；上限沿用历史的 24（房间数由总计子代理按分析结论决定）。
 MIN_SUBAGENTS = 1
@@ -175,16 +175,16 @@ def _atomic_write_json(path, data):
 def _fresh_plan():
     """空白计划文件。
 
-    ── 七阶段版的变化 ────────────────────────────────────────────────
+    ── 专家卡版的变化 ────────────────────────────────────────────────
     不再有 stages / questions / stale_stages / analyst 这些十阶段字段。
-    现在只保存"分析结论的下游形态"：七阶段凭证登记 + 房间编制 + 交付台账。
+    现在只保存"分析结论的下游形态"：专家卡凭证登记 + 房间编制 + 交付台账。
     """
     return {
         "schema": "dsh-engineering/mode2-plan@2",
         "analysis_engine": ANALYSIS_ENGINE,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "updated_at": None,
-        # ── 七阶段凭证登记（由 workflow_gate select 的交接入口写入）──────
+        # ── 专家卡凭证登记（由 workflow_gate select 的交接入口写入）──────
         # ticket      : read_design 返回的指纹，用来禁止"换一份设计继续用"
         # revision    : 该设计版本号；用户改答后 +1，旧凭证自动失效
         # analyst     : 总计子代理的真实 sessionId（由宿主插件给出，非模型自报）
@@ -396,13 +396,13 @@ def rooms_template(work_dir=None, out_file=None):
         "allowed_types": list(CANONICAL_ROOM_TYPES),
         "type_aliases": {k: v for k, v in sorted(ROOM_TYPE_ALIASES.items())},
         "usage": [
-            "① 本模板只说明【字段长什么样】—— 真正的房间草案由七阶段插件产出：",
+            "① 本模板只说明【字段长什么样】—— 真正的房间草案由专家卡分析产出：",
             "   总计子代理 action=propose_rooms 提交 rooms（字段与本模板同构）；",
             "② 按实际功能分解改 name/parts/why/depends_on，**type 必须保留**；",
             "③ 草案定稿后由【真实根会话】登记编制：",
             '   python mode2_flow.py register-design',
         ],
-        "note": ("房间至少 1 个；总装(assembly)与出图(drafting)若七阶段草案没写，"
+        "note": ("房间至少 1 个；总装(assembly)与出图(drafting)若专家卡草案没写，"
                  "register-design 会按流程自动补齐，不必自己记。"
                  "非建模房间的 parts 也要写占位名（写装配体名/图纸名即可）。"),
         "engine": ANALYSIS_ENGINE,
@@ -735,10 +735,10 @@ def room_types_report(work_dir=None):
                      "判 require_physics（drivetrain/sensor 直接被豁免校核）。")}
 
 def get_subagent_plan(work_dir=None):
-    """读回子代理编制，并附带**七阶段凭证的新鲜度**（只读，不改变 ok 语义）。
+    """读回子代理编制，并附带**专家卡凭证的新鲜度**（只读，不改变 ok 语义）。
 
     ── 为什么编制还要带新鲜度 ────────────────────────────────────────
-    编制是在"七阶段分析完成"时登记的。但用户【之后】仍可能改答题目 →
+    编制是在"专家卡分析完成"时登记的。但用户【之后】仍可能改答题目 →
     插件的 revision +1、下游消息凭据作废 → 编制所依据的结论已失效。
     此时若只看 ok=True 就开房间，等于拿着过期结论去建模。
 
@@ -751,7 +751,7 @@ def get_subagent_plan(work_dir=None):
     if not sp:
         return {"ok": False,
                 "error": ("尚无子代理编制 —— 必须先由【真实根会话】调 "
-                          "mode2_flow.py register-design 登记七阶段房间草案，"
+                          "mode2_flow.py register-design 登记专家卡房间草案，"
                           "禁止使用固定房间表。")}
     out = {"ok": True, **sp}
     try:
@@ -760,7 +760,7 @@ def get_subagent_plan(work_dir=None):
             out.update({
                 "seven_ok": False,
                 "seven_error": cur.get("error"),
-                "stale_hint": ("编制所依据的七阶段凭证已失效（%s）—— "
+                "stale_hint": ("编制所依据的专家卡凭证已失效（%s）—— "
                                "必须重新登记编制后才能据此开工。"
                                % (cur.get("error") or "凭证不可用")),
             })
@@ -773,7 +773,7 @@ def get_subagent_plan(work_dir=None):
                 "seven_ticket": cur.get("ticket"),
                 "seven_revision": _cur_rev,
                 "stages_ready": True,
-                "stale_hint": (("编制所依据的七阶段设计版本已变（登记 %r → 当前 %r）"
+                "stale_hint": (("编制所依据的专家卡设计版本已变（登记 %r → 当前 %r）"
                                 "—— 必须重新登记编制。" % (_saved, _cur_rev))
                                if _stale else None),
             })
@@ -1137,7 +1137,7 @@ def _print(obj):
     print(json.dumps(obj, ensure_ascii=False, indent=2))
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 六、七阶段分析结论 → 房间编制（唯一入口）
+# 六、专家卡分析结论 → 房间编制（唯一入口）
 # ═══════════════════════════════════════════════════════════════════════════
 def _guard_engine():
     """确认当前任务的分析引擎是 seven_v03。
@@ -1164,9 +1164,9 @@ def _guard_engine():
 
 
 def _read_design_for_task(work_dir=None, include_records=False):
-    """调用 seven_stage_gate.read_design 读取当前任务的七阶段凭证。
+    """调用 expert_stage_gate.read_design 读取当前任务的专家卡凭证。
 
-    信任根：宿主（DSH 进程）写、ACL 保护的七阶段状态文件。
+    信任根：宿主（DSH 进程）写、ACL 保护的专家卡状态文件。
     模型的任何自报字段都不参与判定 —— 只看 task_id + 真实根会话 ID。
 
     Returns: read_design 的返回体（ok=False 时带 gate/error）。
@@ -1179,20 +1179,20 @@ def _read_design_for_task(work_dir=None, include_records=False):
     root_sid = wf.get("seven_stage_root_session_id")
     if not str(root_sid or "").strip():
         return {"ok": False,
-                "gate": "SEVEN_STAGE_ROOT_SESSION_MISSING",
+                "gate": "EXPERT_ROOT_SESSION_MISSING",
                 "error": ("workflow_state 里没有 seven_stage_root_session_id —— "
-                          "任务初始化时没有记录真实根会话，无法校验七阶段凭证。")}
+                          "任务初始化时没有记录真实根会话，无法校验专家卡凭证。")}
     try:
-        import seven_stage_gate as _ssg
+        import expert_stage_gate as _ssg
     except Exception as e:
         return {"ok": False,
-                "gate": "SEVEN_STAGE_GATE_UNAVAILABLE",
-                "error": "seven_stage_gate.py 不可用（%r）—— 七阶段凭证无法校验，禁止继续。" % (e,),
-                "how": ["确认 engineering/tools/seven_stage_gate.py 已随源码同步到安装副本。"]}
+                "gate": "EXPERT_GATE_UNAVAILABLE",
+                "error": "expert_stage_gate.py 不可用（%r）—— 专家卡凭证无法校验，禁止继续。" % (e,),
+                "how": ["确认 engineering/tools/expert_stage_gate.py 已随源码同步到安装副本。"]}
     try:
         return _ssg.read_design(task_id, root_sid, include_records=include_records)
     except Exception as e:
-        return {"ok": False, "gate": "SEVEN_STAGE_GATE_ERROR",
+        return {"ok": False, "gate": "EXPERT_GATE_ERROR",
                 "error": "read_design 调用失败：%r" % (e,)}
 
 
@@ -1201,11 +1201,11 @@ def _normalize_rooms_from_design(rooms, rationale):
 
     与旧 set_subagent_plan 的校验口径保持一致（type 白名单 / 零件范围 /
     依赖存在性 / 自动补齐总装与出图两个收尾房间），但**不再**接受
-    调用方自报的 decided_by —— 权威来自七阶段凭证本身。
+    调用方自报的 decided_by —— 权威来自专家卡凭证本身。
     """
     if not isinstance(rooms, list) or not rooms:
         return {"ok": False,
-                "error": "read_design 返回的 rooms 为空 —— 七阶段草案必须有房间。"}
+                "error": "read_design 返回的 rooms 为空 —— 专家卡草案必须有房间。"}
     if not str(rationale or "").strip():
         return {"ok": False,
                 "error": ("必须给出 rationale（为什么是这个编制）—— "
@@ -1298,11 +1298,11 @@ def _normalize_rooms_from_design(rooms, rationale):
 
 
 def register_design_plan(work_dir=None, include_records=False, actor=None):
-    """★【唯一入口】把七阶段分析结论登记为本轮子代理编制。
+    """★【唯一入口】把专家卡分析结论登记为本轮子代理编制。
 
     调用者：**真实根会话**（不是总计子代理、更不是模型自报）。
     信任链：workflow_state 的 task_id + seven_stage_root_session_id
-            → seven_stage_gate.read_design（宿主写的状态文件）
+            → expert_stage_gate.read_design（宿主写的状态文件）
             → 本函数校验房间草案 → 落盘编制 + 凭证 ticket。
 
     Args:
@@ -1316,12 +1316,12 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
     draft = _read_design_for_task(work_dir=work_dir, include_records=include_records)
     if not draft.get("ok"):
         return {"ok": False,
-                "gate": draft.get("gate") or "SEVEN_STAGE_HANDOFF_REQUIRED",
+                "gate": draft.get("gate") or "EXPERT_HANDOFF_REQUIRED",
                 **{k: draft[k] for k in ("code", "step", "missing_inputs") if k in draft},
-                "error": draft.get("error") or "七阶段凭证不可用。",
-                "how": ["真实根会话：engineering_seven_stage action=attach 绑定总计子代理；",
-                        "总计子代理：action=launch 启动知识/设计/反驳三个角色；",
-                        "总计子代理：action=propose_rooms 提交房间草案并 end(kind=complete)。"]}
+                "error": draft.get("error") or "工程分析凭证不可用。",
+                "how": ["真实根会话：engineering_analysis_step action=start 开工；",
+                        "按 status 提问，用 action=capture 回填真人答复的消息 ID；",
+                        "全部问题求解并通过系统工程师独立复核后，请真人批准当前版本。"]}
     _norm = _normalize_rooms_from_design(draft.get("rooms"), draft.get("rationale"))
     if not _norm.get("ok"):
         return _norm
@@ -1361,21 +1361,21 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
     plan["subagent_config"] = {
         "rooms": _snap,
         "total_rooms": len(_snap),
-        "rooms_source": "七阶段插件 read_design（roomProposal）",
+        "rooms_source": "工程分析 read_design（已批准的建模编制）",
         "rooms_rationale": str(draft.get("rationale")).strip(),
         "room_parts": {r["name"]: r.get("parts") or [] for r in rooms},
         "room_types_normalized": [{"room": r["name"], "raw": r.get("type_raw"),
                                    "type": r["type"]}
                                   for r in rooms if r.get("type_normalized")],
         "synced_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "synced_from": "seven_stage",
+        "synced_from": "expert_cards",
         "task_id": _tid,
     }
     save_plan(plan, work_dir)
     if include_records and draft.get("design_record") is not None:
         try:
             _ddir = _plan_dir(work_dir)
-            _fp = os.path.join(_ddir, "seven_stage_design_%s.json"
+            _fp = os.path.join(_ddir, "expert_design_%s.json"
                                % str(revision or 0))
             _atomic_write_json(_fp, {
                 "task_id": _tid, "ticket": ticket, "revision": revision,
@@ -1391,79 +1391,85 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
             "rooms_snapshot": _snap,
             "auto_added_final_rooms": _norm.get("auto_added_final_rooms"),
             "plan_file": plan_path(work_dir),
-            "note": ("编制已落盘并登记七阶段凭证（ticket/revision/analyst）。"
+            "note": ("编制已落盘并登记专家卡凭证（ticket/revision/analyst）。"
                      "建模小屋必须严格按此编制创建，数量不得固定。")}
 
 
 def recheck_design(work_dir=None, saved_ticket=None, include_records=False):
-    """在 select / 恢复开工 / 建模放权 / 交付前【重查】七阶段凭证。
+    """在 select / 恢复开工 / 建模放权 / 交付前【重查】专家卡凭证。
 
     与 register_design_plan 的差别：这里比对**已保存的 ticket**，
     设计一旦被用户改答（revision 变化）就立刻失效 —— 防止拿旧结论开工。
     """
     plan = load_plan(work_dir)
     if not plan.get("seven_stage"):
-        return {"ok": False, "gate": "SEVEN_STAGE_NOT_REGISTERED",
-                "error": ("本任务还没有登记七阶段交接凭证 —— "
+        return {"ok": False, "gate": "EXPERT_NOT_REGISTERED",
+                "error": ("本任务还没有登记专家卡交接凭证 —— "
                           "真实根会话必须先调用 register-design 登记编制。")}
     want = saved_ticket or (plan["seven_stage"] or {}).get("ticket")
     if not str(want or "").strip():
-        return {"ok": False, "gate": "SEVEN_STAGE_TICKET_MISSING",
-                "error": "已保存的七阶段 ticket 为空 —— 无法复核设计是否变动。"}
+        return {"ok": False, "gate": "EXPERT_TICKET_MISSING",
+                "error": "已保存的专家卡 ticket 为空 —— 无法复核设计是否变动。"}
     g = _guard_engine()
     if not g.get("ok"):
         return g
     wf = _workflow_state()
     try:
-        import seven_stage_gate as _ssg
+        import expert_stage_gate as _ssg
     except Exception as e:
-        return {"ok": False, "gate": "SEVEN_STAGE_GATE_UNAVAILABLE",
-                "error": "seven_stage_gate.py 不可用（%r）" % (e,)}
+        return {"ok": False, "gate": "EXPERT_GATE_UNAVAILABLE",
+                "error": "expert_stage_gate.py 不可用（%r）" % (e,)}
     cur = _ssg.read_design(wf.get("task_id"),
                            wf.get("seven_stage_root_session_id"),
                            want, include_records=include_records)
     if not cur.get("ok"):
         return {"ok": False,
-                "gate": cur.get("gate") or "SEVEN_STAGE_HANDOFF_REQUIRED",
-                "error": cur.get("error") or "七阶段凭证复核未通过。",
+                "gate": cur.get("gate") or "EXPERT_HANDOFF_REQUIRED",
+                "error": cur.get("error") or "专家卡凭证复核未通过。",
                 "saved_ticket": want}
     return cur
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 七、按需提问（七阶段版：不再有题数配额）
+# 七、按需提问（专家卡版：不再有题数配额）
 # ═══════════════════════════════════════════════════════════════════════════
 # 旧引擎的「强 10~50 / 弱 5~10」题数硬约束已随十阶段一起删除。
-# 七阶段的真人澄清由插件接管：question（总计子代理提出决策缺口）
-# → 真实根会话把原话交给用户 → capture（从宿主消息取原话）
-# → interpret（分类为 fact/preference/authorization/estimate/unknown）。
+# 专家卡的真人澄清由插件接管：status.question（卡片声明的输入缺口或审核节点）
+# → 真实根会话用 ask_user_question 把原话问给用户 → capture（回填宿主答复的消息 ID）。
 # 因此这里【不再登记题目】，只提供一条只读入口把插件的提问现状转给门禁。
 def question_report(work_dir=None, final=False):
-    """只读：把七阶段插件的真人澄清现状汇总给门禁/交付总闸。
+    """只读：把专家卡分析的真人澄清现状汇总给门禁/交付总闸。
 
-    数据源是插件状态目录（DSH_SEVEN_STAGE_STATE_DIR）里的任务文件，
+    数据源是插件状态目录（DSH_SEVEN_STAGE_STATE_DIR）里的 <taskId>.expert.json，
     不是本文件的计划文件 —— 计划文件只保存下游编制的快照。
     """
     out = {"ok": True, "engine": ANALYSIS_ENGINE, "final": bool(final),
            "asked": None, "min": None, "max": None,
-           "note": "七阶段不设题数配额：澄清由插件 question/capture/interpret 接管。"}
+           "note": "专家卡不设题数配额：澄清由 status.question → ask_user_question → capture 接管。"}
     try:
         wf = _workflow_state()
         sd = os.environ.get("DSH_SEVEN_STAGE_STATE_DIR") or ""
         tid = wf.get("task_id")
+        if not sd:
+            try:
+                import expert_stage_gate as _esg
+                sd = _esg.state_dir_for(tid)[0] or ""
+            except Exception:
+                sd = ""
         if sd and tid:
-            _p = os.path.join(sd, "%s.json" % tid)
+            _p = os.path.join(sd, "%s.expert.json" % tid)
             if os.path.exists(_p):
                 with open(_p, "r", encoding="utf-8-sig") as _f:
                     st = json.load(_f) or {}
-                out["asked"] = len(st.get("facts") or [])
-                out["open_question"] = (st.get("question") or {}).get("id")
+                _q = (st.get("question") or {}).get("items") or []
+                out["asked"] = len(st.get("results") or {})
+                out["open_question"] = _q[0]["id"] if _q else None
                 out["phase"] = st.get("phase")
-                out["revision"] = st.get("revision")
+                out["revision"] = st.get("baselineVersion")
     except Exception as e:
         out["read_error"] = repr(e)
         out["ok"] = False
-        out["error"] = "七阶段状态读取失败：%r" % (e,)
+        out["error"] = "专家卡状态读取失败：%r" % (e,)
     return out
 
 
@@ -1474,15 +1480,15 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
                        require_primes=None):
     """宣告任务完成之前的**强制总闸**。任一不满足 → ok=False，禁止交付。
 
-    检查项（七阶段版）：
-      ① 七阶段凭证可用且与已登记 ticket 一致（= 设计已独立审查通过）；
-      ② 子代理编制存在，且来自当前版本的七阶段凭证；
+    检查项（专家卡版）：
+      ① 专家卡凭证可用且与已登记 ticket 一致（= 设计已独立审查通过）；
+      ② 子代理编制存在，且来自当前版本的专家卡凭证；
       ③ 监控器 verify-task 通过（逐件验收 + 台账审计 + 邻接尺寸 + 仿真策略）；
       ④ ★ docx 汇总交付物存在且合法。
 
     ── 与十阶段版的差别 ────────────────────────────────────────────────
     旧版 ① 查"十阶段是否都留产出"、② 查"题数是否达标"、③ 查"analyst-bind
-    是否执行"。这三项都已删除：七阶段的完成度由插件的 63 个小步凭证
+    是否执行"。这三项都已删除：专家卡的完成度由插件的 63 个小步凭证
     一次性校验（read_design），比按阶段数点更严 —— 它连每一步的
     知识/设计/复审三件套都要核对。
     """
@@ -1494,26 +1500,26 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
     if plan.get("_load_error"):
         return {"ok": False, "blockers": [plan["_load_error"]], "checked": False}
 
-    # ── ① 七阶段凭证（含"设计是否被改过"）──────────────────────────────
+    # ── ① 专家卡凭证（含"设计是否被改过"）──────────────────────────────
     _ss = recheck_design(work_dir)
     if not _ss.get("ok"):
-        blockers.append("七阶段交接未通过：%s" % (_ss.get("error") or "凭证不可用"))
+        blockers.append("专家卡交接未通过：%s" % (_ss.get("error") or "凭证不可用"))
     else:
         _saved = ((plan.get("seven_stage") or {}).get("revision"))
         if _saved is not None and _ss.get("revision") != _saved:
-            blockers.append("七阶段设计版本已变（登记 %r → 当前 %r）—— "
+            blockers.append("专家卡设计版本已变（登记 %r → 当前 %r）—— "
                             "必须重新登记编制后才能交付。"
                             % (_saved, _ss.get("revision")))
 
-    # ── ② 编制必须来自七阶段凭证 ───────────────────────────────────────
+    # ── ② 编制必须来自专家卡凭证 ───────────────────────────────────────
     sp = plan.get("subagent_plan")
     if not sp:
-        blockers.append("缺少子代理编制（必须由七阶段 read_design 的房间草案登记）")
+        blockers.append("缺少子代理编制（必须由专家卡 read_design 的房间草案登记）")
     elif sp.get("decided_by") != SUBPLAN_AUTHORITY:
         blockers.append("子代理编制不是由【%s】决定的（实际 %r）"
                         % (SUBPLAN_AUTHORITY, sp.get("decided_by")))
     elif _ss.get("ok") and str(sp.get("seven_stage_ticket") or "") != str(_ss.get("ticket") or ""):
-        blockers.append("编制所依据的七阶段 ticket 与当前设计不一致 —— 必须重新登记。")
+        blockers.append("编制所依据的专家卡 ticket 与当前设计不一致 —— 必须重新登记。")
 
     # ── ③ 监控器统一核实 ───────────────────────────────────────────────
     # 每次【重算】，不采信任何落盘结论：验收之后若模型/凭据/台账被改动，
@@ -1584,28 +1590,28 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
 def _main_body(argv):
     ap = argparse.ArgumentParser(
         prog="mode2_flow.py",
-        description="模式二（大型器械装配）下游契约：七阶段凭证复核 / 房间编制 / "
+        description="模式二（大型器械装配）下游契约：专家卡凭证复核 / 房间编制 / "
                     "零件进度表 / 交付前总闸。十阶段分析引擎已删除。")
     sub = ap.add_subparsers(dest="cmd")
 
-    # ── 七阶段（新）──────────────────────────────────────────────────
+    # ── 专家卡（新）──────────────────────────────────────────────────
     p = sub.add_parser("register-design",
-                       help="★由【真实根会话】调用：读取七阶段凭证并登记本轮编制")
+                       help="★由【真实根会话】调用：读取专家卡凭证并登记本轮编制")
     p.add_argument("--include-records", action="store_true",
                    help="同时导出完整设计记录与结束理由")
     p.add_argument("--actor", default=None, help="调用者 sessionId（默认取 DSH_SESSION_ID）")
     p.add_argument("--work-dir", default=None)
 
     p = sub.add_parser("recheck-design",
-                       help="★重查七阶段凭证（select / 恢复开工 / 交付前）")
+                       help="★重查专家卡凭证（select / 恢复开工 / 交付前）")
     p.add_argument("--ticket", default=None, help="已保存的 ticket（默认取计划文件里的）")
     p.add_argument("--work-dir", default=None)
 
     p = sub.add_parser("seven-status",
-                       help="只读：七阶段凭证 + 已登记编制的当前状态")
+                       help="只读：专家卡凭证 + 已登记编制的当前状态")
     p.add_argument("--work-dir", default=None)
 
-    p = sub.add_parser("questions", help="只读：七阶段真人澄清汇总（不设题数配额）")
+    p = sub.add_parser("questions", help="只读：专家卡真人澄清汇总（不设题数配额）")
     p.add_argument("--final", action="store_true")
     p.add_argument("--work-dir", default=None)
 

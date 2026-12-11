@@ -61,8 +61,8 @@ $GUARD_NAME   = 'dsh-engineering-memory-guarded'
 $GUARD_SRC    = Join-Path $Root "engineering\plugins\$GUARD_NAME"
 # [2026-11-18] Seven-stage analysis plugin -- Mode 2's ONLY analysis engine.
 #   The preset declares the row 'engineering-seven-stage' by package name, so the
-#   files must be on disk next to the UI plugin. lib/steps.json MUST ship with it
-#   (63 sub-steps); without it flow.js throws on import and the row fails to mount.
+#   files must be on disk next to the UI plugin. lib/index.js + lib/expert-cards.js
+#   MUST ship with it; without them the preset row fails to mount.
 $SEVEN_NAME   = 'dsh-engineering-seven-stage'
 $SEVEN_SRC    = Join-Path $Root "engineering\plugins\$SEVEN_NAME"
 
@@ -165,8 +165,10 @@ foreach ($prof in $targets) {
         $ptxt = [System.IO.File]::ReadAllText($ProfilePatch).TrimStart([char]0xFEFF)
         if ($ptxt -match 'sw-single-line') {
             $nlch = if ($ptxt -match "`r`n") { "`r`n" } else { "`n" }
-            $clean = [regex]::Replace($ptxt, '(?m)^[ 	]*sw-single-line:[ 	]*?
-(?:[ 	]{6,}.*?
+            $clean = [regex]::Replace($ptxt, '(?m)^[ 	]*sw-single-line:[ 	]*
+?
+(?:[ 	]{6,}.*
+?
 )*', '')
             if ($clean -ne $ptxt) {
                 WriteNoBom $ProfilePatch $clean
@@ -224,11 +226,12 @@ foreach ($prof in $targets) {
         #   if it is missing the whole engineering preset fails to load.
         @{ n = ('node_modules\' + $GUARD_NAME + '\package.json'); p = (Join-Path $NodeModules ($GUARD_NAME + '\package.json')) },
         @{ n = ('node_modules\' + $GUARD_NAME + '\lib\guarded.js'); p = (Join-Path $NodeModules ($GUARD_NAME + '\lib\guarded.js')) },
-        # [2026-11-18] seven-stage: both the entry and the 63-step spec must exist,
-        #   otherwise the preset row cannot mount and engineering mode disappears.
+        # [2026-12-10] expert cards: the entry must exist, otherwise the preset row
+        #   cannot mount and engineering mode disappears. steps.json / flow.js are
+        #   gone with the seven-stage engine -- do NOT re-add them to this list.
         @{ n = ('node_modules\' + $SEVEN_NAME + '\package.json'); p = (Join-Path $NodeModules ($SEVEN_NAME + '\package.json')) },
         @{ n = ('node_modules\' + $SEVEN_NAME + '\lib\index.js'); p = (Join-Path $NodeModules ($SEVEN_NAME + '\lib\index.js')) },
-        @{ n = ('node_modules\' + $SEVEN_NAME + '\lib\steps.json'); p = (Join-Path $NodeModules ($SEVEN_NAME + '\lib\steps.json')) }
+        @{ n = ('node_modules\' + $SEVEN_NAME + '\lib\expert-cards.js'); p = (Join-Path $NodeModules ($SEVEN_NAME + '\lib\expert-cards.js')) }
     )
     foreach ($c in $checks) {
         if (Test-Path $c.p) { Say ("  [OK] " + $c.n) } else { Say ("  [MISSING] " + $c.n + " -> " + $c.p); $script:Bad++ }

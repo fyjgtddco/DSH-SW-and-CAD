@@ -6058,27 +6058,26 @@ def _require_subagent_plan():
             "ok": False,
             "gate": "SUBAGENT_PLAN_REQUIRED",
             "error": "尚未登记子代理编制，禁止 room-start。",
-            # 【2026-11-18 · 七阶段】编制只能来自 read_design 的房间草案。
-            "how": ["1) 真实主对话 fork 总计子代理；",
-                    "2) 调 engineering_seven_stage action=attach；",
-                    "3) 总计子代理 action=launch，三角色 bind 后按步提交；",
-                    "4) 总计子代理 action=propose_rooms 并各自 end；",
-                    "5) 真实根会话执行 mode2_flow.py register-design。",
-                    "（十阶段的旧登记入口已删除，不能再拿它登记编制）"],
+            # 【2026-12-10 · 专家卡】编制只能来自 read_design 的房间草案。
+            "how": ["1) 真实根会话调 engineering_analysis_step action=start；",
+                    "2) 按 status.question 用 ask_user_question 提问并 action=capture 回填；",
+                    "3) 全部问题求解并通过独立复核后，请真人批准当前版本；",
+                    "4) 真实根会话执行 mode2_flow.py register-design。",
+                    "（十阶段/七阶段的旧登记入口已删除，不能再拿它们登记编制）"],
         }
-    # ── 【2026-11-18 · 七阶段】编制必须与【当前设计版本】一致 ──────────────
-    # 旧实现只校验"编制属于本任务"。七阶段多一层：用户改答后插件 revision+1，
-    # 已登记的编制立刻作废 —— 否则房间会拿着过期结论开工。
+    # ── 【2026-12-10 · 专家卡】编制必须与【当前设计版本】一致 ──────────────
+    # 旧实现只校验"编制属于本任务"。专家卡多一层：用户改答（revise）后
+    # baselineVersion+1，已登记的编制立刻作废 —— 否则房间会拿着过期结论开工。
     try:
         _rc = _m2.recheck_design(_mode2_work_dir())
     except Exception as _rce:
-        _rc = {"ok": False, "gate": "SEVEN_STAGE_RECHECK_ERROR",
+        _rc = {"ok": False, "gate": "EXPERT_RECHECK_ERROR",
                "error": repr(_rce)}
     if not _rc.get("ok"):
         return {
             "ok": False,
-            "gate": _rc.get("gate") or "SEVEN_STAGE_HANDOFF_REQUIRED",
-            "error": ("七阶段交接凭证未通过 —— 禁止 room-start："
+            "gate": _rc.get("gate") or "EXPERT_HANDOFF_REQUIRED",
+            "error": ("专家卡交接凭证未通过 —— 禁止 room-start："
                       + str(_rc.get("error") or "")),
             "hint": ("让真实根会话重新执行 mode2_flow.py register-design "
                      "（设计版本变过就必须重登记）。"),

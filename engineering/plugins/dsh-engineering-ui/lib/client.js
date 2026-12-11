@@ -1232,7 +1232,7 @@ window.__ModuleLoader__.load({
       @container (max-width: 600px) {
         .eng-sv-cards, .eng-sv-home-pair { grid-template-columns: 1fr; }
       }
-      // ── 【七阶段运行日志】开发者使用页的容器 ─────────────────────────
+      // ── 【分析运行日志】开发者使用页的容器 ─────────────────────────
       // 面板本体（.dsh-runlog）的样式来自 lib/run-log/view.css，由组件按固定
       //   同源地址 <link> 加载一次（见 EngRunLog）。这里只负责【容器】：
       //   与「压缩历史」同款白纸卡片 + 内边距，让两个子页视觉一致；
@@ -1243,7 +1243,7 @@ window.__ModuleLoader__.load({
       .eng-runlog-host { min-width: 0; }
       .eng-sv-runlog > .eng-cp-empty { padding: 16px; margin: 0; color: var(--sv-muted); font-size: 13px; }
       // ── 【外部监控插件诊断日志】开发者使用页的第二块卡片 ─────────────
-      // 与七阶段面板上下堆叠：先看分析流水线有没有走通，再看 SW/COM 侧有没有被拒。
+      // 与监控面板上下堆叠：先看分析流水线有没有走通，再看 SW/COM 侧有没有被拒。
       // 两块的高度都是 min-height:0 + 内部滚动，整页不跟着事件条数变长。
       // ── 【两级导航 · 2026-11-26】开发者目录 + 单面板页 ──────────────
       // 目录页复用首页的 .eng-sv-cards（一行两张卡片），只是外面多一条说明。
@@ -1436,6 +1436,57 @@ window.__ModuleLoader__.load({
         '.eng-persona-in{background:#22262e;border-color:#3a4048;color:#e5e7eb}' +
       '}',
 
+      // ══ 【工程模型插件】左栏面板：目录 + 详情（用户需求 2026-12-11）════════
+      // 版式对齐「插件」页：左侧一列条目（图标 + 名称 + 一句说明），
+      //   点开右侧看这个插件到底干什么、在哪一步起作用、装没装。
+      // 只读：不装不卸不改 profile —— 这是目录，不是管理器。
+      '.eng-cat{align-content:start;box-sizing:border-box;display:grid;gap:14px;grid-template-columns:minmax(240px,300px) minmax(0,1fr);height:100%;min-height:0;padding:16px 18px}' +
+      '.eng-cat-hd{display:flex;flex-direction:column;gap:4px;grid-column:1/-1}' +
+      '.eng-cat-hd-t{color:var(--dsw-alias-label-primary,#1f2328);font-size:17px;font-weight:700;line-height:1.35}' +
+      '.eng-cat-hd-s{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:12px;line-height:1.6}' +
+      '.eng-cat-hd-b{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}' +
+      '.eng-cat-pill{background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.04));border-radius:999px;color:var(--dsw-alias-label-secondary,#475569);font-size:11px;line-height:1;padding:5px 9px}' +
+      '.eng-cat-list{border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;display:flex;flex-direction:column;min-height:0;overflow-y:auto}' +
+      '.eng-cat-grp{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;font-weight:600;letter-spacing:.04em;padding:10px 12px 4px}' +
+      '.eng-cat-item{align-items:center;background:transparent;border:0;border-top:1px solid var(--dsw-alias-border-l1,#f0f2f5);color:inherit;cursor:pointer;display:flex;font:inherit;gap:10px;padding:9px 12px;text-align:left;width:100%}' +
+      '.eng-cat-item:hover{background:var(--dsw-alias-bg-layer-3,#f7f8fa)}' +
+      '.eng-cat-item.on{background:var(--dsw-alias-state-business-tertiary,rgba(37,99,235,.08))}' +
+      '.eng-cat-item:focus-visible{outline:2px solid var(--dsw-alias-button-primary-fill,#2563eb);outline-offset:-2px}' +
+      '.eng-cat-ico{align-items:center;background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.05));border-radius:8px;color:var(--dsw-alias-label-secondary,#475569);display:flex;flex:none;height:28px;justify-content:center;width:28px}' +
+      '.eng-cat-item.on .eng-cat-ico{background:var(--dsw-alias-state-business-primary,#2563eb);color:#fff}' +
+      '.eng-cat-txt{flex:1;min-width:0}' +
+      '.eng-cat-name{color:var(--dsw-alias-label-primary,#1f2328);font-size:13px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+      '.eng-cat-sub{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+      '.eng-cat-dot{border-radius:999px;flex:none;height:7px;width:7px}' +
+      '.eng-cat-dot.installed{background:#16a34a}' +
+      '.eng-cat-dot.source{background:#f59e0b}' +
+      '.eng-cat-dot.missing{background:var(--dsw-alias-border-l2,#cbd5e1)}' +
+      '.eng-cat-detail{border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;display:flex;flex-direction:column;min-height:0;overflow-y:auto;padding:16px 18px}' +
+      '.eng-cat-dt{color:var(--dsw-alias-label-primary,#1f2328);font-size:16px;font-weight:700;line-height:1.4}' +
+      '.eng-cat-ds{color:var(--dsw-alias-label-secondary,#475569);font-size:12.5px;line-height:1.7;margin-top:6px}' +
+      '.eng-cat-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}' +
+      '.eng-cat-tag{background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.04));border-radius:6px;color:var(--dsw-alias-label-secondary,#475569);font-size:11px;line-height:1;padding:5px 8px}' +
+      '.eng-cat-sec{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;font-weight:600;letter-spacing:.04em;margin:16px 0 6px}' +
+      '.eng-cat-p{color:var(--dsw-alias-label-secondary,#475569);font-size:12.5px;line-height:1.75;margin:0 0 6px}' +
+      '.eng-cat-kv{display:grid;font-size:12.5px;gap:6px 10px;grid-template-columns:64px minmax(0,1fr);line-height:1.7}' +
+      '.eng-cat-k{color:var(--dsw-alias-label-tertiary,#8b95a3)}' +
+      '.eng-cat-v{color:var(--dsw-alias-label-secondary,#475569);overflow-wrap:break-word}' +
+      '.eng-cat-code{background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.05));border-radius:6px;color:var(--dsw-alias-label-secondary,#475569);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;line-height:1.6;margin:0;overflow-wrap:break-word;padding:7px 9px;white-space:pre-wrap}' +
+      '.eng-cat-stages{display:flex;flex-wrap:wrap;gap:4px}' +
+      '.eng-cat-stage{border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:6px;color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;line-height:1;padding:5px 7px}' +
+      '.eng-cat-stage.on{background:var(--dsw-alias-state-business-primary,#2563eb);border-color:transparent;color:#fff}' +
+      '.eng-cat-empty{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:12.5px;line-height:1.7;padding:18px 2px}' +
+      '@media(max-width:820px){.eng-cat{grid-template-columns:minmax(0,1fr)}}' +
+      '@media(prefers-color-scheme:dark){' +
+        '.eng-cat-list,.eng-cat-detail{border-color:#33383f}' +
+        '.eng-cat-item{border-top-color:#2f333c}' +
+        '.eng-cat-item:hover{background:#2a2e37}' +
+        '.eng-cat-item.on{background:rgba(37,99,235,.22)}' +
+        '.eng-cat-ico{background:#2c313a;color:#cbd5e1}' +
+        '.eng-cat-name,.eng-cat-dt{color:#e5e7eb}' +
+        '.eng-cat-pill,.eng-cat-tag,.eng-cat-code{background:#22262e;color:#cbd5e1}' +
+        '.eng-cat-stage{border-color:#33383f;color:#8b95a3}' +
+      '}' +
       '@media(prefers-color-scheme:dark){' +
         '.eng-mask{background:rgba(0,0,0,.45)}' +
         '.eng-console{background:#16181d;border-left-color:#33383f;color:#e5e7eb}' +
@@ -4392,14 +4443,14 @@ window.__ModuleLoader__.load({
     }
 
     /* ══════════════════════════════════════════════════════════════════════
-     * 【七阶段运行日志】EngRunLog — 「开发者使用」页的正文
+     * 【分析运行日志】EngRunLog — 「开发者使用」页的正文
      * ══════════════════════════════════════════════════════════════════════
-     * 它做什么：把这个根会话（含子代理）的宿主事件 + 七阶段插件的任务状态
+     * 它做什么：把这个根会话（含子代理）的宿主事件 + 专家卡插件的任务状态
      *   整理成一份摘要，回答「做到第几步 / 谁在等谁 / 哪儿花时间 / 为什么停住」，
      *   并能把完整结构化 JSON 下载下来交给 AI 排查。
      *
      * 为什么浏览器半单独成一个同源模块（lib/run-log/view.mjs）：
-     *   · 渲染逻辑与独立预览版（outputs/DSH-七阶段运行日志）是同一份代码，
+     *   · 渲染逻辑与独立预览版（outputs/DSH-分析运行日志）是同一份代码，
      *     宿主只负责给数据，展示口径只有一处，不会出现"预览能看到、装进 DSH 看不到"；
      *   · 这份客户端 bundle 已有 440KB，面板的 DOM 逻辑没必要再挤进来。
      *   宿主按固定同源地址 /dsh-engineering-ui/run-log/view.mjs 发布它，
@@ -4552,7 +4603,7 @@ window.__ModuleLoader__.load({
      *   接管被拒（UNMANAGED_SW_RUNNING / COM_WORKER_STILL_RUNNING …）、
      *   COM 作业失败（含阶段/步号/HRESULT）、验收阻断、清理失败。
      *
-     * 为什么不像七阶段那块那样挂外部模块：
+     * 为什么不像运行日志那块那样挂外部模块：
      *   这块面板要展示的是"状态 + 事件表"，逻辑比时间线简单得多，而且
      *   必须能在 status.level === 'unavailable' 时把 code 与 detail
      *   原样显示出来（历史上最容易犯的错：把"监控器没开"渲染成"没有日志"）。
@@ -4788,16 +4839,23 @@ window.__ModuleLoader__.load({
       var active = execution && execution.stages.filter(function (stage) {
         return ['active', 'waiting', 'blocked', 'revisit'].includes(stage.status);
       });
+      // 【2026-12-10 · 七阶段下线】状态行只剩专家卡一套说法。
+      //   以前这里按 expert / 七阶段分叉，两套词表并存；七阶段已删除，
+      //   没有侧车时一律说"尚未开始分析"，不再暗示还有第二种分析引擎。
+      var EXPERT_PHASE_LABEL = {
+        startup_review: '等待开工审核', solving: '正在求解工程问题', closing: '正在保存分析记录',
+        independent_review: '系统工程师正在独立复核',
+        ready_for_review: '待发起人工审核', final_review: '等待人工审核', approved: '人工审核已通过',
+        returned: '分析结果已退回', blocked: '等待补充工程条件', dispatch_failed: '工程分析派题失败'
+      };
       var status = state && state.error ? '流程更新失败 · ' + state.error
         : execution && execution.finished ? '工程任务已归档'
-        : expert ? ({ ready: '人工审核已通过', startup_review: '等待开工审核', closing: '正在归档当前卡',
-            blocked: '等待补充工程条件', ready_for_review: '待发起人工审核', final_review: '等待人工审核',
-            returned: '人工审核已退回', dispatch_failed: '专家卡派题失败' }[data.phase] ||
-            (current ? '正在处理 · ' + current.id + ' ' + current.title : '专家卡分析'))
+        : expert ? (EXPERT_PHASE_LABEL[data.phase] ||
+            (current ? '正在处理 · ' + current.id + ' ' + current.title : '工程设计分析'))
         : current ? (current.waiting ? '等待补充 · ' : '正在分析 · ') + current.id + ' ' + current.title
         : active && active.length ? active.map(function (stage) { return stage.title + ' · ' + workflowLabels[stage.status]; }).join(' / ')
-        : data ? ({ setup: '正在准备七阶段分析', ready: '七阶段分析已完成', partial: '七阶段分析部分完成' }[data.phase] ||
-            (execution && execution.hasWorkflow ? '工程任务已登记' : '等待工程任务登记')) : '正在读取工程流程…';
+        : data ? (execution && execution.hasWorkflow ? '工程任务已登记' : '等待工程任务登记')
+          : '正在读取工程流程…';
 
       function executionStage(stage, number) {
         return h('details', { className: 'eng-flow-section', key: data.taskId + '/' + stage.id },
@@ -4822,10 +4880,9 @@ window.__ModuleLoader__.load({
 
       var analysis = h('details', { className: 'eng-flow-section', open: analysisOpen[0],
         onToggle: function (event) { analysisOpen[1](event.currentTarget.open); } },
-        h('summary', null, h('strong', null, expert ? '2 · 专家卡设计分析' : '2 · 七阶段设计分析'),
+        h('summary', null, h('strong', null, expert && data.analysisKind !== 'project' ? '2 · 历史分析记录' : '2 · 工程设计分析'),
           stages.length ? h('small', { className: 'eng-flow-summary' },
-            (expert ? '已完成 ' + data.completed + ' / ' + data.total + ' 张专家卡'
-              : '已完成 ' + data.completed + ' / ' + data.total + ' 个分析步骤')) : null),
+            '已完成 ' + data.completed + ' / ' + data.total + ' 个工程问题') : null),
         h('div', { className: 'eng-flow-content' },
           data && data.analysisError ? h('p', null, data.analysisError) : null,
           stages.length ? h('ol', { className: 'eng-flow-track' }, stages.map(function (stage) {
@@ -4915,7 +4972,7 @@ window.__ModuleLoader__.load({
       // ── 【两级导航 · 2026-11-26】开发者使用改成「目录 → 面板」两层 ──────
       // 用户原话：「点进去那个开发者模式的时候，我们也搞一个子目录让选的，
       //   不然一个板块占了太多了，往下滑要滑半日」。
-      // 现场：七阶段那块自己就有「子步骤 / 流程阶段 / Agent 状态 / 事件时间线」
+      // 现场：运行日志那块自己就有「子步骤 / 流程阶段 / Agent 状态 / 事件时间线」
       //   四段，下面再压一块监控器日志 —— 一屏根本看不完，定位任何一个面板都要滚。
       // 现在：'developer' = 目录页（卡片列表）；点进去只有【那一个】面板，
       //   顶部工具条给「← 开发者目录」，返回再选另一个。
@@ -4934,8 +4991,8 @@ window.__ModuleLoader__.load({
       ];
 
       var DEV_TABS = [
-        { id: 'dev-seven', title: '七阶段运行日志',
-          desc: '做到第几步、谁在等谁、哪儿花时间、为什么停住；可下载完整 JSON' },
+        { id: 'dev-seven', title: '分析运行日志',
+          desc: '做到第几张卡、谁在等谁、哪儿花时间、为什么停住；可下载完整 JSON' },
         { id: 'dev-monitor', title: '外部监控插件（SW / COM）',
           desc: 'SW 使用权接管、COM 作业失败、验收阻断等诊断记录；可下载 JSON' }
       ];
@@ -5028,7 +5085,7 @@ window.__ModuleLoader__.load({
           sid ? h(EngCompactPage, { key: 'agent:' + sid, rootSessionId: sid, forceTab: 'agent', sessionView: true })
             : h('p', { className: 'eng-cp-empty', role: 'status' }, '正在识别当前会话…'));
       } else if (page === 'dev-seven') {
-        panelBody = h('section', { className: 'eng-sv-box eng-sv-runlog', 'aria-label': '七阶段运行日志' },
+        panelBody = h('section', { className: 'eng-sv-box eng-sv-runlog', 'aria-label': '分析运行日志' },
           sid ? h(EngRunLog, { key: 'seven:' + sid, rootSessionId: sid })
             : h('p', { className: 'eng-cp-empty', role: 'status' }, '正在识别当前会话…'));
       } else if (page === 'dev-monitor') {
@@ -5051,7 +5108,7 @@ window.__ModuleLoader__.load({
                   onClick: function () {
                     go(page === 'dev-seven' ? 'dev-monitor' : 'dev-seven');
                   },
-                }, page === 'dev-seven' ? '看外部监控插件' : '看七阶段日志')
+                }, page === 'dev-seven' ? '看外部监控插件' : '看分析日志')
               : (dailyTab
                   ? h('button', {
                       className: 'eng-sv-back', type: 'button',
@@ -6612,6 +6669,286 @@ window.__ModuleLoader__.load({
             S.dirty ? h('span', { className: 'eng-row-hint' }, '有未保存的更改') : null)) : null,
         S.error ? h('p', { className: 'eng-mc-err', role: 'alert' }, S.error) : null);
     }
+    /* ══════════════════════════════════════════════════════════════════
+     * 【工程模型插件】EngPluginCatalog — 左栏「工程模型插件」整页
+     * ══════════════════════════════════════════════════════════════════
+     * 用户需求（2026-12-11，原文）：
+     *   「我还想再加一个『工程模型插件』，就是把那个插件给展示出来，类似于
+     *     图一（DSH 官方「插件」页）的效果，然后在图二的红框那里（左栏
+     *     导航：面板 / 自动化任务 / Jet Hub / 更多）。就是可以展示出来的
+     *     插件，然后每一个插件点开都有对应的解释是干什么的，在哪里发挥作用的」
+     *
+     * 落点（两条都是官方一等机制，对照 asar 里 ui-plugin-manager 的 plugins 页
+     *   与 ui-schedule 的 schedules 页 —— 它们走的是同一对槽，不是 hack）：
+     *   · 左栏导航 = 官方 sidebar.panellist（root 作用域的全局面板图标列）；
+     *   · 整页正文 = 官方 main 键控槽，key 与本条目 id 相同 ——
+     *     点左栏那行，宿主 layout.selectPanel(id) 就把这个 main 显示出来。
+     *
+     * 数据：GET /dsh-engineering-ui/engineering-plugins（只读）。
+     *   目录条目 + 磁盘上的真实安装态由宿主算好下发；浏览器不猜路径。
+     *   ⚠️ 失败时必须说「目录读取失败」，绝不渲染空表假装「没有插件」
+     *      —— 这是本仓库反复强调的那条：不可用 ≠ 没有。
+     */
+    var ENG_CATALOG_URL = '/dsh-engineering-ui/engineering-plugins';
+
+    /** 目录里每条的分组标题（kind → 中文）。 */
+    var ENG_CATALOG_GROUPS = [
+      ['plugin', '运行时插件'],
+      ['engine', '引擎与工具链'],
+      ['skill', '工程技能'],
+    ];
+    /** 安装态 → 文案（与服务端 status 一一对应）。 */
+    var ENG_CATALOG_STATUS = {
+      installed: '已安装',
+      source: '仅在仓库',
+      missing: '未找到',
+    };
+    var ENG_CATALOG_KIND = { plugin: '插件', engine: '引擎', skill: '技能' };
+
+    /**
+     * 左栏「工程模型插件」行的图标。
+     * 官方 PanelIcon 把这个渲染结果【直接】放进 glyph 槽，所以必须返回 svg
+     *   本身，不能再包 span（包了会变成行盒基线，图标被抬高一截 ——
+     *   见 ui-schedule/TaskManagerIcon.tsx 的注释）。
+     * @param props 侧栏给的 { size, active }
+     */
+    function EngCatalogPanelIcon(props) {
+      var size = props && typeof props.size === 'number' && props.size > 0 ? props.size : 16;
+      // 拼图块：一眼能和「插件」区分开（那边也是拼图/方块系），所以这里用
+      //   「方块 + 中心齿轮」的组合，读作「工程件」。
+      return h('svg', {
+        viewBox: '0 0 16 16', width: size, height: size,
+        'aria-hidden': true, fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.35, strokeLinejoin: 'round', strokeLinecap: 'round',
+      },
+        h('path', { d: 'M2.4 4.6 8 1.8l5.6 2.8v6.8L8 14.2l-5.6-2.8z' }),
+        h('circle', { cx: 8, cy: 8, r: 1.9 }),
+        h('path', { d: 'M8 5.1v1.2M8 9.7v1.2M5.2 6.6l1 .6M9.8 8.8l1 .6M10.8 6.6l-1 .6M6.2 8.8l-1 .6' }));
+    }
+
+    /** 条目图标：用 SVG 画，避免依赖任何未声明的图标包。 */
+    function EngCatalogGlyph(props) {
+      var kind = props && props.kind ? String(props.kind) : 'plugin';
+      var common = { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true,
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
+        strokeLinejoin: 'round', strokeLinecap: 'round' };
+      if (kind === 'skill') {
+        return h('svg', common,
+          h('path', { d: 'M3 3.2h4.2c.7 0 1.3.6 1.3 1.3v8.3c0-.7-.6-1.3-1.3-1.3H3z' }),
+          h('path', { d: 'M13 3.2H8.8c-.7 0-1.3.6-1.3 1.3v8.3c0-.7.6-1.3 1.3-1.3H13z' }));
+      }
+      if (kind === 'engine') {
+        return h('svg', common,
+          h('circle', { cx: 8, cy: 8, r: 2.2 }),
+          h('path', { d: 'M8 1.9v1.9M8 12.2v1.9M1.9 8h1.9M12.2 8h1.9M3.7 3.7l1.3 1.3M11 11l1.3 1.3M12.3 3.7L11 5M5 11l-1.3 1.3' }));
+      }
+      return h('svg', common,
+        h('path', { d: 'M6.2 2.6h3.6v1.9a1.2 1.2 0 0 0 2.4 0V2.6h1.2v3.6h-1.9a1.2 1.2 0 0 0 0 2.4h1.9v4.8H8.6v-1.9a1.2 1.2 0 0 0-2.4 0v1.9H2.6V8.6h1.9a1.2 1.2 0 0 0 0-2.4H2.6V2.6z' }));
+    }
+
+    /** 一条目录的详情（右侧）。entry 为目录条目（含服务端补的 installed/version/path）。 */
+    function EngCatalogDetail(props) {
+      var e = props && props.entry ? props.entry : null;
+      var stages = Array.isArray(props && props.stages) ? props.stages : [];
+      if (!e) {
+        return h('div', { className: 'eng-cat-detail' },
+          h('p', { className: 'eng-cat-empty' }, '左侧选一个插件，这里显示它干什么、在哪一步起作用。'));
+      }
+      var stageId = e.stage ? String(e.stage) : '';
+      var stageLabel = '';
+      for (var si = 0; si < stages.length; si++) {
+        if (String(stages[si].id) === stageId) stageLabel = String(stages[si].label || stageId);
+      }
+      var stageChips = stages.length
+        ? h('div', { className: 'eng-cat-stages' }, stages.map(function (s) {
+            var on = stageId === 'all' || stageId === String(s.id);
+            return h('span', {
+              key: 'st-' + s.id,
+              className: 'eng-cat-stage' + (on ? ' on' : ''),
+              title: s.hint || '',
+            }, String(s.label || s.id));
+          }))
+        : null;
+      var role = Array.isArray(e.role) ? e.role : (e.role ? [String(e.role)] : []);
+      return h('div', { className: 'eng-cat-detail' },
+        h('div', { className: 'eng-cat-dt' }, String(e.name || e.id || '')),
+        e.summary ? h('div', { className: 'eng-cat-ds' }, String(e.summary)) : null,
+        h('div', { className: 'eng-cat-meta' },
+          h('span', { className: 'eng-cat-tag' },
+            (ENG_CATALOG_STATUS[e.status] || String(e.status || ''))
+              + (e.version ? ' · v' + e.version : '')),
+          stageId === 'all'
+            ? h('span', { className: 'eng-cat-tag' }, '贯穿全程')
+            : (stageId ? h('span', { className: 'eng-cat-tag' }, '阶段：' + (stageLabel || stageId)) : null),
+          e.kind ? h('span', { className: 'eng-cat-tag' },
+            ENG_CATALOG_KIND[String(e.kind)] || String(e.kind)) : null),
+
+        h('div', { className: 'eng-cat-sec' }, '它做什么'),
+        role.length
+          ? h('div', null, role.map(function (line, i) {
+              return h('p', { key: 'r-' + i, className: 'eng-cat-p' }, String(line));
+            }))
+          : h('p', { className: 'eng-cat-p' }, '（暂无说明）'),
+
+        h('div', { className: 'eng-cat-sec' }, '在流程里的位置'),
+        stageChips || h('p', { className: 'eng-cat-p' }, '贯穿全程'),
+
+        h('div', { className: 'eng-cat-sec' }, '在哪能看到它'),
+        h('div', { className: 'eng-cat-kv' },
+          h('span', { className: 'eng-cat-k' }, '界面'),
+          h('span', { className: 'eng-cat-v' }, String(e.where || '—')),
+          h('span', { className: 'eng-cat-k' }, '守的门'),
+          h('span', { className: 'eng-cat-v' }, String(e.gate || '—')),
+          h('span', { className: 'eng-cat-k' }, '入口'),
+          h('span', { className: 'eng-cat-v' }, String(e.entry || '—')),
+          h('span', { className: 'eng-cat-k' }, '路径'),
+          h('span', { className: 'eng-cat-v' }, String(e.path || e.sourcePath || '—'))),
+
+        e.docsPath
+          ? h('div', null,
+              h('div', { className: 'eng-cat-sec' }, '说明文档'),
+              h('pre', { className: 'eng-cat-code' }, String(e.docsPath)))
+          : null);
+    }
+
+    /**
+     * 左栏「工程模型插件」整页。
+     * hooks 必须写在任何早退分支之前（本仓库踩过两次：hook 数量跳变 →
+     *   整个面板被 React 卸掉）。
+     */
+    function EngPluginCatalog(props) {
+      var st = useState({ stage: 'loading', data: null, err: '', code: '' });
+      var S = st[0];
+      var setS = st[1];
+      var pickSt = useState('');
+      var picked = pickSt[0];
+      var setPicked = pickSt[1];
+      var selSt = useState(0);
+      var reloadSeq = selSt[0];
+      var bump = selSt[1];
+
+      useEffect(function () {
+        var alive = true;
+        if (typeof fetch !== 'function') {
+          setS({ stage: 'failed', data: null, err: '当前环境没有 fetch，无法读取插件目录' });
+          return;
+        }
+        setS(function (prev) { return { stage: prev.data ? 'ready' : 'loading', data: prev.data, err: '' }; });
+        fetch(ENG_CATALOG_URL, { cache: 'no-store' })
+          .then(function (r) {
+            // ⚠️ 404 必须单独说清楚：宿主半是【进程级】的，插件代码更新后
+            //   没重启 DSH 就是这个症状。若在这里直接 r.json()，会抛
+            //   "Unexpected token '<'"（404 返回的是 HTML），用户根本看不懂。
+            if (r.status === 404) {
+              var e404 = new Error('宿主未加载该端点（404）');
+              e404.code = 'HOST_NOT_RELOADED';
+              throw e404;
+            }
+            if (!r.ok) {
+              var eHttp = new Error('宿主返回 HTTP ' + r.status);
+              eHttp.code = 'HTTP_' + r.status;
+              throw eHttp;
+            }
+            return r.json();
+          })
+          .then(function (j) {
+            if (!alive) return;
+            if (j && j.ok === true && Array.isArray(j.entries)) {
+              setS({ stage: 'ready', data: j, err: '' });
+              return;
+            }
+            // 宿主如实降级：绝不把「读不到」渲染成「没有插件」。
+            setS({ stage: 'failed', data: null, code: (j && j.code) || '',
+              err: String((j && (j.error || j.code)) || '插件目录不可用') });
+          })
+          .catch(function (err) {
+            if (!alive) return;
+            setS({ stage: 'failed', data: null, code: (err && err.code) || '',
+              err: String((err && err.message) || err) });
+          });
+        return function () { alive = false; };
+      }, [reloadSeq]);
+
+      var data = S.data || {};
+      var entries = Array.isArray(data.entries) ? data.entries : [];
+      var stages = Array.isArray(data.stages) ? data.stages : [];
+      var sum = data.summary || {};
+      var current = null;
+      for (var i = 0; i < entries.length; i++) {
+        if (String(entries[i].id) === picked) { current = entries[i]; break; }
+      }
+      if (!current && entries.length) current = entries[0];
+
+      var listRows = [];
+      for (var g = 0; g < ENG_CATALOG_GROUPS.length; g++) {
+        var kind = ENG_CATALOG_GROUPS[g][0];
+        var rows = [];
+        for (var r = 0; r < entries.length; r++) {
+          if (String(entries[r].kind) === kind) rows.push(entries[r]);
+        }
+        if (!rows.length) continue;
+        listRows.push(h('div', { key: 'g-' + kind, className: 'eng-cat-grp' }, ENG_CATALOG_GROUPS[g][1]));
+        // ⚠️ 必须用 IIFE 固化 e：var 在循环里是同一个绑定，直接写 onClick
+        //   会让所有行都指向最后一个条目（点哪行都跳最后一项）。
+        rows.forEach(function (row) {
+          var on = !!(current && String(current.id) === String(row.id));
+          listRows.push(h('button', {
+            key: 'i-' + row.id, type: 'button',
+            className: 'eng-cat-item' + (on ? ' on' : ''),
+            'aria-current': on ? 'true' : undefined,
+            onClick: function () { setPicked(String(row.id)); },
+          },
+            h('span', { className: 'eng-cat-ico' }, h(EngCatalogGlyph, { kind: row.kind })),
+            h('span', { className: 'eng-cat-txt' },
+              h('span', { className: 'eng-cat-name' }, String(row.name || row.id)),
+              h('span', { className: 'eng-cat-sub' }, String(row.summary || ''))),
+            h('span', {
+              className: 'eng-cat-dot ' + String(row.status || 'missing'),
+              title: ENG_CATALOG_STATUS[row.status] || String(row.status || ''),
+            })));
+        });
+      }
+
+      return h('div', { className: 'eng-cat' },
+        h('div', { className: 'eng-cat-hd' },
+          h('div', { className: 'eng-cat-hd-t' }, '工程模型插件'),
+          h('div', { className: 'eng-cat-hd-s' },
+            '工程模式自带、并真正在跑的插件与技能。点开任一条，看它做什么、在哪一步起作用。'),
+          h('div', { className: 'eng-cat-hd-b' },
+            S.stage === 'ready'
+              ? h('span', { className: 'eng-cat-pill' }, '共 ' + (sum.total || entries.length) + ' 项')
+              : null,
+            S.stage === 'ready'
+              ? h('span', { className: 'eng-cat-pill' }, '已安装 ' + (sum.installed || 0))
+              : null,
+            S.stage === 'ready' && sum.source
+              ? h('span', { className: 'eng-cat-pill' }, '仅在仓库 ' + sum.source) : null,
+            S.stage === 'ready' && sum.missing
+              ? h('span', { className: 'eng-cat-pill' }, '未找到 ' + sum.missing) : null,
+            h('button', {
+              className: 'eng-cat-pill', type: 'button',
+              style: { cursor: 'pointer' },
+              onClick: function () { bump(function (n) { return n + 1; }); },
+            }, '刷新'))),
+
+        S.stage === 'loading'
+          ? h('div', { className: 'eng-cat-empty', role: 'status', style: { gridColumn: '1 / -1' } },
+              '正在读取工程插件目录…')
+          : S.stage === 'failed'
+            ? h('div', { className: 'eng-cat-empty', role: 'alert', style: { gridColumn: '1 / -1' } },
+                S.code === 'HOST_NOT_RELOADED'
+                  ? '工程插件目录暂时读不到：宿主还没加载这个端点。插件代码已更新，'
+                    + '但宿主半是进程级的 —— 完全退出并重开 DSH 之后这里就会有内容。'
+                  : '工程插件目录读取失败：' + (S.err || '未知原因'))
+            : (entries.length === 0
+                ? h('div', { className: 'eng-cat-empty', style: { gridColumn: '1 / -1' } },
+                    '目录是空的 —— 说明宿主返回了 0 条，而不是读取失败。')
+                : [
+                    h('div', { key: 'list', className: 'eng-cat-list' }, listRows),
+                    h(EngCatalogDetail, { key: 'detail', entry: current, stages: stages }),
+                  ]));
+    }
+
     function EngineeringSettingsSection(props) {
       var close = props && props.close;
       var settings = useEngSettings();
@@ -7870,6 +8207,48 @@ window.__ModuleLoader__.load({
         uninstallSessionView();
       };
 
+      // ══ 【工程模型插件】左栏导航入口 + 整页正文（用户需求 2026-12-11）══════
+      // 需求原文：在左栏（面板 / 自动化任务 / Jet Hub / 更多）那一列再加一个
+      //   「工程模型插件」，点开能像官方「插件」页那样把工程模式的插件列出来，
+      //   每一条点开都有解释：干什么、在哪一步起作用。
+      //
+      // 落点（对照 asar 里 ui-plugin-manager / ui-schedule，两条都是官方一等机制）：
+      //   ① ctx.slots.inject('sidebar.panellist') → 左栏那行图标按钮；
+      //      register 的 id 就是面板标识，官方 SidebarRoot 点击即 selectPanel(id)。
+      //   ② ctx.slots.inject('main') + key 与①同一个 id → 点开后的整页正文。
+      //      main 是 keyed/root 槽，宿主 AppFrame 按 activePanelId 派发 entryKey。
+      //   ⚠️ id 必须两边完全一致，否则左栏点了会抛
+      //      layout.selectPanel: main panel "X" is not registered（selectPanel
+      //      先查 hasMainPanel，见 ui-layout/service.ts:74-80）。
+      //
+      // 图标：sidebar.panellist 的渲染函数收到 { size, active }，必须【直接】
+      //   返回 svg 本身（官方 PanelIcon 把它当行内图标塞进 glyph 槽，包一层
+      //   span 会让它变成行盒基线，图标被抬高一截 —— 官方 TaskManagerIcon
+      //   注释里写明了这一点）。
+      //
+      // 与「工程模式」预设解耦：这是工程模式自带插件的目录，任何会话都能看，
+      //   与 _isEngineeringContext() 无关；否则非工程会话点不到它。
+      var ENG_CATALOG_PANEL_ID = 'engineering-plugins';
+      try {
+        ctx.slots.inject('main', function () {
+          return ctx.slots.register({
+            name: 'main',
+            key: ENG_CATALOG_PANEL_ID,
+          }, EngPluginCatalog);
+        });
+      } catch (e) { console.error('[dsh-engineering-ui] catalog main panel', e); }
+      try {
+        ctx.slots.inject('sidebar.panellist', function () {
+          return ctx.slots.register({
+            name: 'sidebar.panellist',
+            id: ENG_CATALOG_PANEL_ID,
+            // 排在官方「插件」页附近：工程模式这一组跟在面板类入口之后。
+            order: 30,
+            label: '工程模型插件',
+          }, EngCatalogPanelIcon);
+        });
+      } catch (e) { console.error('[dsh-engineering-ui] catalog sidebar entry', e); }
+
       // ── 【问题4】设置页「工程模式」分区 ──────────────────────────────
       // order=25：紧跟「Agent 预设」(order=20) 之后。
       // label 用中文字面量（注册方自带文案，shell 不订阅 locale）。
@@ -8622,12 +9001,17 @@ window.__ModuleLoader__.load({
     // 【2026-11-07】零件进度表（子代理面板红线下方）—— 导出便于单测直接渲染
     // 【布局 v12】EngCompactPanel → EngCompactPage（右列整页）；旧名保留别名，
     //   避免外部/测试还在按老名字取；真正的渲染入口只认 EngCompactPage。
+    // 【工程模型插件】左栏目录页（导出便于单测直接渲染 / 外部复用）
+    exports.EngPluginCatalog = EngPluginCatalog;
+    exports.EngCatalogDetail = EngCatalogDetail;
+    exports.EngCatalogPanelIcon = EngCatalogPanelIcon;
+    exports.ENG_CATALOG_URL = ENG_CATALOG_URL;
     exports.EngCompactPage = EngCompactPage;
     exports.EngCompactPanel = EngCompactPage;
     exports.EngSessionViewPage = EngSessionViewPage;
-    // 【七阶段运行日志】开发者使用页正文（导出便于单测直接渲染 / 外部复用）
+    // 【分析运行日志】开发者使用页正文（导出便于单测直接渲染 / 外部复用）
     exports.EngRunLog = EngRunLog;
-    // 【外部监控插件诊断日志】与七阶段面板并列的第二块（同样导出供单测）
+    // 【外部监控插件诊断日志】与运行日志面板并列的第二块（同样导出供单测）
     exports.EngMonitorLog = EngMonitorLog;
     exports.EngPartsBoard = EngPartsBoard;
     exports.SubagentDock = SubagentConsole;

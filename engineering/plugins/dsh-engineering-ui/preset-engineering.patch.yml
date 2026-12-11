@@ -215,7 +215,7 @@
                 必须用 ask_user_question 系统工具、按门禁题面原样问。init 后先单独问 D/E，问题 id 固定为 engineering_startup_parallel；答完后再问 A/B/C。
                 全没问/正文代替/只问其一→gate=MANDATORY_QUESTIONS_REQUIRED。
                 1) init "<任务>" → 确认模式 + ①D/E ②A/B/C 两问 2) 原样问 3) provide_context "<答>" → 返参数需求强度题
-                4) 原样问强度 5) 再 provide_context "<答>" → 要求【先 spawn 总计子代理】接七阶段（63 小步，无题数配额）
+                4) 原样问强度 5) 再 provide_context "<答>" → 工程分析并生成建模编制（无题数配额）
                 6) provide_context "<全部问答>" → 力学估算返 A/B/C+D/E
                   （该命令共调三次，状态机 mode_confirm_asked→depth_asked→context_asked→mechanics_done）
                   优先读用户写明载荷(100N/10kg)，冲击只影响动载系数；落盘 gate_load_case.json；
@@ -223,25 +223,17 @@
                 7) 分别问 A/B/C、D/E（两次独立调用）8) select C,E → 出子代理配置（wave1=编制里的全部建模房间）
                 9) 按返回建全部小屋。
 
-                🔴【七阶段分析 · 2026-11-18 取代十阶段】唯一入口是工具 engineering_seven_stage。
-                  会话谱系：主对话 --subagent_fork--> 总计子代理 --launch--> 知识/设计/反驳 三个二级会话。
-                  （七阶段文档里的「主对话」= 这里的【总计子代理】；「真实根会话」= DSH 主对话）
-                  · 主对话 subagent_fork 建总计子代理，初始 prompt 只让它"等 attach"，别先干活；
-                  · 主对话立刻 action=attach（taskId + planner=总计子代理真实 sessionId）；
-                    messageIds 可省略 —— 省略或传 [] 都会自动取【最近一条真人原文】，别再照抄空数组外壳；
-                    多轮对话、必须锁定"最初那条需求"时才显式写原始需求的消息 id。
-                  · 总计子代理收到通知 → action=launch（插件用宿主原生 startActivation 建三个会话，maxDepth=2）；
-                    ⚠️ launch 只有在【主对话 attach 已落地】之后才可能成功：attach 之前调用会得到
-                    TASK_NOT_ATTACHED / WRONG_WORKFLOW_ROOT。这两个码的意思是"还没接上"，不是"身份错了"，
-                    不要自己去翻源码或 grep 排障 —— 先问主对话 attach 落了没有（status 里 phase=setup 就是落了）。
-                    🚫 launch 之后【不要】再调 invite：launch 内部已经把三个角色会话建好并发了邀请码，
-                    此时状态机已推进到 frame，重复 invite 会拿到 WRONG_PHASE（现已改为幂等返回，不报错）。
-                  · 三角色各自 action=bind（一次性邀请码），然后按 status 的 stepContract 逐步提交；
-                  · 真人缺口：总计 question → 主对话 capture（只认宿主 user 消息）→ 总计 interpret；
-                  · 结束：总计 propose_rooms → 四角色依次 end(kind=complete, reason)；
-                  · 主对话最后 mode2_flow.py register-design 登记编制，才允许 select。
-                  分析会话只准用 engineering_seven_stage（其它工具一律 SEVEN_STAGE_TOOL_GATE 拒绝）。
-                  没走完/没登记就 select → SEVEN_STAGE_HANDOFF_REQUIRED；用户改答后不重登记 → SEVEN_STAGE_DESIGN_CHANGED。
+                【工程设计分析】真实主对话调用 engineering_analysis_step action=start。
+                  可用 messages 查看原始需求消息 ID，再传 requirementMessageId 和 depth。
+                  现有系统工程师独立查漏，真人确认需求基线后才开始按依赖派题。
+                  · 插件把问题写进 status.question 时，用 ask_user_question 原样问用户，
+                    再用 action=capture 回填【宿主答复的消息 ID】；禁止用正文代替提问，禁止自拟用户答复；
+                  · 设计提交参数、依据和校核。资料缺口才派知识联网，复杂耦合按需请系统工程师比较一次。
+                  · 全部问题存档后，插件自动派同一系统工程师独立复核。退回时以 action=retry_cards
+                    指定问题编号，现场输入变化用 action=revise 再收取真人答复。
+                  · 独立复核通过后展示建模规格和审核结论，并收取真人批准。
+                    批准后主对话执行 mode2_flow.py register-design，才允许 select。
+                  没批准/没登记就 select → EXPERT_HANDOFF_REQUIRED；用户改答后不重登记 → EXPERT_DESIGN_CHANGED。
 
                 【串行E】todo 列全 → 逐房间：mode_gate.py room-start(须在建 subagent 前) → subagent_fork → 等完成(list_agents)
                 → interrupt_agent → room-end。禁提前建多个 subagent，禁同开多 SW 实例。
@@ -394,12 +386,11 @@
                   要它多做/改做，只能 room-fail + room-start + 重新 fork（prompt 里写全新要求）；
                   要观察它，用 room-board / room-report-read 读磁盘状态。别浪费回合一试再试 send_message。
                 ✅ 唯一权威：主进程脉冲 pulse（插件每 10s 由 DSH 主进程 setInterval 写，与子代理忙不忙无关）：
-                  🚫 analyst-guard / analyst-status 【已随十阶段一起删除】（2026-11-18 七阶段换代），
-                     再调会直接报 argument cmd: invalid choice。总计子代理的身份改由七阶段插件
-                     按【真实会话谱系】核对（attach 时查 listDescendants），不需要任何自报身份的命令。
+                  🚫 analyst-guard / analyst-status 【已随十阶段一起删除】，再调会直接报
+                     argument cmd: invalid choice。分析角色早已不存在，别再找它们。
                   现役只读判据：
-                  python "<根>\tools\workflow_gate.py" seven-status   ← phase / cursor / steps_done / jobs / members
-                  （该命令已修好：过去它在未设 DSH_SEVEN_STAGE_STATE_DIR 时恒返回空，见 fixes-20261119-seven-stage-slow-1of63.md）
+                  python "<根>\tools\workflow_gate.py" seven-status   ← 分析 phase / 已完成卡数 / 待答问题
+                  （该命令名保留兼容；它读的是专家卡状态，过去在未设 DSH_SEVEN_STAGE_STATE_DIR 时恒返回空）
                   python "<根>\tools\mode_gate.py" room-board --json ← 建模房间的 board / pulse.alive
                   python "<根>\tools\mode_gate.py" room-board --json ← 顶层 pulse.alive 表示判据本身可不可信
                 判死规则：只有 pulse.alive=true 且 agent status=disposed 才算【确认已死】；
@@ -902,21 +893,20 @@
                 PYTHONUTF8: '1'
               failOnStartupError: false
 
-          # ── 七阶段分析插件（Mode 2 的唯一分析引擎）────────────────────────────────
-          # 【2026-11-18】十阶段分析引擎已整体删除，新任务一律 analysis_engine=seven_v03。
+          # ── 专家卡分析插件（Mode 2 的唯一分析引擎）────────────────────────────────
+          # 【2026-12-10】七阶段分析引擎已整体删除，分析路径只剩专家卡。
           #
-          # 它是什么：一个独立的 Cordis 宿主插件，提供工具 engineering_seven_stage。
-          #   7 个阶段 / 63 个子步骤 / 4 个角色会话（知识·设计·反驳 + 总计）。
+          # 它是什么：一个独立的 Cordis 宿主插件，提供工具 engineering_analysis_step。
+          #   设备类型 → 已复核卡库（expert-cards.json）→ 逐卡求解 → 真人审核 → 建模编制。
           #
           # 会话谱系（用户口径）：
-          #   主对话 ──(subagent_fork)──► 总计子代理 ──(startActivation)──► 知识 / 设计 / 反驳
-          #   总计子代理开工第一件事就是接上本插件（attach 由真实根会话发起），
-          #   然后由它 launch 出三个二级子代理；文档里的「主对话」= 总计子代理。
+          #   真实根会话（主对话）发起 start / capture / review；
+          #   每张卡由一个执行子代理求解，子代理在首次模型请求前由插件 enroll+activate。
           #
           # 硬约束（改之前先看）：
           #   · stateDir / workflowFile 必须是【绝对路径】；
           #   · 状态目录与 workflow_state.json 必须由【同一个 DSH 进程】写；
-          #   · 分析期间本插件接管这些会话的工具许可（其它工具一律 deny）。
+          #   · 包名仍叫 dsh-engineering-seven-stage（部署路径不变），对外只做专家卡。
           #
           # 🔴 【2026-11-18 事故修复 · 配置默认值】
           #   现场报错：webserver: duplicate exact route "/dsh-engineering-ui/agents"
@@ -936,10 +926,10 @@
           #   规则回落到 <DSH_HOME>/.agent-presets/engineering/tools —— 也就是
           #   Python 侧 _store.state_dir() 会选的同一个地方。
           #   stateDir 不显式给：插件按 dirname(workflowFile)/seven_stage 推导，
-          #   与 seven_stage_gate.state_dir_for() 逐字一致。
+          #   与 expert_stage_gate.state_dir_for() 逐字一致。
           #
-          # workerProvider：默认 fork（宿主原生第二层会话，独立角色绑定）。
-          #   换成 spawn 前先确认工作会话仍加载同一套工具与限制。
+          # expertTemplates：卡库 JSON 的绝对路径。留空时插件自动找
+          #   <workflow 目录>/expert-cards.json（本仓库 tools/expert-cards.json 的部署副本）。
           - id: engineering-seven-stage
             name: 'dsh-engineering-seven-stage'
             isolate:
@@ -947,11 +937,11 @@
             config:
               # 留空 = 交给插件自己解析（它按 DSH_SEVEN_STAGE_* → DSH_STATE_DIR
               # → DSH_HOME/.agent-presets/engineering/tools → homedir()/.dsh
-              # 的顺序找，与 Python 侧 seven_stage_gate.state_dir_for() 逐字一致）。
-              # 只有部署方确实要覆盖时才设这两个环境变量。
+              # 的顺序找，与 Python 侧 expert_stage_gate.state_dir_for() 逐字一致）。
+              # 只有部署方确实要覆盖时才设这些环境变量。
               workflowFile: !!js (process.env.DSH_SEVEN_STAGE_WORKFLOW_FILE || undefined)
               stateDir: !!js (process.env.DSH_SEVEN_STAGE_STATE_DIR || undefined)
-              workerProvider: fork
+              expertTemplates: !!js (process.env.DSH_EXPERT_TEMPLATES || undefined)
 
           # ── 网络搜索 ────────────────────────────────────────────────────────────────
           # 用于查询技术标准、标准件参数、材料数据等
