@@ -102,7 +102,7 @@ def _m2_require():
     """取 mode2_flow 模块；不可用时返回 (None, 错误说明)。
 
     为什么不像 _cc 那样降级：choice_contract 只提供题面，缺了还能走；
-    而 mode2_flow 是用户要求的【下游强制约束本体】（专家卡凭证复核 /
+    而 mode2_flow 是用户要求的【下游强制约束本体】（工程分析凭证复核 /
     房间编制 / 交付总闸），缺了必须显式暴露。
     """
     if _m2 is None:
@@ -153,7 +153,7 @@ def _ensure_seven_stage_root(state):
     """把真实根会话 ID 钉进任务状态；返回其值（取不到 → None）。
 
     只在 init 调用一次。后续 attach 时插件会核对「调用者 == 这个 id」，
-    因此这里写错就等于整个专家卡分析无法启动 —— 失败必须显式暴露，
+    因此这里写错就等于整个工程分析无法启动 —— 失败必须显式暴露，
     不能像旧 analyst-bind 那样由模型自己报一个 id。
     """
     sid = _trusted_root_session_id()
@@ -182,12 +182,12 @@ def _engine_gate():
     if eng != ANALYSIS_ENGINE:
         return {"ok": False, "gate": "ANALYSIS_ENGINE_MISMATCH",
                 "error": ("当前任务的 analysis_engine=%r，本版只支持 %r；"
-                          "十阶段与七阶段引擎均已删除（现只有专家卡），旧任务请用旧版本工具链收尾。"
+                          "十阶段与七阶段引擎均已删除（现只有工程分析），旧任务请用旧版本工具链收尾。"
                           % (eng, ANALYSIS_ENGINE)),
                 "expected": ANALYSIS_ENGINE}
     if not str(st.get(SEVEN_STAGE_ROOT_KEY) or "").strip():
         return {"ok": False, "gate": "SEVEN_STAGE_ROOT_SESSION_MISSING",
-                "error": ("任务状态里没有 %s —— 专家卡插件无法核对真实根会话，"
+                "error": ("任务状态里没有 %s —— 工程分析插件无法核对真实根会话，"
                           "分析流程无法启动。请重新 init（宿主须注入 DSH_SESSION_ID）。"
                           % SEVEN_STAGE_ROOT_KEY),
                 "how": ["确认宿主注入了 DSH_SESSION_ID / DSH_ROOT_SESSION_ID；",
@@ -205,7 +205,7 @@ def state_engine():
 
 
 def _seven_stage_state():
-    """只读：当前任务的专家卡状态（宿主写的状态文件）。读不到返回 {}。
+    """只读：当前任务的工程分析状态（宿主写的状态文件）。读不到返回 {}。
 
     用于把"分析到哪一步 / 还有没有待办 / 是否已结束"如实转给门禁，
     而不是让模型口头声称"分析完了"。
@@ -1329,8 +1329,8 @@ def _mode_confirm_message(task_desc, state=None):
         "【模式确认】",
         "  本次按【模式二 · 大型复杂器械/多零件装配体】流程执行：",
         "  主对话（大屋）编排多个子代理（小屋），每个小屋独立建模；",
-        "  先走专家卡分析（engineering_analysis_step），再按结论登记本轮子代理编制。",
-        "  （零件数量不再固定为 3 个 —— 由专家卡分析结论决定。）",
+        "  先走工程分析（engineering_analysis_step），再按结论登记本轮子代理编制。",
+        "  （零件数量不再固定为 3 个 —— 由工程分析结论决定。）",
         "",
         "请依次用系统问题询问用户以下【两项固定问题】（题面由代码固定，不可改写）：",
         "  ① 的 ask_user_question 问题 ID 必须为 engineering_startup_parallel。先问 ①，再问 ②。",
@@ -1399,9 +1399,9 @@ def _ask_depth_question(task_desc):
         "    · 强需求（详细范围）：需要严格校核，参数要有设计依据",
         "    · 不强（精简范围）：先出大致结构即可，细节由你按经验定",
         "",
-        "⚠️ 【2026-12-10 专家卡】本题只决定【设计范围】的详略，**不再决定题数**：",
+        "⚠️ 【2026-12-10 工程分析】本题只决定【设计范围】的详略，**不再决定题数**：",
         "   旧引擎的「强 10~50 / 弱 5~10」题数硬约束已随十阶段引擎一起删除。",
-        "   现在的真人澄清由专家卡按【卡片声明的输入与审核节点】触发（question→capture）。",
+        "   现在的真人澄清由工程分析按【工程输入与审核节点】触发（question→capture）。",
     ])
 
 
@@ -3226,7 +3226,7 @@ def cmd_init(task_desc):
 
     随后：
         第 2 步 → 强需求 / 弱需求（题数区间 10~50 / 5~10）
-        第 3 步 → 走专家卡分析（engineering_analysis_step），AI 按需提问
+        第 3 步 → 走工程分析（engineering_analysis_step），AI 按需提问
         第二步（原第一步）→ 多子代理并行建零件（数量由总计子代理决定）
 
     ⚠️ 实测教训：只把题数校验接进 provide_context、却没改 init，
@@ -3724,7 +3724,7 @@ def cmd_init(task_desc):
         # fail-closed：把原因写进状态，init 的返回体会显式告警。
         state["seven_stage_blocked"] = ("SEVEN_STAGE_ROOT_SESSION_MISSING: "
                                         "宿主未注入 DSH_SESSION_ID / DSH_ROOT_SESSION_ID，"
-                                        "专家卡插件无法核对真实根会话。")
+                                        "工程分析插件无法核对真实根会话。")
     # ── 【FL-02 修复】记录本次流程的起始时刻，供 select 做时序校验 ────────
     # 实测缺陷：workflow_state.json 里的残留状态（上一次正常流程留下的
     #   step=mechanics_done）可让新的 select 直接通过，跳过 init 与两段提问。
@@ -3835,9 +3835,9 @@ def cmd_init(task_desc):
                 #   而题数配额早在分析引擎换代时就删掉了（见下面 provide_context 返回的
                 #   question_budget.note：「分析引擎不设题数配额」）。两处自相矛盾，
                 #   会让模型以为仍有 10~50 的硬约束，凭空凑题或不敢提问。
-                "2. 强需求/弱需求（决定设计范围详略；专家卡不设题数配额）",
-                "3. 专家卡按需提问（AI 按卡片声明的输入缺口提问）",
-                "4. 多子代理并行建零件（数量由专家卡分析结论决定）",
+                "2. 强需求/弱需求（决定设计范围详略；工程分析不设题数配额）",
+                "3. 按实际条件缺口提问",
+                "4. 多子代理并行建零件（数量由工程分析结论决定）",
                 "5. 总装与验证 → 出图",
             ],
             # ── 【残留检测】把"开始前清掉了什么"透明地报给用户 ──────────
@@ -4057,7 +4057,7 @@ def cmd_provide_context(context_text):
                 "label": ("详细设计范围（强需求）" if depth == "full"
                           else "精简设计范围（弱需求）"),
                 "asked": None, "min": None, "max": None,
-                "note": ("专家卡不设题数配额：真人澄清由插件的 "
+                "note": ("工程分析不设题数配额：真人澄清由插件的 "
                          "question → capture → interpret 三段接管，"
                          "以插件登记的明确决策缺口为准。"),
             }
@@ -4132,15 +4132,15 @@ def cmd_provide_context(context_text):
                 "enforced": bool(_cc is not None),
                 "stage": "context",
                 "mode": "on_demand",
-                "required_questions": None,   # 专家卡没有固定题数
+                "required_questions": None,   # 工程分析没有固定题数
                 "clarify_contract": ("status.question → ask_user_question → capture"),
                 "must_use": "ask_user_question",
                 "rule": (
-                    "专家卡不设题数区间：真人澄清由插件按【卡片声明的输入与审核节点】触发。"
+                    "工程分析不设题数区间：真人澄清由插件按【工程输入与审核节点】触发。"
                     "插件把问题写进 status.question，真实主对话用 ask_user_question "
                     "原样问用户，再用 action=capture 回填【宿主答复的消息 ID】。"
                     "禁止用正文文字代替提问，禁止模型自己编写「用户答复」。"
-                    "★ 现场输入变化时用 action=revise：受影响卡片及其下游结果、"
+                    "★ 现场输入变化时用 action=revise：受影响的任务及其下游结果、"
                     "人工批准全部作废，已登记的建模编制也随之失效，必须重新 register-design。"),
             },
             # ── 【2026-12-10 · 只保留专家卡一条路径】────────────────────────
@@ -4158,10 +4158,10 @@ def cmd_provide_context(context_text):
                 "★ 主对话通过宿主工具 engineering_analysis_step 接入工程分析。",
                 "",
                 "  1) action=start 开工。可传 requirementMessageId 和 depth；",
-                "     消息 ID 省略时采集最近一条真人原文。系统工程师先独立查漏。",
+                "     消息 ID 省略时采集最近一条真人原文。总控只核实功能、工况、约束和验收前提。",
                 "  2) status.question 出现时，展示待确认的基线或本版复核结论，原样调用 ask_user_question，",
                 "     再用 action=capture 回填【宿主答复的消息 ID】；",
-                "  3) 插件按依赖派设计求解，完成后自动派给同一系统工程师独立复核。",
+                "  3) 总控在 2.1 按需派题，设计完成后交系统工程师独立复核。",
                 "     复核退回时用 action=retry_cards，dataJson.cardIds 列出退回的问题编号。",
                 "  4) 真人批准之后，在【真实根会话】执行：",
                 "       python \"<工程模式根目录>\\tools\\mode2_flow.py\" register-design",
@@ -4202,7 +4202,7 @@ def cmd_provide_context(context_text):
     _budget_warn = None
     _seven_progress = _seven_stage_state() or None
     if _seven_progress and _seven_progress.get("read_error"):
-        _budget_warn = ("专家卡状态读取失败（%s）—— 无法确认分析进度，"
+        _budget_warn = ("工程分析状态读取失败（%s）—— 无法确认分析进度，"
                         "请检查 DSH_SEVEN_STAGE_STATE_DIR。"
                         % _seven_progress.get("read_error"))
     # 第0题答案 + 第二段答案拼在一起，保证力学估算能看到全部关键词
@@ -4396,7 +4396,7 @@ def _archive_finished(state, done_count, total, message):
                     _ls3 += [
                         "",
                         "任务【不得】宣告完成。请先补齐上述各项：",
-                        "  ① 专家卡分析走完并由真人批准（mode2_flow.py seven-status 查看）；",
+                        "  ① 工程分析走完并由真人批准（mode2_flow.py seven-status 查看）；",
                         "  ② 真人澄清的原话都已被 interpret（不留待办消息）；",
                         "  ③ 房间草案已由真实根会话登记（mode2_flow.py register-design）；",
                         "  ④ 每个零件保存后由监控器记账（part-saved），验收时核对三大防线凭据；",
@@ -5101,11 +5101,11 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "plan_ticket": _sp_ticket,
             "ticket_matches_plan": bool(_seven_ticket_match),
             "authority": _m2mod.SUBPLAN_AUTHORITY,
-            "rule": ("子代理数量不固定 —— 必须由【真实根会话】先让专家卡分析交出"
+            "rule": ("子代理数量不固定 —— 必须由【真实根会话】先让工程分析交出"
                      "房间草案（engineering_analysis_step review + 真人批准），"
                      "再调 mode2_flow.py register-design 登记编制。"
                      "零件验收由外部监控器按 part-saved 事件 + 三大防线逐件核验；"
-                     "专家卡凭证未通过或编制未登记前，不得创建任何建模小屋。"),
+                     "工程分析凭证未通过或编制未登记前，不得创建任何建模小屋。"),
         }
     save_state(state)
     _sync_mode_gate(choice, parallel)
@@ -5213,7 +5213,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                     rooms = [(r["name"], r.get("type") or "structural") for r in _planned]
                     state["subagent_config"]["rooms"] = rooms
                     state["subagent_config"]["total_rooms"] = len(rooms)
-                    state["subagent_config"]["rooms_source"] = ("专家卡 read_design"
+                    state["subagent_config"]["rooms_source"] = ("工程分析 read_design"
                                                                "（roomProposal）")
                     state["subagent_config"]["rooms_rationale"] = _sp_ok.get("rationale")
                     # 每个房间的零件范围也以编制为准（覆盖硬编码的 _room_parts_scope）
@@ -5575,7 +5575,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "subagent_plan": _m2_block,
             "how": ["让真实根会话为本任务重新登记编制：",
                     "  python mode2_flow.py register-design",
-                    "（编制只能来自专家卡 read_design 的房间草案；"
+                    "（编制只能来自工程分析 read_design 的房间草案；"
                     "旧的 set-subagent-plan 已删除）"],
         }
 
@@ -5588,9 +5588,9 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "ok": False,
             "gate": "EXPERT_ANALYSIS_PENDING",
             "step": "mechanics_done",
-            "error": ("本任务的专家卡分析尚未开始（残留的是上一轮的旧提问台账）。"),
+            "error": ("本任务的工程分析尚未开始（残留的是上一轮的旧提问台账）。"),
             "question_report": _m2_block.get("question_report"),
-            "how": ["按专家卡流程重新分析本任务：",
+            "how": ["按工程分析流程重新分析本任务：",
                     "  主对话 engineering_analysis_step action=start →",
                     "  按状态处理真人问题，完成独立复核和人工批准后 register-design"],
         }
@@ -5672,12 +5672,12 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                 "ok": False,
                 "gate": "EXPERT_ANALYSIS_PENDING",
                 "step": "mechanics_done",
-                "error": ("【模式二强制】专家卡分析仍有未完成项（%s）—— "
+                "error": ("【模式二强制】工程分析仍有未完成项（%s）—— "
                           "禁止据此开工。" % "；".join(_pend)),
                 "analysis_progress": _pr,
-                "how": ["1) 真实根会话：engineering_analysis_step action=status 看当前卡与问题；",
+                "how": ["1) 真实根会话：engineering_analysis_step action=status 看当前步骤与问题；",
                         "2) 有待答问题时：主对话用 ask_user_question 提问，再 action=capture 回填消息 ID；",
-                        "3) 卡片被退回时：action=retry_cards 指定受影响的卡；",
+                        "3) 退回时用 action=retry_cards 指定需复算的问题编号；",
                         "4) 全部清空后再 select。"],
                 "plan_file": _m2_block.get("plan_file"),
             }
@@ -5688,10 +5688,10 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "ok": False,
             "gate": "EXPERT_HANDOFF_REQUIRED",
             "step": "mechanics_done",
-            "error": ("【模式二强制】专家卡分析凭证未通过 —— 拒绝放行创建建模小屋："
+            "error": ("【模式二强制】工程分析凭证未通过 —— 拒绝放行创建建模小屋："
                       + str(_m2_block.get("seven_stage_error") or "")),
-            "why": ("房间草案只能来自专家卡的 read_design（宿主写的凭证文件）。"
-                    "已选卡片逐张求解完成、两份存档哈希未变、CAD 规格通过校验、"
+            "why": ("房间草案只能来自工程分析的 read_design（宿主写的凭证文件）。"
+                    "各项问题完成求解、两份存档哈希未变、CAD 规格通过校验、"
                     "真人批准当前版本 —— 缺一不可；模型口头声称「分析完了」不算。"),
             "analysis_progress": _m2_block.get("seven_progress"),
             "how": [
@@ -5709,11 +5709,11 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "ok": False,
             "gate": "EXPERT_DESIGN_CHANGED",
             "step": "mechanics_done",
-            "error": ("专家卡设计版本与已登记编制不一致（登记 %r → 当前 %r）—— "
+            "error": ("工程分析设计版本与已登记编制不一致（登记 %r → 当前 %r）—— "
                       "用户改答后下游结论已作废，必须重新登记编制。"
                       % (_m2_block.get("plan_ticket"), _m2_block.get("seven_stage_ticket"))),
             "why": ("插件在用户改答（action=revise）后 revision+1，"
-                    "受影响卡片及其下游结果、人工批准全部作废。"
+                    "受影响的任务及其下游结果、人工批准全部作废。"
                     "继续按旧编制开房间 = 拿过期结论建模。"),
             "how": ["真实根会话：python mode2_flow.py register-design 重新登记；",
                     "然后重新执行 select（房间表会按最新草案重建）。"],
@@ -7121,11 +7121,11 @@ def _main_body():
                                                 "register-design / recheck-design / seven-status / "
                                                 "subagent-plan / rooms-template / room-types / "
                                                 "parts-board / export-docx / pre-delivery"
-                                                "（旧十阶段/七阶段子命令已删除，现为专家卡）；"
+                                                "（旧十阶段/七阶段子命令已删除，现为工程分析）；"
                                                 "python %s mode2 --help 查看全部" % _me,
-                              "register-design": "【专家卡】真实根会话登记房间编制（唯一入口）："
+                              "register-design": "【工程分析】真实根会话登记房间编制（唯一入口）："
                                                  "python %s register-design" % _me,
-                              "seven-status": "【专家卡】查看分析凭证 + 编制是否就绪"
+                              "seven-status": "【工程分析】查看分析凭证 + 编制是否就绪"
                                               "（stage-status 为旧别名）："
                                               "python %s seven-status" % _me,
                               "pre-delivery": "【模式二】交付前总闸自检（缺项会列出）："

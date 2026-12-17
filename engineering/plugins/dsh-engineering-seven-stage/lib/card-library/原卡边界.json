@@ -1,0 +1,82 @@
+{
+  "V3-L01-003": {
+    "location": "3/岗位/L01/行动卡.md#L37",
+    "end": 50,
+    "revisionLines": [
+      300
+    ],
+    "sha256": "a169b74468e8f4cd5036fc7e2af6b2d0b88c68cd982f6a78390b5aa597c91f7d"
+  },
+  "V3-L01-006": {
+    "location": "3/岗位/L01/行动卡.md#L83",
+    "end": 103,
+    "revisionLines": [],
+    "sha256": "f7b2b36efb801545c92c6e8f8a006cbc302c5b3306caf36b7529c876747eb1e8"
+  },
+  "V2-E05-001": {
+    "location": "2/05_第5篇_连接与紧固/E05_键连接与花键连接/cards.md#L10",
+    "end": 68,
+    "revisionLines": [],
+    "sha256": "761e0749d60a581c03d8b010e9a8c0b36a051c952ba9106bf5cd46e94f507f89"
+  },
+  "V2-E05-005": {
+    "location": "2/05_第5篇_连接与紧固/E05_键连接与花键连接/cards.md#L314",
+    "end": 376,
+    "revisionLines": [],
+    "sha256": "97d9468af81b3b9894717edf4bc1b6e4839fef6bd48c972aa28c0d3314128da1"
+  },
+  "V2-E06-010": {
+    "location": "2/05_第5篇_连接与紧固/E06_花键示例、销连接、过盈连接及胀紧套入口/cards.md#L397",
+    "end": 434,
+    "revisionLines": [],
+    "sha256": "353af9a000cc16b946b2d68f17c15bdcd246a10758d5432f6b05a7ae47c63732"
+  },
+  "V2-E07-001": {
+    "location": "2/05_第5篇_连接与紧固/E07_胀紧连接套规格、计算与装拆/cards.md#L12",
+    "end": 49,
+    "revisionLines": [],
+    "sha256": "edc72d8b4f10cacff2a06ce7d9147079ecebcf3e75361e376e217f9de675e004"
+  },
+  "V2-H01-001": {
+    "location": "2/08_第8篇_齿轮传动/H01_齿轮路线与渐开线圆柱齿轮几何/cards.md#L11",
+    "end": 58,
+    "revisionLines": [],
+    "sha256": "7f3206f3080cb50e627b916e0960fe5a7f424de12df41912a52166c895e3a788"
+  },
+  "V2-H01-002": {
+    "location": "2/08_第8篇_齿轮传动/H01_齿轮路线与渐开线圆柱齿轮几何/cards.md#L62",
+    "end": 117,
+    "revisionLines": [],
+    "sha256": "d6ce33d7a95efb69aae44db75de760b10ca3081b22e726fc86edcbb3d6306c8f"
+  },
+  "V2-H01-003": {
+    "location": "2/08_第8篇_齿轮传动/H01_齿轮路线与渐开线圆柱齿轮几何/cards.md#L121",
+    "end": 155,
+    "revisionLines": [],
+    "sha256": "b53379d9590e3f36699c6e9e60a006c7a9415484846aa20d3d38514978de4cf7"
+  },
+  "V2-H01-004": {
+    "location": "2/08_第8篇_齿轮传动/H01_齿轮路线与渐开线圆柱齿轮几何/cards.md#L159",
+    "end": 214,
+    "revisionLines": [],
+    "sha256": "a9ed189ef28812da0870859cfbefadefe87534f0216a1bfeab7d974ea721c24c"
+  },
+  "V2-H01-005": {
+    "location": "2/08_第8篇_齿轮传动/H01_齿轮路线与渐开线圆柱齿轮几何/cards.md#L218",
+    "end": 268,
+    "revisionLines": [],
+    "sha256": "1510ffc18efd7796aa1f23a0118ee02c395283b0079bfed61d79835fcaeec7d7"
+  },
+  "V2-H01-017": {
+    "location": "2/08_第8篇_齿轮传动/H01_齿轮路线与渐开线圆柱齿轮几何/cards.md#L789",
+    "end": 817,
+    "revisionLines": [],
+    "sha256": "e6dcb560f82c8978d9982191e1ab5770f65d5cf0998d67f3cc2cfeb8ab18f901"
+  },
+  "A01-C11": {
+    "location": "1/A01/cards.md#L663",
+    "end": 728,
+    "revisionLines": [],
+    "sha256": "69cc3ff1806998d2d8a4d821af42929cdb601d8a83ce9b60571b49ab79a7b2c1"
+  }
+}

@@ -7,26 +7,6 @@ import { installExpertCards } from './expert-cards.js';
 export const name = 'dsh-engineering-seven-stage';
 export const inject = ['tools','agents','subagents'];
 
-// ══ 【2026-12-10 · 七阶段下线】═══════════════════════════════════════════════
-// 现场：门禁走到第 3 步（provide_context 之后）同时返回两条分析路径 ——
-//   「先 subagent_fork 总计子代理 + attach/launch 跑 63 小步」和
-//   「engineering_analysis_step start 走专家卡」。
-// 用户口径：删掉七阶段的所有代码，只保留专家卡。
-//
-// 本文件现在是【专家卡专用宿主】：
-//   · 只注册一个工具 engineering_analysis_step（见 expert-cards.js）；
-//   · 不再有 flow.js 状态机、steps.json 模板、attach/launch/bind 握手、
-//     SEVEN_STAGE_TOOL_GATE 与 63 小步的任何概念；
-//   · 包名与 preset 行保持 dsh-engineering-seven-stage（部署路径不变），
-//     但对外语义只剩「专家卡分析」。
-//
-// 保留的三样东西，都不是七阶段代码：
-//   ① 状态目录解析（<workflow 目录>/seven_stage）—— 专家卡侧车
-//      <taskId>.expert.json 就落在那里，Python 读闸与 UI 面板按同一口径找它；
-//   ② workflow_state 读取（task_id / analysis_engine / 真实根会话）；
-//   ③ agent/created 钩子 —— 专家卡执行子代理在首次模型请求前 enroll+activate。
-// ══════════════════════════════════════════════════════════════════════════
-
 const instances = new Set();
 const actorOf = agent => {
   const id = agent?.session?.id;
@@ -104,17 +84,22 @@ function engineeringAnswers(agent, record, question) {
   const asked = new Map((Array.isArray(request?.questions) ? request.questions : []).map(x=>[x.id,x]));
   const answers = Array.isArray(response?.answers) ? response.answers : [];
   return Object.fromEntries(question.items.filter(q=>asked.get(q.id)?.question===q.question).flatMap(q=>{
+    if (answers.filter(a=>a.id===q.id).length!==1) return [];
     const answer=answers.find(a=>a.id===q.id);
-    if (typeof answer?.custom==='string' && answer.custom.trim()) return [[q.key,answer.custom.trim()]];
-    const options=asked.get(q.id).options ?? [];
-    if (!question.designIntake && answer?.selected?.length && Array.isArray(options) &&
-      answer.selected.every(label=>options.some(option=>option.label===label)))
-      return [[q.key,answer.selected.join('、')]];
+    if (q.options) {
+      const options=asked.get(q.id).options;
+      if (answer?.custom?.trim() || answer?.selected?.length!==1 || !Array.isArray(options) ||
+        options.length!==q.options.length || !q.options.every((o,i)=>o.label===options[i]?.label) ||
+        !q.options.some(o=>o.label===answer.selected[0])) return [];
+      return [[q.key,answer.selected[0]]];
+    }
+    if (!asked.get(q.id).options?.length && !answer?.selected?.length &&
+        typeof answer?.custom==='string' && answer.custom.trim()) return [[q.key,answer.custom.trim()]];
     return [];
   }));
 }
 
-/** 该会话是否正被专家卡分析接管（UI 旧守卫据此让路）。 */
+/** 该会话是否正被工程分析接管（UI 旧守卫据此让路）。 */
 export function activeExpertCards(agent) {
   const a = actorOf(agent);
   return a ? [...instances].map(f=>f.belongs(a.id)).find(Boolean) ?? null : null;
@@ -266,7 +251,7 @@ export function install(ctx, config, createUserMessage) {
     check(wf.task_id===task,'WRONG_DSH_WORKFLOW_TASK');
     // 引擎标识保留 seven_v03 这个历史串：它是 workflow_state 里的【版本标记】，
     // 不是"七阶段引擎还在"的证据。改成新串会让所有已 init 的任务当场失效，
-    // 而分析路径早已只剩专家卡（见 index.js 顶部说明）。
+    // 当前任务仍以根会话身份绑定分析流程。
     check(wf.analysis_engine==='seven_v03' && wf.seven_stage_root_session_id,
       'WORKFLOW_EXPERT_CARDS_NOT_CONFIGURED');
     return wf;

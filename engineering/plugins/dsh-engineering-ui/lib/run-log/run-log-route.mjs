@@ -118,6 +118,7 @@ export function projectEngineeringWorkflow(state) {
   if (state?.schema==='dsh-expert-cards@1') {
     const cards=Array.isArray(state.cards) ? state.cards : [];
     const project=state.analysisKind==='project';
+    const routed=project && state.routingVersion===2;
     const active=state.active?.identity;
     const finished=state.phase==='approved';
     const hasStartup=Boolean(state.startupApproval);
@@ -128,15 +129,19 @@ export function projectEngineeringWorkflow(state) {
     return {ok:true,expert:true,analysisKind:state.analysisKind,phase,taskId:state.taskId,revision:Number(state.baselineVersion),
       analysisError:state.lastError,completed:cards.filter(c=>cardStatus(c)==='complete').length,total:cards.length,
       current:active ? {id:active.stepId,title:active.cardId==='baseline' ? '任务基线' :
-        active.cardId==='final-review' ? '系统工程师独立复核' :
+        active.cardId==='route' ? '总控编排求解任务' : active.cardId==='final-review' ? '系统工程师独立复核' :
           cards.find(c=>c.id===active.cardId)?.problem ?? (project ? '工程问题' : '专家卡'),waiting:state.phase==='blocked'} : null,
       stages:[
-        {id:1,title:'开工审核',steps:[row('1.1',project ? '系统工程师查漏与人工确认基线' : '确认任务基线与选卡',hasStartup ? 'complete' :
+        {id:1,title:'开工审核',steps:[row('1.1',routed ? '总控核实设计前提与人工确认基线' : project ? '系统工程师查漏与人工确认基线' : '确认任务基线与选卡',hasStartup ? 'complete' :
           ['startup_review','blocked'].includes(state.phase) ? 'waiting' : 'active')]},
-        {id:2,title:project ? '按依赖求解' : '按卡求解',steps:cards.length ? cards.map((c,i)=>row('2.'+(i+1),c.problem,cardStatus(c),
-          (c.outputs ?? []).map(f=>f.key))) : [row('2',project ? '等待需求基线确认' : '等待确认选卡','pending')]},
+        {id:2,title:project ? '按依赖求解' : '按卡求解',steps:routed ? [
+          row('2.1','总控编排求解任务',active?.cardId==='route' ? (state.question ? 'waiting' : 'active') :
+            state.route && !state.pendingRoute ? 'complete' : 'pending'),
+          ...cards.map((task,index)=>row('2.'+(index+2),task.problem,cardStatus(task),task.outputs.map(item=>item.key)))
+        ] : cards.length ? cards.map((c,i)=>row('2.'+(i+1),c.problem,cardStatus(c),
+          (c.outputs ?? []).map(f=>f.key))) : [row('2','等待需求基线确认','pending')]},
         {id:3,title:project ? '独立复核与人工审核' : '人工审核',steps:project ? [
-          row('3.1','系统工程师复核功能、机构、工况及互换性',
+          row('3.1',routed ? '系统工程师独立复核功能、性能、风险和接口' : '系统工程师复核功能、机构、工况及互换性',
             state.independentReview?.parameters?.verdict==='pass' && !state.pendingClose ? 'complete' :
               state.phase==='returned' ? 'revisit' : active?.cardId==='final-review' ? 'active' : 'pending'),
           row('3.2','人工批准当前建模规格版本',finished ? 'complete' :

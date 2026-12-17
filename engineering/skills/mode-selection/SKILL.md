@@ -32,9 +32,9 @@ provider: filesystem
 |---|---|---|
 | **主对话（真实根会话）** | 通过 `engineering_analysis_step` 的 start / status / capture / dispatch / record / revise / retry_cards 协调分析。用 `ask_user_question` 收取真人答复 | 代填真人答复或绕开审核 |
 | **建模小屋** | 本房间建模、验证、`room-report`、`room-artifact` | `init` / `provide_context` / `select` / `confirm-assembly` 等门禁命令 |
-| **分析子代理** | 系统工程师做开工查漏和终审，设计做选型计算，知识按需用 `web_search` 查原始资料。调用 `engineering_analysis_step` 原样回填四个身份字段 | shell、文件写入、再委派、直接向真人提问 |
+| **分析子代理** | 总控核对需求和派工。编程助手按规则计算，设计工程师做取舍，分析师按需比较，系统工程师独立终审。调用 `engineering_analysis_step` 原样回填四个身份字段 | shell、文件写入、再委派、直接向真人提问 |
 
-> 资料缺口、标准冲突和供应商规格由已有知识子代理按需联网核对。工程事实和审核由插件路由到主对话，请真人确认。
+> 主对话按需核对外部资料、标准和供应商规格。工程事实和审核由插件路由到主对话，请真人确认。
 
 > ⚠️ **"子代理不跑门禁" ≠ "子代理不参与门禁"。**
 > 执行子代理是门禁流水线里**必须存在**的一环，只是它**不调 `workflow_gate`**
@@ -201,9 +201,9 @@ python "<工程模式根目录>\tools\workflow_gate.py" provide_context "<用户
 ### 第 3.6 步：工程分析、独立复核与人工批准
 
 1. 主对话直接调用 `engineering_analysis_step(taskId="<task_id>", action="start")`。可在 `dataJson` 写 `requirementMessageId` 和 `depth`。需要锁定较早的需求消息时，先用 `messages` 获取真人消息 ID。
-2. 插件通过已有总计子代理下的系统工程师、设计、知识岗位派题。系统工程师先独立查漏。主对话用 `status` 查看拟定基线和问题，展示功能、边界、实际工况、验收标准与交付深度后，将 `question.items` 的 ID、题面和选项原样交给 `ask_user_question`。用 `capture` 的 `dataJson={"messageId":"<宿主答复消息 ID>"}` 回填。数值答案注明单位。
-3. 基线确认后，由设计按依赖求解。资料缺口、标准冲突或供应商规格才交已有知识岗位联网核对。复杂耦合或方案反复不收敛时，可请已有系统工程师比较一次。当前步骤存档完成并关闭后才派下一题。用 `record` 查当前记录，也可传 `{"history":true}` 列出存档编号，再按 `archiveId` 查看原记录。
-4. 设计提交 CAD 规格和房间草案后，插件向同一系统工程师派发独立复核。复核退回时，依据具体问题用 `retry_cards`，在 `dataJson.cardIds` 填入退回的问题编号。复核通过时，主对话展示复核结论与规格，再通过宿主提问收取人工批准。修改已确认的后续现场输入用 `revise`，受影响问题及其下游需重算。
+2. 总控先核实需求。主对话用 `status` 查看拟定基线和问题，展示功能、边界、实际工况、验收标准与交付深度后，将 `question.items` 的 ID、题面和选项原样交给 `ask_user_question`。用 `capture` 的 `dataJson={"messageId":"<宿主答复消息 ID>"}` 回填。数值答案注明单位。
+3. 基线确认后，总控从 2.1 编排问题和依赖。四个执行岗位按需调用。编程助手按内置单位换算、同量纲加减规则计算，设计工程师权衡取舍，分析师按需比较同指标结果和对应的参数变化。子代理用 `support` 申请补充前置题，总控重新校验编排。当前步骤存档完成并关闭后才派下一题。用 `record` 查当前记录，也可传 `{"history":true}` 列出存档编号，再按 `archiveId` 查看原记录。
+4. 设计提交 CAD 规格和房间草案后，插件向系统工程师派发独立复核。复核退回时，依据具体问题用 `retry_cards`，在 `dataJson.cardIds` 填入退回的问题编号。复核通过时，主对话展示复核结论与规格，再通过宿主提问收取人工批准。修改已确认的后续现场输入用 `revise`，受影响问题及其下游需重算。
 5. `phase=approved` 后，主对话运行 `python "<根>\\tools\\mode2_flow.py" register-design`。进度用 `python "<根>\\tools\\workflow_gate.py" seven-status` 查看。
 
 分析子代理只使用任务包公布的工具，调用 `engineering_analysis_step` 时原样回填四个身份字段。真人提问、工作流门禁和编制登记由主对话执行。
@@ -293,7 +293,7 @@ python "<工程模式根目录>\tools\workflow_gate.py" select <A|B|C>,<D|E>
 
 | 问题来源 | 触发条件 | 主对话要做的事 |
 |---|---|---|
-| `kind=startup` | 系统工程师提交功能、边界、工况、验收要求与待求解问题 | 先展示基线，再原样问、用 `capture` 回填 |
+| `kind=startup` | 总控提交功能、边界、工况和验收要求 | 先展示基线，再原样问、用 `capture` 回填 |
 | `kind=input` | 影响实际设计的输入缺项 | 原样问并回填。数值答复注明单位 |
 | `kind=final` | 系统工程师独立复核通过 | 展示本版规格和复核结论，收取批准或退回 |
 
@@ -303,9 +303,9 @@ python "<工程模式根目录>\tools\workflow_gate.py" select <A|B|C>,<D|E>
 
 | 阶段 | 内容 | 完成判据 |
 |---|---|---|
-| 1 · 开工审核 | 系统工程师独立查漏，真人确认需求基线 | `startupApproval` 已登记 |
-| 2 · 按依赖求解 | 设计提交数值、单位、校核和来源。资料缺口找知识，复杂耦合或不收敛时可请已有系统工程师比较一次 | 每个问题的结果和计算记录已存档 |
-| 3 · 独立复核及人工批准 | 同一系统工程师按冻结基线复核功能、机构、现实波动和供应商互换。人工批准通过复核的版本 | `phase=approved` |
+| 1 · 开工审核 | 总控分层查漏，真人确认需求基线 | `startupApproval` 已登记 |
+| 2 · 按依赖求解 | 编程助手按规则计算，设计工程师提交推荐方案，分析师按需比较可比结果 | 每个问题的结果和计算记录已存档 |
+| 3 · 独立复核及人工批准 | 系统工程师按冻结基线复核功能、性能、风险和接口。人工批准通过复核的版本 | `phase=approved` |
 
 - 每个问题须给出 `parameters` / `checks`（逐项 `passed:true` + 证据）/
   `calculations` / `basis` / `unresolved:[]`，缺一即 `EXPERT_EVIDENCE_OR_UNRESOLVED`；
@@ -623,7 +623,7 @@ AI must（门禁命令与工程分析都在主对话；问题由插件按职责�
 7. 主对话登记编制：`python "<根>\tools\mode2_flow.py" register-design`；
    再问 A/B/C 与 D/E → 执行 `... workflow_gate.py select C,E`
    → `wave1` = 编制里的**全部建模房间**（数量由房间草案决定）
-   → 返回 **`EXPERT_HANDOFF_REQUIRED`** = 专家卡没批准 / 没登记（回第 5~7 步补齐）
+   → 返回 **`EXPERT_HANDOFF_REQUIRED`** = 工程分析未批准 / 没登记（回第 5~7 步补齐）
 8. **wave1 一次性 fork 全部建模房间**（写进同一条回复）；
    每个 fork 后立刻 `python "<根>\tools\mode_gate.py" subagent-assign <房间> <id>`
 9. 每个小屋开工先 `mode_gate.py room-board --json` 确认自己是 running

@@ -1,0 +1,82 @@
+{
+  "testOnly": true,
+  "taskId": "TEST-GEAR-1217",
+  "baselineVersion": "1",
+  "requirement": "民用包装输送机，齿轮怎么放？轴毂连接要求传扭，不用平键。标准外啮合直齿轮副，不变位，按标准中心距安装。校核时能否用硬度换算代替仲裁？追溯 V2-J06-005。",
+  "functions": [
+    "电机通过齿轮副向输送轴传扭"
+  ],
+  "operatingConditions": [
+    "室内连续运行，额定输入转矩 12 N·m，暂缺冲击谱"
+  ],
+  "boundaries": [
+    "输入轴与输出轴平行，轴向行程待核"
+  ],
+  "acceptance": [
+    "核对中心距、干涉、承载、定位和装拆"
+  ],
+  "depth": "试跑草案",
+  "inputs": {
+    "standardGear": "是",
+    "removable": "是",
+    "noKeyway": "否",
+    "frequentRemoval": "是",
+    "hydraulic": "否",
+    "clearance": "是"
+  },
+  "simulatedReply": {
+    "axialSlide": "是"
+  },
+  "gear": {
+    "z1": 20,
+    "z2": 40,
+    "mCalc": 1.9,
+    "unit": "mm",
+    "source": "TEST-结构反算输入-01",
+    "type": "标准直齿"
+  },
+  "controlCases": [
+    {
+      "name": "运行滑动，花键为唯一候选",
+      "input": {
+        "axialSlide": "是"
+      }
+    },
+    {
+      "name": "运行固定，可拆花键与胀紧套并选",
+      "input": {
+        "axialSlide": "否"
+      }
+    },
+    {
+      "name": "运行固定且无槽，唯一胀紧套",
+      "input": {
+        "axialSlide": "否",
+        "noKeyway": "是"
+      }
+    },
+    {
+      "name": "不常拆装，无槽，现场无胀套净空",
+      "input": {
+        "axialSlide": "否",
+        "noKeyway": "是",
+        "frequentRemoval": "否",
+        "clearance": "否"
+      }
+    },
+    {
+      "name": "内啮合对照",
+      "input": {
+        "axialSlide": "是",
+        "internal": "是"
+      }
+    },
+    {
+      "name": "变位对照",
+      "input": {
+        "axialSlide": "是",
+        "shifted": "是"
+      }
+    }
+  ]
+}

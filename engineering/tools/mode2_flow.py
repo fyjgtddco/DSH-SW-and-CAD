@@ -396,13 +396,13 @@ def rooms_template(work_dir=None, out_file=None):
         "allowed_types": list(CANONICAL_ROOM_TYPES),
         "type_aliases": {k: v for k, v in sorted(ROOM_TYPE_ALIASES.items())},
         "usage": [
-            "① 本模板只说明【字段长什么样】—— 真正的房间草案由专家卡分析产出：",
+            "① 本模板只说明【字段长什么样】—— 真正的房间草案由工程分析产出：",
             "   总计子代理 action=propose_rooms 提交 rooms（字段与本模板同构）；",
             "② 按实际功能分解改 name/parts/why/depends_on，**type 必须保留**；",
             "③ 草案定稿后由【真实根会话】登记编制：",
             '   python mode2_flow.py register-design',
         ],
-        "note": ("房间至少 1 个；总装(assembly)与出图(drafting)若专家卡草案没写，"
+        "note": ("房间至少 1 个；总装(assembly)与出图(drafting)若工程分析草案没写，"
                  "register-design 会按流程自动补齐，不必自己记。"
                  "非建模房间的 parts 也要写占位名（写装配体名/图纸名即可）。"),
         "engine": ANALYSIS_ENGINE,
@@ -738,7 +738,7 @@ def get_subagent_plan(work_dir=None):
     """读回子代理编制，并附带**专家卡凭证的新鲜度**（只读，不改变 ok 语义）。
 
     ── 为什么编制还要带新鲜度 ────────────────────────────────────────
-    编制是在"专家卡分析完成"时登记的。但用户【之后】仍可能改答题目 →
+    编制是在"工程分析完成"时登记的。但用户【之后】仍可能改答题目 →
     插件的 revision +1、下游消息凭据作废 → 编制所依据的结论已失效。
     此时若只看 ok=True 就开房间，等于拿着过期结论去建模。
 
@@ -751,7 +751,7 @@ def get_subagent_plan(work_dir=None):
     if not sp:
         return {"ok": False,
                 "error": ("尚无子代理编制 —— 必须先由【真实根会话】调 "
-                          "mode2_flow.py register-design 登记专家卡房间草案，"
+                          "mode2_flow.py register-design 登记工程分析房间草案，"
                           "禁止使用固定房间表。")}
     out = {"ok": True, **sp}
     try:
@@ -760,7 +760,7 @@ def get_subagent_plan(work_dir=None):
             out.update({
                 "seven_ok": False,
                 "seven_error": cur.get("error"),
-                "stale_hint": ("编制所依据的专家卡凭证已失效（%s）—— "
+                "stale_hint": ("编制所依据的工程分析凭证已失效（%s）—— "
                                "必须重新登记编制后才能据此开工。"
                                % (cur.get("error") or "凭证不可用")),
             })
@@ -773,7 +773,7 @@ def get_subagent_plan(work_dir=None):
                 "seven_ticket": cur.get("ticket"),
                 "seven_revision": _cur_rev,
                 "stages_ready": True,
-                "stale_hint": (("编制所依据的专家卡设计版本已变（登记 %r → 当前 %r）"
+                "stale_hint": (("编制所依据的工程分析设计版本已变（登记 %r → 当前 %r）"
                                 "—— 必须重新登记编制。" % (_saved, _cur_rev))
                                if _stale else None),
             })
@@ -1181,13 +1181,13 @@ def _read_design_for_task(work_dir=None, include_records=False):
         return {"ok": False,
                 "gate": "EXPERT_ROOT_SESSION_MISSING",
                 "error": ("workflow_state 里没有 seven_stage_root_session_id —— "
-                          "任务初始化时没有记录真实根会话，无法校验专家卡凭证。")}
+                          "任务初始化时没有记录真实根会话，无法校验工程分析凭证。")}
     try:
         import expert_stage_gate as _ssg
     except Exception as e:
         return {"ok": False,
                 "gate": "EXPERT_GATE_UNAVAILABLE",
-                "error": "expert_stage_gate.py 不可用（%r）—— 专家卡凭证无法校验，禁止继续。" % (e,),
+                "error": "expert_stage_gate.py 不可用（%r）—— 工程分析凭证无法校验，禁止继续。" % (e,),
                 "how": ["确认 engineering/tools/expert_stage_gate.py 已随源码同步到安装副本。"]}
     try:
         return _ssg.read_design(task_id, root_sid, include_records=include_records)
@@ -1205,7 +1205,7 @@ def _normalize_rooms_from_design(rooms, rationale):
     """
     if not isinstance(rooms, list) or not rooms:
         return {"ok": False,
-                "error": "read_design 返回的 rooms 为空 —— 专家卡草案必须有房间。"}
+                "error": "read_design 返回的 rooms 为空 —— 工程分析草案必须有房间。"}
     if not str(rationale or "").strip():
         return {"ok": False,
                 "error": ("必须给出 rationale（为什么是这个编制）—— "
@@ -1342,6 +1342,7 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
         "scope": draft.get("scope"),
         "design_inputs": draft["design_inputs"],
         "cad_spec": draft["cad_spec"],
+        **({"parameter_bindings": draft["parameter_bindings"]} if draft.get("parameter_bindings") else {}),
         "registered_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "registered_by": actor or "root",
     }
@@ -1391,7 +1392,7 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
             "rooms_snapshot": _snap,
             "auto_added_final_rooms": _norm.get("auto_added_final_rooms"),
             "plan_file": plan_path(work_dir),
-            "note": ("编制已落盘并登记专家卡凭证（ticket/revision/analyst）。"
+            "note": ("编制已落盘并登记工程分析凭证（ticket/revision/analyst）。"
                      "建模小屋必须严格按此编制创建，数量不得固定。")}
 
 
@@ -1404,12 +1405,12 @@ def recheck_design(work_dir=None, saved_ticket=None, include_records=False):
     plan = load_plan(work_dir)
     if not plan.get("seven_stage"):
         return {"ok": False, "gate": "EXPERT_NOT_REGISTERED",
-                "error": ("本任务还没有登记专家卡交接凭证 —— "
+                "error": ("本任务还没有登记工程分析交接凭证 —— "
                           "真实根会话必须先调用 register-design 登记编制。")}
     want = saved_ticket or (plan["seven_stage"] or {}).get("ticket")
     if not str(want or "").strip():
         return {"ok": False, "gate": "EXPERT_TICKET_MISSING",
-                "error": "已保存的专家卡 ticket 为空 —— 无法复核设计是否变动。"}
+                "error": "已保存的工程分析 ticket 为空 —— 无法复核设计是否变动。"}
     g = _guard_engine()
     if not g.get("ok"):
         return g
@@ -1425,7 +1426,7 @@ def recheck_design(work_dir=None, saved_ticket=None, include_records=False):
     if not cur.get("ok"):
         return {"ok": False,
                 "gate": cur.get("gate") or "EXPERT_HANDOFF_REQUIRED",
-                "error": cur.get("error") or "专家卡凭证复核未通过。",
+                "error": cur.get("error") or "工程分析凭证复核未通过。",
                 "saved_ticket": want}
     return cur
 
@@ -1445,7 +1446,7 @@ def question_report(work_dir=None, final=False):
     """
     out = {"ok": True, "engine": ANALYSIS_ENGINE, "final": bool(final),
            "asked": None, "min": None, "max": None,
-           "note": "专家卡不设题数配额：澄清由 status.question → ask_user_question → capture 接管。"}
+           "note": "工程分析不设题数配额：澄清由 status.question → ask_user_question → capture 接管。"}
     try:
         wf = _workflow_state()
         sd = os.environ.get("DSH_SEVEN_STAGE_STATE_DIR") or ""
@@ -1469,7 +1470,7 @@ def question_report(work_dir=None, final=False):
     except Exception as e:
         out["read_error"] = repr(e)
         out["ok"] = False
-        out["error"] = "专家卡状态读取失败：%r" % (e,)
+        out["error"] = "工程分析状态读取失败：%r" % (e,)
     return out
 
 
@@ -1503,23 +1504,23 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
     # ── ① 专家卡凭证（含"设计是否被改过"）──────────────────────────────
     _ss = recheck_design(work_dir)
     if not _ss.get("ok"):
-        blockers.append("专家卡交接未通过：%s" % (_ss.get("error") or "凭证不可用"))
+        blockers.append("工程分析交接未通过：%s" % (_ss.get("error") or "凭证不可用"))
     else:
         _saved = ((plan.get("seven_stage") or {}).get("revision"))
         if _saved is not None and _ss.get("revision") != _saved:
-            blockers.append("专家卡设计版本已变（登记 %r → 当前 %r）—— "
+            blockers.append("工程分析设计版本已变（登记 %r → 当前 %r）—— "
                             "必须重新登记编制后才能交付。"
                             % (_saved, _ss.get("revision")))
 
     # ── ② 编制必须来自专家卡凭证 ───────────────────────────────────────
     sp = plan.get("subagent_plan")
     if not sp:
-        blockers.append("缺少子代理编制（必须由专家卡 read_design 的房间草案登记）")
+        blockers.append("缺少子代理编制（必须由工程分析 read_design 的房间草案登记）")
     elif sp.get("decided_by") != SUBPLAN_AUTHORITY:
         blockers.append("子代理编制不是由【%s】决定的（实际 %r）"
                         % (SUBPLAN_AUTHORITY, sp.get("decided_by")))
     elif _ss.get("ok") and str(sp.get("seven_stage_ticket") or "") != str(_ss.get("ticket") or ""):
-        blockers.append("编制所依据的专家卡 ticket 与当前设计不一致 —— 必须重新登记。")
+        blockers.append("编制所依据的工程分析 ticket 与当前设计不一致 —— 必须重新登记。")
 
     # ── ③ 监控器统一核实 ───────────────────────────────────────────────
     # 每次【重算】，不采信任何落盘结论：验收之后若模型/凭据/台账被改动，
@@ -1590,28 +1591,28 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
 def _main_body(argv):
     ap = argparse.ArgumentParser(
         prog="mode2_flow.py",
-        description="模式二（大型器械装配）下游契约：专家卡凭证复核 / 房间编制 / "
+        description="模式二（大型器械装配）下游契约：工程分析凭证复核 / 房间编制 / "
                     "零件进度表 / 交付前总闸。十阶段分析引擎已删除。")
     sub = ap.add_subparsers(dest="cmd")
 
     # ── 专家卡（新）──────────────────────────────────────────────────
     p = sub.add_parser("register-design",
-                       help="★由【真实根会话】调用：读取专家卡凭证并登记本轮编制")
+                       help="★由【真实根会话】调用：读取工程分析凭证并登记本轮编制")
     p.add_argument("--include-records", action="store_true",
                    help="同时导出完整设计记录与结束理由")
     p.add_argument("--actor", default=None, help="调用者 sessionId（默认取 DSH_SESSION_ID）")
     p.add_argument("--work-dir", default=None)
 
     p = sub.add_parser("recheck-design",
-                       help="★重查专家卡凭证（select / 恢复开工 / 交付前）")
+                       help="★重查工程分析凭证（select / 恢复开工 / 交付前）")
     p.add_argument("--ticket", default=None, help="已保存的 ticket（默认取计划文件里的）")
     p.add_argument("--work-dir", default=None)
 
     p = sub.add_parser("seven-status",
-                       help="只读：专家卡凭证 + 已登记编制的当前状态")
+                       help="只读：工程分析凭证 + 已登记编制的当前状态")
     p.add_argument("--work-dir", default=None)
 
-    p = sub.add_parser("questions", help="只读：专家卡真人澄清汇总（不设题数配额）")
+    p = sub.add_parser("questions", help="只读：工程分析真人澄清汇总（不设题数配额）")
     p.add_argument("--final", action="store_true")
     p.add_argument("--work-dir", default=None)
 

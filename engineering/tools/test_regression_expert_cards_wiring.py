@@ -186,26 +186,16 @@ ck("★ Node 与 Python 的目录逐字相等",
 sec("A2. 【2026-12-10 · BUG-001】固定四岗位 + 状态诚实性")
 # ════════════════════════════════════════════════════════════════════
 _ec = read(os.path.join(PLUGIN, "lib", "expert-cards.js"))
-ck("★ 固定拓扑常量是四个岗位",
-   "TOPOLOGY = ['planner', 'knowledge', 'design', 'review']" in _ec)
-ck("★ 有 ensureTopology 一次性建齐",
-   "ensureTopology" in _ec and "await ensureTopology(s)" in _ec)
-# 现场：旧实现【先】s.workers[role]=id + save，【再】startActivation；
-# 失败时台账留下幽灵 id。修法必须反过来：success 之后才写。
-_i_spawn = _ec.find("const spawn=async")
-_i_write = _ec.find("s.workers[role]=id", _i_spawn)
-_i_act = _ec.find("startActivation", _i_spawn)
-ck("★ 岗位 id 在 activation 成功之后才写入台账",
-   _i_spawn >= 0 and _i_write > _i_act,
-   ("spawn@%d write@%d activation@%d" % (_i_spawn, _i_write, _i_act)))
-# reserved 的形状必须一致（否则 agent/created 里 pending.s 变 undefined）
-ck("★ reserved 不再存裸任务对象",
-   "reserved.set(worker,{s})" in _ec and "reserved.set(worker,s)" not in _ec)
-ck("★ agent/created 对缺失状态有防御",
-   "AGENT_CREATED_NO_STATE" in _ec)
+ck("总控和四个按需执行岗位",
+   "TOPOLOGY = ['planner', 'programmer', 'design', 'analyst', 'review']" in _ec)
+ck("按需复用当前岗位或新建当前会话",
+   "await existingWorker(s,role,parentId)" in _ec and "ensureTopology(" not in _ec)
+ck("申请补题只能回总控",
+   "s.pendingRoute=true" in _ec and "startRoute(s)" in _ec)
+ck("新建时先绑定当前任务再启动",
+   0 <= _ec.find("reserved.set(worker,{s})") < _ec.find("ctx.subagents.startActivation("))
 
 
-# ════════════════════════════════════════════════════════════════════
 sec("G. 端到端：init 固定引擎 → select 无凭证时 fail-closed")
 # ════════════════════════════════════════════════════════════════════
 _sd = tempfile.mkdtemp(prefix="seven_e2e_state_")

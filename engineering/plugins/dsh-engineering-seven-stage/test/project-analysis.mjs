@@ -16,8 +16,8 @@ try {
   writeFileSync(workflowFile,JSON.stringify({task_id:'job',seven_stage_root_session_id:'root',analysis_engine:'seven_v03'}));
   const awakenings=[], agents=new Map(), hooks=new Map();
   const rootMessages=[{id:'raw',role:'user',source:{kind:'user'},
-    content:[{type:'text',text:'Make a fixture. Width is to be measured. Fit must be repeatable.'}]}];
-  const workers={planner:'planner',review:'review',design:'design',knowledge:'knowledge'};
+    content:[{type:'text',text:'Civilian shaft and hub fixture. Width is to be measured. No axial sliding.'}]}];
+  const workers={planner:'planner',review:'review',design:'design',programmer:'programmer',analyst:'analyst'};
   function agent(id,parentSession) {
     const events=[];
     const a={session:{id,header:{id,parentSession},snapshotEvents:()=>events,
@@ -27,20 +27,29 @@ try {
     return a;
   }
   const root=agent('root',null), review=agent('review','planner'), design=agent('design','planner');
-  agent('planner','root');
-  const knowledge=agent('knowledge','planner');
+  const planner=agent('planner','root'), programmer=agent('programmer','planner'), analyst=agent('analyst','planner');
   const foreign=agent('foreign','planner');
   const memory=createStepMemory({sessions:{get:id=>agents.get(id)?.session},
     sessionPersistence:{locate:h=>({path:join(dir,h.id+'.jsonl')})}});
   let tool, attemptsToSpawn=0;
+  const fresh=process.argv.includes('--fresh');
+  const launched=[];
   install({agents,engineeringStepMemory:memory,subagents:{
-    startActivation(){ attemptsToSpawn++; throw Error('existing topology should be reused'); },prompt:async()=>{},
-    listDescendants:async()=>[
+    async startActivation(spec){
+      attemptsToSpawn++;
+      assert.ok(fresh);
+      const created=agent(spec.childId,spec.parent.session.id);
+      hooks.get('agent/created')({agent:created});
+      launched.push({label:spec.label,parent:spec.parent.session.id});
+      assert.ok(memory.isActive(created,state().active.identity));
+      return {childId:spec.childId,result:Promise.resolve()};
+    },prompt:async()=>{},
+    listDescendants:async()=>fresh ? [] : [
       {id:workers.planner,label:'总计子代理'},{id:workers.review,label:'反驳'},
-      {id:workers.design,label:'设计'},{id:workers.knowledge,label:'知识'}
+      {id:workers.design,label:'设计'},{id:workers.programmer,label:'编程助手'},{id:workers.analyst,label:'分析师'}
     ]
   },tools:{register:t=>{ tool=t; }},on:(k,f)=>hooks.set(k,f)},
-  {stateDir:dir,workflowFile,expertTemplates:join(dir,'absent.json')},x=>x);
+  {stateDir:dir,workflowFile},x=>x);
   const call=async (a,action,data={},identity={})=>JSON.parse((await tool.execute({
     taskId:'job',action,...identity,dataJson:JSON.stringify(data)
   },{agent:a})).text);
@@ -53,7 +62,7 @@ try {
         ...(selected ? {} : {custom:answer})}]})}]});
     return call(root,'capture',{messageId:id});
   };
-  const payload=(parameters,check='fit')=>({parameters,calculations:'Fixture calculation',
+  const payload=(parameters,check='fit')=>({parameters,recommendation:'Select the verified mounting envelope',calculations:'Fixture calculation',
     checks:[{id:check,passed:true,evidence:'Fixture evidence'}],basis:['Fixture evidence'],unresolved:[]});
   const submit=(worker,parameters,check)=>call(worker,'submit',payload(parameters,check),state().active.identity);
   const turn=async a=>{
@@ -78,53 +87,103 @@ try {
 
   let status=await call(root,'start',{requirementMessageId:'raw'});
   assert.equal(status.active.stepId,'1.1',JSON.stringify(status));
-  assert.deepEqual(awakenings,['review']);
+  if (fresh) {
+    assert.deepEqual(launched,[{label:'工程总控',parent:'root'}]);
+    const owner=agents.get(state().workers.planner);
+    const baseline={functions:['Position shaft hub'],boundaries:['Mounting envelope'],
+      operatingConditions:['Indoor'],acceptance:['Fit confirmed'],depth:'CAD'};
+    await submit(owner,baseline);
+    status=await turn(owner);
+    await reply(status.question.items[0],'批准',true);
+    await submit(owner,{problems:[{...fit,inputs:[]}]});
+    status=await turn(owner);
+    assert.equal(status.role,'design');
+    assert.equal(launched.length,2);
+    assert.deepEqual(launched[1],{label:'设计工程师',parent:owner.session.id});
+    console.log('On-demand creation passed');
+  } else {
+  assert.deepEqual(awakenings,['planner']);
   assert.equal(attemptsToSpawn,0);
   assert.equal((await call(foreign,'read',{},status.active)).error,'EXPERT_STEP_IDENTITY_MISMATCH');
-  assert.match(JSON.stringify(projected(review).messages),/Width is to be measured/);
-  assert.deepEqual(projected(review).tools.map(t=>t.name),['engineering_analysis_step']);
+  assert.match(JSON.stringify(projected(planner).messages),/Width is to be measured/);
+  assert.deepEqual(projected(planner).tools.map(t=>t.name),['engineering_analysis_step']);
   gate(false);
-  assert.equal((await call(review,'request',{fields:[width]},status.active)).phase,'blocked');
+  const condition={key:'sliding',unit:'yes-no',question:'Is sliding required?'};
+  assert.equal((await call(planner,'request',{group:'functions',fields:[condition]},status.active)).phase,'blocked');
+  status=await call(root,'status');
+  status=await reply(status.question.items[0],'未知',true);
+  assert.equal(status.phase,'blocked');
+  status=await reply(status.question.items[0],'否',true);
+  assert.equal(state().baseline.inputs.sliding.value,'否');
+  assert.equal((await call(planner,'request',{group:'boundaries',fields:[width]},status.active)).phase,'blocked');
   status=await call(root,'status');
   assert.equal((await call(root,'capture',{messageId:'raw'})).error,'EXPERT_HOST_ANSWER_REQUIRED');
   assert.match((await reply(status.question.items[0],'50 cm')).error,/OUT_OF_RANGE/);
   status=await reply(status.question.items[0],'28 cm');
   assert.equal(state().baseline.inputs.maxWidth.value,280);
-  assert.equal(JSON.parse(projected(review).messages[1].content[0].text).dependencies[0].value,280);
-  assert.equal((await submit(review,{functions:['Locate workpiece'],boundaries:['Mounting envelope'],
-    operatingConditions:['Room-temperature operation'],acceptance:['Repeatable fit on the mounting surface'],
-    depth:'CAD',problems:[fit]})).phase,'closing');
-  status=await turn(review);
+  assert.equal(JSON.parse(projected(planner).messages[1].content[0].text).dependencies.find(dep=>dep.name==='maxWidth').value,280);
+  const baseline={functions:['Locate a hub on a civilian shaft'],boundaries:['Mounting envelope'],
+    operatingConditions:['Room-temperature operation'],acceptance:['Repeatable fit on the mounting surface'],depth:'CAD'};
+  assert.equal((await submit(planner,{...baseline,problems:[fit]})).error,'PROJECT_BASELINE_INCOMPLETE');
+  assert.equal((await submit(planner,baseline)).phase,'closing');
+  status=await turn(planner);
   assert.equal(status.question.kind,'startup');
+  assert.equal(state().cards.length,0);
   status=await reply(status.question.items[0],'批准',true);
   assert.equal(status.active.stepId,'2.1');
-  assert.equal((await call(design,'support',{reason:'speculative'},status.active)).error,'PROJECT_SUPPORT_REASON_INVALID');
-  const first=projected(design);
-  assert.doesNotMatch(JSON.stringify(first),/OLD_HISTORY|previous_response_id/);
-  assert.match((await submit(design,{width:{value:500,unit:'mm'}})).error,/OUT_OF_RANGE/);
-  if (process.argv.includes('--support')) {
-    const referral={reason:'vendor-spec',problem:'Verify supplier mounting specification',method:'Find primary source',
-      inputs:[],outputs:[{key:'vendorWidth',unit:'mm'}],dependencies:[],
-      checks:[{id:'vendor',criterion:'Correct mounting interface'}]};
-    assert.equal((await call(design,'support',referral,status.active)).phase,'closing');
-    status=await turn(design);
-    assert.equal(state().active.worker,'knowledge');
-    assert.deepEqual(projected(knowledge).tools.map(t=>t.name),['engineering_analysis_step','web_search']);
-    const parameters={vendorWidth:{value:300,unit:'mm'}};
-    const request={...payload(parameters,'vendor'),basis:['https://manufacturer.invalid/fixture-data']};
-    assert.equal((await call(knowledge,'submit',request,status.active)).error,'PROJECT_KNOWLEDGE_WEB_EVIDENCE_REQUIRED');
-    const search={type:'tool-call',id:'search',name:'web_search',arguments:'{"query":"fixture data"}'};
-    for await (const _ of memory.stream({sessionId:'knowledge'},async function*(){
-      yield {type:'block-end',block:search};
-    })) { /* simulated provider output */ }
-    assert.equal(memory.guard({agent:knowledge,name:'web_search',callId:'search',arguments:{query:'fixture data'}}),undefined);
-    knowledge.events.push({seq:1,type:'tool/result',data:{message:{toolCallId:'search',isError:false,role:'tool',content:[]}}});
-    assert.equal((await call(knowledge,'submit',request,status.active)).phase,'closing');
-    status=await turn(knowledge);
-    assert.equal(state().active.worker,'design');
-    assert.equal(state().active.dependencies[0].value,300);
-    assert.equal((await call(design,'support',referral,status.active)).error,'PROJECT_SUPPORT_LIMIT');
+  assert.equal(state().active.worker,'planner');
+  assert.equal((await submit(planner,{problems:[{...fit,role:'review'}]})).error,'PROJECT_ROLE_INVALID');
+  assert.equal((await submit(planner,{problems:[{...fit,role:'programmer',rule:'unapproved'}]})).error,'PROJECT_CALCULATION_RULE_REQUIRED');
+  assert.equal((await submit(planner,{problems:[{...fit,role:'analyst'}]})).error,'PROJECT_COMPARABLE_RESULTS_REQUIRED');
+  const extended=process.argv.includes('--support');
+  const jobs=[fit];
+  if (extended) {
+    const gap={key:'gap',unit:'mm',question:'What is the observed gap?'};
+    const left={...fit,id:'first',role:'programmer',rule:'convert',inputs:[width]};
+    const right={...fit,id:'second',role:'programmer',rule:'difference',inputs:[width,gap]};
+    const compare={...fit,id:'comparison',role:'analyst',inputs:[],
+      dependencies:['first','second'].map(cardId=>({cardId,field:'width',unit:'mm'}))};
+    jobs.unshift(left,right,compare);
+    fit.dependencies=[{cardId:'comparison',field:'width',unit:'mm'}];
+    compare.outputs=[{key:'width',unit:'mm'}];
   }
+  assert.equal((await submit(planner,{problems:jobs})).phase,'closing');
+  status=await turn(planner);
+  assert.equal(status.active.stepId,'2.2');
+  if (extended) {
+    assert.equal(state().active.worker,'programmer');
+    assert.equal((await submit(programmer,{width:{value:240,unit:'mm'}})).error,'PROJECT_CALCULATION_MISMATCH: width');
+    assert.equal((await submit(programmer,{width:{value:280,unit:'mm'}})).phase,'closing');
+    status=await turn(programmer);
+    assert.equal(status.phase,'blocked');
+    status=await reply(status.question.items[0],'30 mm');
+    assert.equal((await submit(programmer,{width:{value:250,unit:'mm'}})).phase,'closing');
+    status=await turn(programmer);
+    assert.equal(state().active.worker,'analyst');
+    assert.equal(state().active.dependencies.length,2);
+    assert.equal((await submit(analyst,{width:{value:-30,unit:'mm'}})).phase,'closing');
+    status=await turn(analyst);
+    assert.equal(state().active.dependencies.length,1);
+    assert.equal(state().active.dependencies[0].value,-30);
+  }
+  assert.equal(state().active.worker,'design');
+  assert.equal((await call(design,'support',{},status.active)).error,'PROJECT_SUPPORT_REASON_INVALID');
+  if (process.argv.includes('--reroute')) {
+    const before=state().cards;
+    assert.equal((await call(design,'support',{reason:'Missing confirmed datum',problems:[]},status.active)).phase,'closing');
+    status=await turn(design);
+    assert.equal(status.role,'planner');
+    assert.equal(status.active.stepId,'2.1');
+    assert.deepEqual(state().cards,before);
+    assert.equal((await call(design,'submit',payload({problems:[]}),status.active)).error,'EXPERT_STEP_IDENTITY_MISMATCH');
+    assert.equal((await submit(planner,{problems:jobs})).phase,'closing');
+    status=await turn(planner);
+    assert.equal(status.role,'design');
+  }
+  const first=projected(design);
+  assert.doesNotMatch(JSON.stringify(first),/OLD_HISTORY|previous_response_id|first.width/);
+  assert.match((await submit(design,{width:{value:500,unit:'mm'}})).error,/OUT_OF_RANGE/);
+  assert.equal((await call(design,'submit',{...payload({width:{value:250,unit:'mm'}}),evidenceStatus:'reference'},status.active)).error,'PROJECT_REFERENCE_ONLY');
   const archives=join(dir,'job.expert-records');
   renameSync(archives,archives+'-saved');
   writeFileSync(archives,'simulated archive failure');
@@ -136,7 +195,7 @@ try {
   status=await turn(design);
   assert.equal(status.active.cardId,'dsh-cad-handoff');
   assert.notEqual(first.sessionId,projected(design).sessionId);
-  assert.equal(state().active.dependencies[0].value,250);
+  assert.equal(state().active.dependencies.find(item=>item.name==='fit.width').value,250);
   assert.doesNotMatch(JSON.stringify(projected(design)),/OLD_HISTORY/);
   const cad={parts:[{id:'plate',geometry:'Rectangular fixture plate',materialOrModel:'6061',
     dimensions:[{name:'width',value:250,unit:'mm',basis:'Verified mounting width'}]}],
@@ -151,8 +210,8 @@ try {
   assert.equal(state().active.worker,'review');
   assert.doesNotMatch(JSON.stringify(projected(review)),/OLD_HISTORY|originalRequirement/);
   gate(false);
-  const findings={function:'Location checked',mechanism:'Fit checked',variation:'Envelope checked',
-    interchangeability:'Plate stock only, interface remains unchanged'};
+  const findings={function:'Location checked',performance:'Fit checked',risk:'Envelope checked',
+    interfaces:'Plate stock only, interface remains unchanged'};
   if (process.argv.includes('--return')) {
     assert.equal((await submit(review,{verdict:'return',findings,
       issues:[{problemId:'fit',reason:'Confirm build tolerance'}]})).phase,'closing');
@@ -177,10 +236,28 @@ try {
   assert.equal(projectEngineeringWorkflow(state()).stages[2].steps[1].status,'complete');
   assert.equal(projectEngineeringWorkflow({...state(),analysisKind:undefined}).stages[1].title,'按卡求解');
   assert.deepEqual([...new Set(awakenings)],process.argv.includes('--support') ?
-    ['review','design','knowledge'] : ['review','design']);
+    ['planner','programmer','analyst','design','review'] : ['planner','design','review']);
   const history=await call(root,'record',{history:true});
   const prior=await call(root,'record',{archiveId:history.history[0].archiveId});
   assert.equal(prior.calculations.identity.stepId,'1.1');
+  const approved=state();
+  if (extended) {
+    const revision=await call(root,'revise',{keys:['gap']});
+    assert.equal(revision.phase,'blocked');
+    gate(false);
+    assert.equal(state().results.first.receipt.result.sha256,approved.results.first.receipt.result.sha256);
+    assert.equal(state().results.second,undefined);
+    assert.equal(state().results.fit,undefined);
+    assert.equal(state().results.comparison,undefined);
+    assert.equal(state().approval,undefined);
+    assert.equal((await reply(revision.question.items[0],'25 mm')).active.cardId,'second');
+    writeFileSync(statePath,JSON.stringify(approved));
+  }
+  const forged=state();
+  forged.handoff.rooms[0].name='Modified';
+  writeFileSync(statePath,JSON.stringify(forged));
+  gate(false);
+  writeFileSync(statePath,JSON.stringify(approved));
   writeFileSync(state().independentReview.receipt.result.path,'{}');
   gate(false);
   const historical=state();
@@ -190,7 +267,8 @@ try {
   assert.equal((await call(root,'record',{cardId:'fit'})).record.parameters.width.value,250);
   assert.equal((await call(root,'dispatch')).error,'PROJECT_LEGACY_READ_ONLY');
   assert.equal((await call(root,'templates')).ok,false);
-  console.log('Project replay passed: existing roles, no library, verified input, archives, isolation, desktop projection and CAD gate');
+  console.log('Shaft-hub replay passed:',[...new Set(awakenings)].join(', '));
+  }
 } finally {
   rmSync(dir,{recursive:true,force:true});
 }

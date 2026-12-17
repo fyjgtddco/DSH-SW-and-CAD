@@ -156,8 +156,38 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
         initial, final = state["baselineAssessment"], state["independentReview"]
         reviewer = state["workers"]["review"]
         frozen = state["baseline"]["frozen"]
+        routed = state.get("routingVersion") == 2
+        owner = state["workers"]["planner"] if routed else reviewer
+        records = [(initial, "baseline", "1.1", owner), (final, "final-review", "3.1", reviewer)]
+        if routed:
+            if (len(set(state["workers"].values())) != len(state["workers"])
+                    or final["parameters"]["approvedVersion"] != handoff
+                    or handoff["route"] != state["route"]["receipt"]["result"]["sha256"]
+                    or handoff["baseline"] != startup["result"]
+                    or startup["planner"] != owner or state.get("pendingRoute") or state.get("pendingSupply")
+                    or any(not final["parameters"]["findings"].get(area)
+                           for area in ("function", "performance", "risk", "interfaces"))
+                    or state["route"]["parameters"]["problems"] != state["cards"]
+                    or state["results"]["dsh-cad-handoff"]["parameters"]["rooms"]["value"] != handoff["rooms"]):
+                return denied("总控路线、岗位身份或独立复核与签核版本不一致。", code="PROJECT_ROUTE_STALE")
+            records.append((state["route"], "route", "2.1", owner))
+            if state.get("libraryVersion"):
+                selection = state["route"]["parameters"]
+                if (state.get("waitingForBranch") or selection["pending"]
+                        or selection["selected"] != state["chosenCards"]
+                        or frozen.get("profile") != initial["parameters"].get("profile")
+                        or not frozen.get("profile")):
+                    return denied("专家卡分支仍待确认或基线已变动。", code="CARD_BRANCH_UNRESOLVED")
+                if selection.get("screen"):
+                    screen = state["routeScreen"]
+                    if (screen["receipt"]["result"]["sha256"] != selection["screen"]
+                            or not any(row["id"] == selection["choice"]["id"] and row["verdict"] == "可行"
+                                       for row in screen["parameters"]["assessments"])):
+                        return denied("多路线设计审查与定案不一致。", code="CARD_SCREEN_STALE")
+                    records.extend([(screen, "route-screen", "2.1.screen", state["workers"]["design"]),
+                                    (state["routeOptions"], "route-options", "2.1.options", owner)])
         if (startup["actor"] != root_session_id or not startup["question"]
-                or startup["reviewer"] != reviewer or reviewer == state["workers"]["design"]
+                or (not routed and startup["reviewer"] != reviewer) or reviewer == state["workers"]["design"]
                 or startup["result"] != initial["receipt"]["result"]["sha256"]
                 or frozen["requirement"] != state["baseline"]["requirement"]
                 or any(initial["parameters"][key] != frozen[key] for key in
@@ -165,9 +195,9 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                 or final["parameters"]["verdict"] != "pass" or final["parameters"]["issues"]
                 or final["parameters"]["digest"] != handoff["digest"]):
             return denied("开工基线或独立复核与当前交付版本不一致。", code="PROJECT_REVIEW_STALE")
-        for row, card_id, step_id in ((initial, "baseline", "1.1"), (final, "final-review", "3.1")):
+        for row, card_id, step_id, expected_worker in records:
             identity = row["identity"]
-            if (row["worker"] != reviewer or identity["taskId"] != task_id
+            if (row["worker"] != expected_worker or identity["taskId"] != task_id
                     or identity["cardId"] != card_id or identity["stepId"] != step_id
                     or (step_id == "3.1" and identity["baselineVersion"] != state["baselineVersion"])):
                 return denied("独立复核的会话或步骤不符。", code="PROJECT_REVIEW_STALE")
@@ -179,15 +209,18 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                 raw = recorded.read_bytes()
                 body = json.loads(raw)
                 if (hashlib.sha256(raw).hexdigest() != proof["sha256"]
-                        or body["identity"] != identity or body["worker"] != reviewer
+                        or body["identity"] != identity or body["worker"] != expected_worker
                         or (name == "result" and body["parameters"] != row["parameters"])):
                     return denied("审核证据缺失或已改动。", code="PROJECT_REVIEW_STALE")
     record_list = []
     reviewed_index = []
     if not state["cards"] or not state["startupApproval"]["messageId"]:
-        return denied("专家卡缺开工确认或已选卡片。", code="EXPERT_RECORD_INVALID")
+        return denied("缺少开工确认或求解任务。", code="EXPERT_RECORD_INVALID")
     for card in state["cards"]:
         row = state["results"][card["id"]]
+        if project and routed and (row["role"] != card["role"] or row["worker"] != state["workers"][card["role"]]
+                                   or row["identity"]["cardId"] != card["id"]):
+            return denied("求解记录与总控派工不符。", code="PROJECT_ROUTE_STALE")
         for name in ("result", "calculations"):
             proof = row["receipt"][name]
             archived = Path(proof["path"]).resolve()
@@ -199,6 +232,10 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
             body = json.loads(raw)
             if body["identity"] != row["identity"] or body["identity"]["taskId"] != task_id:
                 return denied("专家卡记录身份与任务不符。", code="EXPERT_RECORD_INVALID")
+            if project and routed and (body["worker"] != row["worker"] or
+                                       (name == "result" and any(body.get(key) != row.get(key)
+                                        for key in ("role", "recommendation", "sensitivity", "boundParameters")))):
+                return denied("执行岗位或结论与存档不符。", code="PROJECT_ROUTE_STALE")
             if name == "result" and any(body.get(k) != row.get(k) for k in
                                         ("parameters", "basis", "checks", "unresolved")):
                 return denied("专家卡结果和存档不一致。", code="EXPERT_RECORD_INVALID")
@@ -207,9 +244,30 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
         record_list.append(row)
     if reviewed_index != handoff["index"]:
         return denied("人工审核后专家卡结果发生变更。", code="EXPERT_REVIEW_STALE")
+    bindings = []
+    if project and state.get("libraryVersion"):
+        selected = {row["id"] for row in state["chosenCards"]}
+        if selected != {c["id"] for c in state["cards"] if c.get("expertCard")}:
+            return denied("选卡与归档任务不一致。", code="CARD_SELECTION_STALE")
+        for selected_card in state["chosenCards"]:
+            row = state["results"][selected_card["id"]]
+            if not row.get("boundParameters") or set(row["boundParameters"]) != set(row["parameters"]):
+                return denied("缺少零件参数回填。", code="CARD_BINDING_REQUIRED")
+            for key, binding in row["boundParameters"].items():
+                if (binding["identity"] != row["identity"] or not binding["receipt"]["messageId"]
+                        or binding["value"] != row["parameters"][key]["value"]
+                        or binding["unit"] != row["parameters"][key]["unit"]
+                        or not any(source.get("source") == binding["receipt"] and source["value"] == binding["source"]
+                                   for source in state["baseline"]["inputs"].values())):
+                    return denied("参数与已审输入版本不符。", code="CARD_BINDING_STALE")
+                bindings.append(binding)
+        if bindings != handoff.get("parameterBindings", []):
+            return denied("参数与签核版本不符。", code="CARD_BINDING_STALE")
     specs = [row["parameters"]["cadSpec"]["value"] for row in record_list if "cadSpec" in row["parameters"]]
     cad = handoff["cadSpec"]
     ids = _cad_part_ids(cad)
+    if any(b["part"] != "assembly" and b["part"] not in ids for b in bindings):
+        return denied("参数绑定的零件不在本版规格中。", code="CARD_BINDING_PART_UNKNOWN")
     parts = [p for room in handoff["rooms"] for p in room["parts"]]
     if specs != [cad] or not ids or len(parts) != len(ids) or set(parts) != ids:
         return denied("专家卡 CAD 规格或房间零件与已审结果不一致。", code="EXPERT_CAD_SPEC_INVALID")
@@ -221,6 +279,8 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
               "analyst_session_id": state["workers"]["design"], "rooms": handoff["rooms"],
               "rationale": "按人工批准的工程分析结果分配建模零件", "scope": state["baseline"]["depth"],
               "design_inputs": state["baseline"]["inputs"], "cad_spec": cad}
+    if bindings:
+        result["parameter_bindings"] = [dict(b, status="当前版本已签核") for b in bindings]
     if include_records:
         result["design_record"] = state
         result["end_reasons"] = {"human": approval}

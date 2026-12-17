@@ -1,8 +1,6 @@
-// 【2026-12-10 · 七阶段下线】分析角色只剩两种：
-//   root   —— 真实主对话（发起 start / capture / review）
-//   worker —— 执行子代理（每张专家卡一个）
-const ROLES = ['root', 'worker', 'design'];
-const LABELS = {root:'主对话', worker:'执行子代理', design:'设计', unknown:'未绑定角色'};
+const ROLES = ['root','worker','planner','programmer','design','analyst','review'];
+const LABELS = {root:'主对话',worker:'执行子代理',planner:'工程总控',programmer:'编程助手',
+  design:'设计工程师',analyst:'分析师',review:'系统工程师',knowledge:'资料核验',unknown:'未绑定角色'};
 const TOOL_LABELS = {web_search:'联网检索', wait_agent:'等待子代理', ask_user_question:'等待真人答复',
   subagent_fork:'启动子代理', send_message:'发送消息', list_agents:'查询子代理'};
 const HOST_SOURCE = 'DSH 会话';
@@ -312,7 +310,7 @@ export function buildSnapshot({rootSessionId, sessions, state, steps, mode = 'hi
   if (authoritative) {
     // 专家卡侧车的 workers 是 { role: sessionId }：每张卡由一个执行子代理求解。
     for (const [role, sid] of Object.entries(state.workers ?? {})) if (id(sid)) roleOf.set(sid, role);
-    if (id(state.active?.worker)) roleOf.set(state.active.worker, 'worker');
+    if (id(state.active?.worker) && !roleOf.has(state.active.worker)) roleOf.set(state.active.worker, 'worker');
   }
   for (const session of participants) {
     if (roleOf.has(session.header.id)) continue;

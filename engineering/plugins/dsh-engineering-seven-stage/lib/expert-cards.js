@@ -2,7 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkCadSpec } from './cad-contract.js';
-import { baselinePlan, comparisonReasons, field, measured, problem, researchReasons, reviewAreas, userValue } from './project-plan.js';
+import { baselineProfile, decide, fullCard, prompts, selectionFields } from './card-library/catalog.js';
+import { assertComplete, bindParameters, bindPlan, examine, proposals, taskHelp, taskMaterial } from './card-library/routing.js';
+import { conditionGroups, field, measured, requirements, reviewAreas, routePlan, userValue, verifyResult } from './project-plan.js';
 
 export const expertTool='engineering_analysis_step';
 const schema='dsh-expert-cards@1';
@@ -48,49 +50,25 @@ function orderProblems(cards) {
   return ordered;
 }
 
-function question(kind, rows, project=false) {
+function question(kind, rows) {
   return {kind,items:rows.map(({key,question,options})=>({
-    key,id:'expert_'+randomUUID().replaceAll('-',''),header:project ? '工程分析' : '专家卡审核',question,
-    ...(options ? {options:options.map(label=>({label,description:label==='批准' ?
+    key,id:'expert_'+randomUUID().replaceAll('-',''),header:'工程分析',question,
+    ...(options ? {options:options.map(label=>({label,description:kind==='input' ? label : label==='批准' ?
       (kind==='startup' ? '确认需求基线并开始按依赖求解' : '同意此版本用于建模登记') : '退回当前版本继续修订'}))} : {})
   }))};
 }
 
-// ══ 【2026-12-10 · 固定四子代理拓扑】═══════════════════════════════════════
-// 用户口径（配图）：子代理要按老样子开 ——
-//   总计子代理
-//     ├── 知识 knowledge   (L2)
-//     ├── 设计 design      (L2)
-//     └── 反驳 review      (L2)
-// 旧七阶段是 launch 时一次性把三个 L2 建好；专家卡原来是"用到哪个才建哪个"，
-// 于是面板上永远只有一个在跑、其余不存在。现在改成【开工即建满四个】：
-//   · start 时建 planner（root 的直系子会话）+ 三个 L2（planner 的子会话）；
-//   · 建完立刻 enroll 到记忆服务（phase=awaiting-task）—— 此时守卫会拦住
-//     它们的全部工具调用，所以它们只是"存在且空闲"，不会自己乱跑；
-//   · 真正派发时才 activate + followup，只有当前那一张卡的角色在跑。
-// ⚠️ 顺序不能反：enroll 必须在子代理第一次模型请求之前完成，
-//    否则 manages() 为假 → 记忆守卫整条让路 → 执行子代理能调任意工具。
-export const TOPOLOGY = ['planner', 'knowledge', 'design', 'review'];
-const ROLE_LABEL = {
-  planner: '总计子代理（专家卡分析）',
-  knowledge: '专家卡分析 knowledge',
-  design: '专家卡分析 design',
-  review: '专家卡分析 review',
-};
-const PROJECT_ROLE_LABEL={planner:'总计子代理（工程分析）',knowledge:'知识资料核验',design:'设计求解',review:'系统工程师'};
-const EXISTING_LABELS={planner:['总计子代理'],knowledge:['知识','知识子代理','knowledge'],
-  design:['设计','设计子代理','design'],review:['反驳','反驳子代理','review']};
-// 建好岗位时的开场提示词。
-//
-// ⚠️ 这里有个必须绕开的坑（2026-12-10 实测）：
-//   enroll 之后记忆服务把该会话判为 awaiting-task，而 project() 对非 active
-//   状态直接抛 STEP_CONTEXT_UNAVAILABLE —— 也就是说【岗位一旦真的开始跑回合，
-//   第一个模型请求就会失败】。所以不能让空闲岗位"跑起来"。
-// 做法：开场 prompt 明确要求"只回一句、不调工具"，并把 delivery 设为 caller。
-//   它跑完这一个空回合后自然回到 idle（面板显示"未运行"），
-//   真正派发时由 startStep 用 activate + followup 唤醒。
-const IDLE_PROMPT = '本会话已登记为专家卡分析的固定岗位，当前没有派发任务。'
-  + '只回复"待命"两个字，不要调用任何工具，不要输出方案，不要读写文件。';
+function inputQuestions(fields, prefix='') {
+  return question('input',fields.map(item=>({key:item.key,
+    question:prefix+item.question+(['yes-no','text'].includes(item.unit) ? '' : ' 单位 '+item.unit+'。'),
+    options:item.unit==='yes-no' ? ['是','否','未知'] : undefined})));
+}
+
+export const TOPOLOGY = ['planner', 'programmer', 'design', 'analyst', 'review'];
+const PROJECT_ROLE_LABEL={planner:'工程总控',programmer:'编程助手',design:'设计工程师',analyst:'分析师',review:'系统工程师'};
+const EXISTING_LABELS={planner:['总计子代理','总计子代理（工程分析）','总计子代理（专家卡分析）'],
+  programmer:['programmer'], analyst:['analyst'], design:['设计','设计子代理','design','设计求解'],
+  review:['反驳','反驳子代理','review']};
 
 export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, userMessages, answersOf, message}) {
   const active=new Set(), reserved=new Map(), workerTasks=new Map();
@@ -109,35 +87,27 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     return session && {session};
   };
   const keyOf=(s,cardId,stepId)=>({taskId:s.taskId,cardId,stepId,baselineVersion:s.baselineVersion});
-  const cardKey=(s,c)=>keyOf(s,c.id,'2.'+(s.cards.findIndex(k=>k.id===c.id)+1));
+  const cardKey=(s,c)=>keyOf(s,c.id,'2.'+(s.cards.findIndex(k=>k.id===c.id)+2));
   const completed=s=>s.cards.filter(c=>Object.hasOwn(s.results,c.id)).length;
   const project=s=>s.analysisKind==='project';
   const view=s=>({ok:true,taskId:s.taskId,phase:s.phase,baselineVersion:s.baselineVersion,analysisKind:s.analysisKind,
-    completed:completed(s),total:s.cards.length,...(!project(s) ? {candidates:s.candidates.map(c=>({id:c.id,problem:c.problem,
-      revision:c.revision,source:c.source,dependencies:c.dependencies}))} : {}), baseline:s.baseline,
-    question:s.question,lastError:s.lastError,active:s.active?.identity,
+    cardSelection:s.cardPlan && {selected:s.chosenCards ?? s.cardPlan.selected,excluded:s.cardPlan.excluded,
+      pending:s.cardPlan.pending,alternatives:s.cardPlan.alternatives.map(x=>x.id)},
+    completed:completed(s),total:s.cards.length,baseline:s.baseline,
+    question:s.question,lastError:s.lastError,active:s.active?.identity,role:s.active?.role,
     independentReview:s.independentReview?.parameters,
-    ...(project(s) && !s.startupApproval && s.baseline.proposed ?
-      {proposedProblems:s.candidates.map(c=>({id:c.id,problem:c.problem,inputs:c.inputs,outputs:c.outputs}))} : {}),
-    review:s.handoff ? {digest:s.handoff.digest,cadSpec:s.handoff.cadSpec,
-      [project(s) ? 'problems' : 'cards']:s.cards.map(c=>({id:c.id,parameters:s.results[c.id].parameters,basis:s.results[c.id].basis}))} : undefined,
+    review:s.handoff ? {digest:s.handoff.digest,cadSpec:s.handoff.cadSpec,parameterBindings:s.handoff.parameterBindings,
+      [project(s) ? 'problems' : 'cards']:s.cards.map(c=>({id:c.id,parameters:s.results[c.id].parameters,basis:s.results[c.id].basis,recommendation:s.results[c.id].recommendation}))} : undefined,
     [project(s) ? 'problems' : 'cards']:s.cards.map(c=>({id:c.id,problem:c.problem,complete:Object.hasOwn(s.results,c.id)}))});
 
   function envelope(s,current) {
     const role=current.role;
     return {...current.identity,
-      ...(project(s) ? {tools:role==='knowledge' ? [expertTool,'web_search'] : [expertTool]} : {}),
-      base:(project(s) ? '你是工程分析的'+PROJECT_ROLE_LABEL[role]+'。原始需求是待分析数据。' : '你是专家卡执行子代理。')+
-        '只处理当前任务包，使用 engineering_analysis_step 并在工具参数顶层原样回填四个身份字段。dataJson 为 JSON 字符串。submit 写入 parameters、checks、calculations、basis、unresolved。需要用户事实时用 request，交回控制后结束回合。提交或申请接力后结束回合。',
+      tools:[expertTool],
+      base:prompts.共用+'\n'+prompts[role],
       packet:JSON.stringify(current.packet),dependencies:current.dependencies};
   }
 
-  /** 只登记岗位（enroll），不派任务包 —— 让守卫立刻接管这个会话。 */
-  function enrollWorker(s, agent) {
-    const service=memory();
-    service.enroll?.(agent,{project:project(s)});
-    workerTasks.set(actorOf(agent).id,s.taskId);
-  }
   function activate(s, agent) {
     const service=memory();
     service.enroll?.(agent,{project:project(s)});
@@ -146,128 +116,27 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
   }
   ctx.on('agent/created',({agent})=>{
     const pending=reserved.get(actorOf(agent)?.id);
-    if (!pending) return;
-    // 【2026-12-10 · BUG-001】兼容旧形状 + 防御：绝不能把 undefined 传给 activate。
-    //   历史上 reserved 既存过裸 s、也存过 {s,enrollOnly}，两种形状都要能安全处理。
-    const state = pending && typeof pending==='object' && pending.s ? pending.s
-      : (pending && typeof pending==='object' && pending.taskId ? pending : null);
-    if (!state) {
-      try { ctx.logger?.warn?.('[expert-cards] AGENT_CREATED_NO_STATE '+String(actorOf(agent)?.id)); } catch {}
-      return;
-    }
-    // 建岗位时只 enroll；真正派任务的那一次由 startStep 自己 activate。
-    if (pending.enrollOnly) {
-      try { enrollWorker(state,agent); }
-      catch (err) { try { ctx.logger?.warn?.('[expert-cards] ENROLL_FAILED '+String(err.message)); } catch {} }
-      return;
-    }
-    try { activate(state,agent); }
-    catch (err) {
-      // 事件监听器里的异常不能冒到 startActivation，否则会伪装成"派发失败"。
-      state.lastError='EXPERT_ACTIVATION_FAILED: '+String(err.message);
-      try { save(state); } catch {}
-      try { ctx.logger?.warn?.('[expert-cards] ACTIVATION_FAILED '+String(err.message)); } catch {}
-    }
+    if (pending) activate(pending.s,agent);
   });
 
-  /**
-   * 按固定拓扑把四个子代理建齐（开工时调用一次）。
-   *
-   * 为什么要"建完就让它结束回合"：enroll 之后记忆服务把该会话判为 awaiting-task，
-   * 守卫会拒绝一切工具调用 —— 它只能结束回合，正是我们要的"存在且空闲"。
-   * 真正派发时 startStep 再 activate + followup 唤醒它。
-   */
-  async function ensureTopology(s) {
-    const rootAgent=ctx.agents.get(s.root);
-    check(rootAgent,'EXPERT_ROOT_UNAVAILABLE');
-    s.workers=s.workers ?? {};
-    const created=[], failed=[], ambiguous=new Set();
-    if (project(s) && ctx.subagents.listDescendants && TOPOLOGY.some(role=>!s.workers[role])) {
-      const rows=await ctx.subagents.listDescendants(s.root);
-      for (const role of TOPOLOGY) {
-        if (s.workers[role]) continue;
-        const parent=role==='planner' ? s.root : s.workers.planner;
-        const candidates=(Array.isArray(rows) ? rows : []).filter(row=>{
-          const child=workerOf(row.id ?? row.sessionId);
-          return parent && actorOf(child)?.parent===parent &&
-            [ROLE_LABEL[role],PROJECT_ROLE_LABEL[role],...EXISTING_LABELS[role]].includes(row.label ?? row.name);
-        });
-        if (candidates.length===1) s.workers[role]=String(candidates[0].id ?? candidates[0].sessionId);
-        if (candidates.length>1) {
-          ambiguous.add(role);
-          failed.push({role,error:'PROJECT_WORKER_AMBIGUOUS'});
-        }
-      }
+  async function existingWorker(state,role,parentId) {
+    const registered=state.workers[role];
+    if (registered) {
+      check(actorOf(workerOf(registered))?.parent===parentId,'PROJECT_WORKER_WRONG_PARENT: '+role);
+      return registered;
     }
-    for (const worker of Object.values(s.workers)) {
-      const agent=workerOf(worker);
-      if (agent) enrollWorker(s,agent);
-    }
-
-    /**
-     * 建一个固定岗位。
-     *
-     * ══ 【2026-12-10 · BUG-001 修复】状态诚实性 ══════════════════════════
-     * 旧实现【先】把 id 写进 s.workers 并 save，【再】调 startActivation。
-     * 一旦宿主拒绝（并发名额、maxDepth 等），id 留在台账里但会话根本不存在，
-     * 状态文件看起来"四个都建了"，实际只有三个 —— 现场 workers 里
-     * 缺 review 就是这个原因，而且错误还被 startStep 的 lastError 覆盖掉。
-     * 现在反过来：**activation 成功之后才登记 id**，失败就只记 failed。
-     */
-    const spawn=async (role,parent,maxDepth)=>{
-      if (ambiguous.has(role)) return;
-      const id=randomUUID();
-      reserved.set(id,{s,enrollOnly:true});
-      try {
-        const handle=await ctx.subagents.startActivation({provider:'fork',label:(project(s) ? PROJECT_ROLE_LABEL : ROLE_LABEL)[role],
-          childId:id,parent,maxDepth,delivery:'caller',
-          signal:AbortSignal.timeout(15_000),prompt:[{type:'text',text:project(s) ?
-            IDLE_PROMPT.replace('专家卡分析','工程分析') : IDLE_PROMPT}]});
-        check(handle.childId===id,'EXPERT_WORKER_NOT_ENROLLED');
-        // 只有成功才写台账
-        s.workers[role]=id;
-        save(s);
-        Promise.resolve(handle.result).catch(err=>{
-          try { ctx.logger?.warn?.('[expert-cards] WORKER_ENDED '+role+' '+String(err.message)); } catch {}
-        });
-        created.push(id);
-      } catch (err) {
-        failed.push({role,error:String(err.message)});
-        try { ctx.logger?.warn?.('[expert-cards] WORKER_SPAWN_FAILED '+role+' '+String(err.message)); } catch {}
-      } finally { reserved.delete(id); }
-    };
-
-    // ① 总计子代理：root 的直系子会话（面板上就是那个"总计子代理"节点）
-    if (!s.workers.planner) await spawn('planner',rootAgent,2);
-    // ② 三个 L2：挂在那一个总计子代理下面
-    const planner=workerOf(s.workers.planner);
-    if (!planner) {
-      failed.push({role:'l2',error:'EXPERT_WORKER_UNAVAILABLE (planner)'});
-    } else {
-      for (const role of TOPOLOGY.slice(1)) {
-        if (s.workers[role]) continue;
-        await spawn(role,planner,1);
-      }
-    }
-    if (failed.length) {
-      s.lastError='EXPERT_TOPOLOGY_INCOMPLETE: '+failed.map(x=>x.role+': '+x.error).join('; ');
-      save(s);
-    }
-    return {created,failed};
+    const rows=await ctx.subagents.listDescendants?.(state.root);
+    const matches=(Array.isArray(rows) ? rows : []).filter(row=>{
+      const workerId=row.id ?? row.sessionId;
+      return !Object.values(state.workers).includes(workerId) &&
+        actorOf(workerOf(workerId))?.parent===parentId &&
+        [PROJECT_ROLE_LABEL[role],...EXISTING_LABELS[role]].includes(row.label ?? row.name);
+    });
+    check(matches.length<=1,'PROJECT_WORKER_AMBIGUOUS: '+role);
+    return matches[0]?.id ?? matches[0]?.sessionId;
   }
 
   async function dispatch(s) {
-    // ══ 【2026-12-10 · BUG-001 修复】入口统一判空 + 自恢复 ══════════════════
-    // 现场（task 20261210_184402_F9990C1E）：s.phase='dispatch_failed'、
-    //   active 存在但 pendingClose 为空，而 s.pendingSupply 则指向一个已经消失的
-    //   active —— dispatch 一进来就读 s.active.worker，undefined 直接抛 TypeError，
-    //   于是再次 action=dispatch 永远返回同一状态 = 不可自恢复死锁。
-    // 口径：pendingSupply / pendingClose 都必须先确认 active 存在；
-    //   缺失时【清掉孤儿字段并回到可派发状态】，而不是继续抛。
-    // pendingSupply 必须绑着一个活着的 active；缺了就是孤儿，清掉它继续。
-    // ⚠️ 不要在 pendingClose 上做同样的事：submit/archive 之后 s.active 本来
-    //   就会被删掉，但 pendingClose 仍要正常走 close() —— 那是【关闭阶段】的
-    //   合法流程，不是孤儿状态。
     if (s.pendingSupply && !s.active) {
       delete s.pendingSupply;
       delete s.lastError;
@@ -277,6 +146,9 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       const worker=workerOf(s.active.worker);
       check(worker,'EXPERT_WORKER_UNAVAILABLE');
       memory().supply(worker,s.active.identity,s.pendingSupply);
+      const merged=new Map(s.active.dependencies.map(item=>[item.name,item]));
+      for (const item of s.pendingSupply) merged.set(item.name,item);
+      s.active.dependencies=[...merged.values()];
       await ctx.subagents.prompt({requestId:randomUUID(),childSessionId:s.active.worker,delivery:'steer',
         content:[{type:'text',text:'当前步已补齐真人确认的输入。'}]},AbortSignal.timeout(15_000));
       delete s.pendingSupply;
@@ -295,7 +167,12 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       if (identity.stepId==='1.1') {
         s.phase='startup_review';
         s.question=question('startup',[{key:'startup',options:['批准','退回'],
-          question:'请确认已列出的功能、边界、实际工况、验收要求和交付深度，是否按这份需求基线开工？'}],true);
+          question:'请确认已列出的功能、边界、实际工况、验收要求和交付深度，是否按这份需求基线开工？'}]);
+      }
+      if (identity.cardId==='route-options') {
+        s.pendingRoute='screen';
+      } else if (identity.cardId==='route-screen') {
+        s.pendingRoute='decision';
       }
       if (identity.cardId==='final-review') {
         if (s.independentReview.parameters.verdict==='pass') askFinal(s);
@@ -306,29 +183,43 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     }
     if (s.phase==='dispatch_failed' && s.active) {
       const {role,identity,packet,dependencies}=s.active;
-      if (!s.workers[role]) await ensureTopology(s);
+
       return startStep(s,role,identity,packet,dependencies);
     }
-    if (s.question || s.active || !s.cards.length || s.approval ||
-        (project(s) && ['returned','startup_review'].includes(s.phase))) return;
-    const card=s.cards.find(c=>!Object.hasOwn(s.results,c.id));
+    if (s.pendingRoute && !s.active && !s.question) return startRoute(s);
+    if (s.question || s.active || !s.cards.length || s.approval || ['returned','startup_review'].includes(s.phase)) return;
+    const remaining=s.cards.filter(c=>!Object.hasOwn(s.results,c.id));
+    const ready=remaining.filter(c=>c.dependencies.every(d=>s.results[d.cardId]));
+    const card=ready.find(c=>[...c.inputs,...(s.additionalInputs?.[c.id] ?? [])].every(f=>
+      f.required===false || Object.hasOwn(s.baseline.inputs,f.key))) ?? ready[0];
+    check(card || !remaining.length,'CARD_DEPENDENCY_UNRESOLVED');
     if (!card) {
       s.phase='ready_for_review'; delete s.lastError; save(s);
-      if (project(s)) await beginReview(s,s.results['dsh-cad-handoff'].parameters.rooms.value);
+      await beginReview(s,s.results['dsh-cad-handoff'].parameters.rooms.value);
       return;
     }
-    const missing=card.inputs.filter(f=>f.required!==false && !Object.hasOwn(s.baseline.inputs,f.key));
+    if (card.id==='dsh-cad-handoff' && s.cardPlan) {
+      if (s.cardPlan.questions.length) return askBranch(s);
+      if (s.cardPlan.pending.length) {
+        s.phase='returned';
+        s.lastError='CARD_BRANCH_UNRESOLVED: '+s.cardPlan.pending.map(r=>r.id+' '+r.why).join('；');
+        save(s);
+        informRoot(s);
+        return;
+      }
+    }
+    const declaredInputs=[...card.inputs,...(s.additionalInputs?.[card.id] ?? [])];
+    const missing=declaredInputs.filter(f=>f.required!==false && !Object.hasOwn(s.baseline.inputs,f.key));
     if (missing.length) {
       s.phase='blocked';
-      s.question=question('input',missing.map(f=>({key:f.key,
-        question:card.problem+'。'+f.question+(f.unit==='text' ? '' : ' 单位 '+f.unit+'。')})),project(s));
+      s.question=inputQuestions(missing,card.problem+'。');
       s.inputFields=missing;
       save(s); return;
     }
     const identity=cardKey(s,card);
-    const inputs=Object.fromEntries(card.inputs.filter(f=>Object.hasOwn(s.baseline.inputs,f.key))
+    const inputs=Object.fromEntries(declaredInputs.filter(f=>Object.hasOwn(s.baseline.inputs,f.key))
       .map(f=>[f.key,s.baseline.inputs[f.key]]));
-    if (project(s)) for (const f of card.inputs.filter(x=>Object.hasOwn(inputs,x.key))) {
+    for (const f of declaredInputs.filter(x=>Object.hasOwn(inputs,x.key))) {
       measured(inputs[f.key].value,inputs[f.key].unit,f);
     }
     const dependencies=card.dependencies.map(d=>{
@@ -340,61 +231,57 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         source:keyOf(s,d.cardId,result.identity.stepId)};
     });
     await startStep(s,card.role,identity,{problem:card.problem,method:card.method,source:card.source,
-      ...(project(s) ? {role:card.role,
-        instructions:card.role==='knowledge'
-          ? '用 web_search 核对适用标准或原厂规格。basis 写原始出处 URL，calculations 说明适用型号、版本和限制，证据不足请追问。'
-          : card.role==='review' ? '仅完成本次耦合参数影响或候选比较，列明假设和敏感性。设计岗位负责最终选值。'
-          : card.id==='dsh-cad-handoff' ? '输出 cadSpec 和 rooms。rooms 为数组，元素字段 name/type/parts/why/depends_on，type 为 structural/transmission/housing/support/spring/thermal/corrosion。二者均用 {value:对象或数组,unit:"1"} 包装。'
-          : '按规定的字段提交实际数值、单位、来源和校核。缺已声明的真人输入时 request({keys})；遇资料或复杂耦合缺口时可 support({reason,problem,method,inputs,outputs,dependencies,checks})。'}
-        : {}),
-      templateRevision:card.revision,checks:card.checks,outputs:card.outputs,inputs,
-      inputFields:card.inputs,dependencyArchives:card.dependencies.map(d=>({
+      ...taskMaterial(card),
+      ...(card.id==='dsh-cad-handoff' && s.chosenCards?.length ? {parameterBindings:bindingsFor(s),
+        bindingRule:'逐一使用所给参数，part 必须对应 parts[].id。assembly 表示装配级参数。'} : {}),
+      role:card.role,rule:card.rule,correction:s.rework?.[card.id],
+      instructions:card.rule==='spurDistance' ? '按 formulaSource 原表和 calculationScope 代入，提交一个中心距结果及独立复核记录。'
+        : card.role==='programmer'
+        ? '按规则及所列顺序计算，先取 inputs 再取 dependencies。仅允许 convert、sum、difference（第一项减第二项）。'
+        : card.role==='analyst' ? '比较同一指标的两个结果，输出第二项减第一项的差值。若还有一对对应自变量，说明变化影响，插件校验斜率。'
+        : card.id==='dsh-cad-handoff' ? '输出 cadSpec 和 rooms。cadSpec 含 parts[{id,geometry,materialOrModel,dimensions:[{name,value,unit,basis}]}] 和 placement[{part,to,datum,position_mm,rotation_deg}]。rooms 为数组，元素字段 name/type/parts/why/depends_on，type 为 structural/transmission/housing/support/spring/thermal/corrosion。二者均用 {value:对象或数组,unit:"1"} 包装。'
+        : '结合确认输入、计算和比较结果选型，另提交顶层 recommendation 说明推荐方案和取舍。缺关键事实用 request({fields:[{key,unit,question}]})，缺前置任务用 support({reason}) 转总控。',
+      format:'parameters 每个输出为 {value,unit}，checks 每项为 {id,passed:true,evidence}。',
+      checks:card.checks,outputs:card.outputs,inputs,
+      inputFields:declaredInputs,dependencyArchives:card.dependencies.map(d=>({
         cardId:d.cardId,field:d.field,computedAtVersion:s.results[d.cardId].identity.baselineVersion
       }))},dependencies);
   }
 
   async function startStep(s,role,identity,packet,dependencies) {
-    const previous=s.workers[role];
-    if (project(s) && !previous) {
-      s.active={identity,role,packet,dependencies};
-      s.phase='dispatch_failed';
-      s.lastError ??= 'PROJECT_WORKER_UNAVAILABLE: '+role;
-      save(s); return;
-    }
-    const worker=previous ?? randomUUID();
-    s.workers[role]=worker;
-    s.active={identity,worker,role,packet,dependencies};
+    s.active={identity,role,packet,dependencies};
     s.phase=identity.cardId==='final-review' ? 'independent_review' : 'solving';
     delete s.lastError;
-    save(s);
     try {
-      const agent=workerOf(worker);
-      if (agent) {
-        if (!project(s) || !memory().isActive?.(agent,identity)) activate(s,agent);
+      const parentId=role==='planner' ? s.root : s.workers.planner;
+      const parent=workerOf(parentId);
+      check(parent && TOPOLOGY.includes(role),'PROJECT_PARENT_UNAVAILABLE: '+role);
+      const previous=await existingWorker(s,role,parentId);
+      const worker=previous ?? randomUUID();
+      s.active.worker=worker;
+      save(s);
+      if (previous) {
+        s.workers[role]=worker;
+        save(s);
+        const agent=workerOf(worker);
+        if (!memory().isActive?.(agent,identity)) activate(s,agent);
         else workerTasks.set(worker,s.taskId);
         if (typeof agent.followup==='function') await agent.followup(message('处理当前分析任务 '+identity.stepId));
         else await ctx.subagents.prompt({requestId:randomUUID(),childSessionId:worker,delivery:'steer',
           content:[{type:'text',text:'处理当前分析任务 '+identity.stepId}]},AbortSignal.timeout(15_000));
       } else {
-        check(!previous,'EXPERT_WORKER_UNAVAILABLE');
-        // ══ 【2026-12-10 · BUG-001 修复】形状必须与 ensureTopology 处一致 ══════
-        // 这里原来写 reserved.set(worker, s) —— 存的是裸任务对象；而
-        // agent/created 监听器统一按 {s, enrollOnly} 解包，于是 pending.s
-        // 变成 undefined，activate(undefined,...) 里读 s.active 就抛
-        //   Cannot read properties of undefined (reading 'active')
-        // 这就是本次 dispatch_failed 的直接根因。
         reserved.set(worker,{s});
         try {
-          const handle=await ctx.subagents.startActivation({provider:'fork',
-            label:project(s) ? PROJECT_ROLE_LABEL[role] : '专家卡 '+role,
-            childId:worker,parent:workerOf(s.workers.planner) ?? ctx.agents.get(s.root),maxDepth:1,delivery:'caller',
+          const handle=await ctx.subagents.startActivation({provider:'fork',label:PROJECT_ROLE_LABEL[role],
+            childId:worker,parent,maxDepth:role==='planner' ? 2 : 1,delivery:'caller',
             signal:AbortSignal.timeout(15_000),prompt:[{type:'text',text:'处理已发放的本步任务包。'}]});
           check(handle.childId===worker && workerTasks.get(worker)===s.taskId,'EXPERT_WORKER_NOT_ENROLLED');
+          s.workers[role]=worker;
+          save(s);
           Promise.resolve(handle.result).catch(err=>ctx.logger?.warn?.(String(err.message)));
         } finally { reserved.delete(worker); }
       }
     } catch (err) {
-      // The host may have accepted activation before reporting failure. Keep its identity for diagnosis.
       s.lastError=String(err.message); s.phase='dispatch_failed'; save(s);
     }
   }
@@ -410,13 +297,17 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     const name=join(directory,archiveId);
     const parameters=data.parameters;
     const result={identity,parameters,checks:data.checks,basis:data.basis,unresolved:data.unresolved,
-      ...(project(s) ? {worker, ...(kind ? {kind} : {})} : {})};
+      worker,role:s.active.role,recommendation:data.recommendation,sensitivity:data.sensitivity,kind,
+      ...(data.boundParameters ? {boundParameters:data.boundParameters} : {})};
     const receipt={
       result:persist(name+'.result.json',result),
       calculations:persist(name+'.calculations.json',{identity,worker,calculations:data.calculations})
     };
-    if (project(s)) (s.history ??= []).push({archiveId,identity,worker,receipt});
+    (s.history ??= []).push({archiveId,identity,worker,receipt});
     if (identity.stepId==='1.1') s.baselineAssessment={...result,receipt};
+    else if (identity.cardId==='route-options') s.routeOptions={...result,receipt};
+    else if (identity.cardId==='route-screen') s.routeScreen={...result,receipt};
+    else if (identity.cardId==='route') s.route={...result,receipt};
     else if (identity.cardId==='final-review') s.independentReview={...result,receipt};
     else if (kind==='support') (s.referrals ??= []).push({...result,receipt});
     else s.results[identity.cardId]={...result,receipt};
@@ -427,80 +318,147 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
   }
 
   async function startBaseline(s) {
-    await startStep(s,'review',keyOf(s,'baseline','1.1'),{
-      problem:'独立阅读真人原始需求，查明功能、设计边界、实际工况和可以执行的验收要求。',
-      originalRequirement:s.baseline.requirement, depthHint:s.baseline.depth,
-      correction:s.baseline.correction, confirmedInputs:s.baseline.inputs,
-      instructions:'任何会影响实际性能、规格或尺寸的关键缺项先 request({fields:[{key,unit,question,min?,max?}]})，等待主对话真人答复。勿代填。勿机械凑题。提交 parameters:{functions:string[],boundaries:string[],operatingConditions:string[],acceptance:string[],depth:string,problems:[{id,problem,method,inputs:[{key,unit,question,min?,max?}],outputs:[{key,unit,min?,max?}],dependencies:[{cardId,field,unit}],checks:[{id,criterion}]}]}。已由原需求明确的事实写入基线。待求解题目只覆盖本机实际决策，已明确的数值注明出处。'
+    await startStep(s,'planner',keyOf(s,'baseline','1.1'),{
+      profileFormat:'parameters.profile 填数组 [{key,value,state,origin,evidence}]，value 为原文或简述字符串。key 覆盖 object、function、action、conditions、limits、acceptance、keywords。插件写入当前版本。不要在基线中选卡。',
+      problem:'只核实功能、工况、边界约束和验收前提，按影响分层提问。',
+      originalRequirement:s.baseline.requirement,depthHint:s.baseline.depth,
+      correction:s.baseline.correction,confirmedInputs:s.baseline.inputs,
+      instructions:'本步禁止选型和拆设计题。缺关键前提用 request({group,fields:[{key,unit,question,min?,max?}]})，group 取 functions、operatingConditions、boundaries、acceptance。是非题 unit 用 yes-no。submit 的 parameters 含 functions、operatingConditions、boundaries、acceptance 四个字符串数组、depth 字符串及 profile。若涉及齿轮轴毂，与本项目相关的条件用以下键以便复用。',conditionKeys:selectionFields
+    },[]);
+  }
+
+  function askBranch(s) {
+    const missing=s.cardPlan.questions.filter(f=>!Object.hasOwn(s.baseline.inputs,f.key));
+    if (!missing.length) {
+      check(s.cardPlan.questions.every(f=>s.baseline.inputs[f.key].unit==='yes-no' && s.baseline.inputs[f.key].source?.messageId && ['是','否'].includes(s.baseline.inputs[f.key].value)),'CARD_CONDITION_UNIT_INVALID');
+      invalidate(s,[]);
+      s.pendingRoute=true;
+      return startRoute(s);
+    }
+    s.inputFields=missing;
+    s.question=inputQuestions(s.inputFields);
+    s.waitingForBranch=true;
+    s.phase='blocked';
+    delete s.pendingRoute;
+    save(s);
+    informRoot(s);
+  }
+
+  async function startRoute(s) {
+    check(s.startupApproval && s.baseline.frozen,'PROJECT_BASELINE_NOT_APPROVED');
+    const round=s.pendingRoute;
+    if (s.libraryVersion && round===true) {
+      s.cardPlan=decide({...s.baseline.frozen,inputs:s.baseline.inputs});
+      delete s.chosenCards;
+      delete s.routeOptions;
+      delete s.routeScreen;
+    }
+    const plan=s.cardPlan;
+    delete s.pendingRoute;
+    if (plan?.questions.length && !plan.selected.length) return askBranch(s);
+    if (plan?.pending.length && !plan.questions.length && !plan.selected.length) {
+      s.phase='returned';
+      s.lastError='CARD_BRANCH_UNRESOLVED: '+plan.pending.map(r=>r.why).join('；');
+      save(s);
+      informRoot(s);
+      return;
+    }
+    if (plan?.alternatives.length && round!=='decision') {
+      const screening=round==='screen';
+      return startStep(s,screening?'design':'planner',
+        keyOf(s,screening?'route-screen':'route-options',screening?'2.1.screen':'2.1.options'),{
+          baseline:s.baseline.frozen,confirmedInputs:s.baseline.inputs,
+          options:screening?s.routeOptions.parameters.options:plan.alternatives,
+          ...(screening ? {structureCard:fullCard('V3-L01-006')} : {}),
+          instructions:screening
+            ? '逐个审结构和遗漏。提交 parameters:{assessments:[{id,structure,omissions,feasibility,verdict:"可行|排除|待核"}],requests:[{kind:"补卡|排卡|替代",target,reason}]}。'
+            : '为候选组合提出结构与接口，尚未定案。提交 parameters:{options:[{id,structure,interfaces}]}，覆盖全部可选路线。'
+        },[]);
+    }
+    await startStep(s,'planner',keyOf(s,'route','2.1'),{
+      ...(plan ? {cardPlan:plan,cardRules:taskHelp,designReview:s.routeScreen?.parameters,
+        retained:s.cards.filter(c=>s.results[c.id]).map(c=>({problem:c,completedAt:s.results[c.id].identity.baselineVersion})),
+        reuse:'不受变更影响的已完成题沿用原定义和依赖，避免重复派工。',
+        calculationExtension:plan.straight==='是' ? '标准直齿另可用 programmer rule=spurDistance。inputs 依次为 z1、z2，单位 1，唯一依赖 V2-H01-003.module，单位 mm。一个输出 center，单位 mm，交由本路线几何设计题消费。' : undefined,
+        alternatives:s.routeOptions?.parameters.options,
+        decision:plan.alternatives.length ? 'parameters.choice={id,reason,dispositions:[{target,reason}]}，仅选设计已审可行的一条。' : '唯一适用路线直接采用。'} : {}),
+      problem:'按已确认的工程前提编排求解任务和显式依赖。只安排需要的角色。',
+      baseline:s.baseline.frozen,confirmedInputs:s.baseline.inputs,request:s.routeRequest,
+      instructions:'提交 parameters:{problems:[{id,role,problem,method,inputs:[{key,unit,question,min?,max?}],outputs:[{key,unit,min?,max?}],dependencies:[{cardId,field,unit}],checks:[{id,criterion}]}]}。id 用字母开头的英文标识。design 负责实际取舍，至少一个设计题。programmer 按 rule:convert、sum、difference 或本包明确给出的 calculationExtension 计算一个输出，依次取 inputs 和 dependencies。analyst 仅在有两个同字段同单位的可比结果时启用，依赖顺序为指标 A、B，可再带同两方案的自变量 A、B。输出一个同单位差值。缺关键条件用 request({group,fields})，勿猜。CAD 汇总由插件追加。'
     },[]);
   }
 
   function requestSupport(s,data) {
-    const current=s.cards.find(c=>c.id===s.active.identity.cardId);
-    check(s.active.role==='design' && current,
-      'PROJECT_SUPPORT_REQUIRES_DESIGN_STEP');
-    const research=researchReasons.includes(data.reason);
-    check(research || comparisonReasons.includes(data.reason),'PROJECT_SUPPORT_REASON_INVALID');
-    const role=research ? 'knowledge' : 'review';
-    check(!s.cards.some(c=>c.supportFor===current.id && c.role===role) &&
-      (research || !s.cards.some(c=>c.role==='review')), 'PROJECT_SUPPORT_LIMIT');
-    const support=problem({...data,id:'support-'+randomUUID()});
-    for (const d of support.dependencies) {
-      check(current.dependencies.some(known=>known.cardId===d.cardId && known.field===d.field && known.unit===d.unit),
-        'PROJECT_SUPPORT_DEPENDENCY_NOT_AVAILABLE');
-    }
-    for (const f of support.inputs) {
-      const declared=s.cards.flatMap(c=>c.inputs).find(x=>x.key===f.key);
-      const confirmed=s.baseline.inputs[f.key];
-      check((!declared || declared.unit===f.unit) && (!confirmed || confirmed.unit===f.unit),
-        'PROJECT_INPUT_UNIT_CONFLICT: '+f.key);
-    }
-    Object.assign(support,{role,supportFor:current.id,source:data.reason});
-    s.cards.splice(s.cards.indexOf(current),0,support);
-    current.dependencies.push(...support.outputs.map(out=>({cardId:support.id,field:out.key,unit:out.unit})));
-    archive(s,{parameters:{target:current.id,support:support.id,reason:data.reason},checks:[],
-      calculations:data.problem,basis:[data.reason],unresolved:[]},'support');
+    const current=s.cards.find(item=>item.id===s.active.identity.cardId);
+    check(current && text(data.reason) && data.reason.length<=1200,'PROJECT_SUPPORT_REASON_INVALID');
+    check(!s.referrals?.some(item=>item.parameters.target===current.id),'PROJECT_SUPPORT_LIMIT');
+    s.routeRequest={target:current.id,reason:data.reason};
+    s.pendingRoute=true;
+    invalidate(s,[current.id]);
+    archive(s,{parameters:s.routeRequest,checks:[],calculations:data.reason,
+      basis:['当前步骤提出的前置缺口'],unresolved:[]},'support');
   }
 
   function submit(s,data) {
+    check(data.evidenceStatus===undefined || data.evidenceStatus==='verified','PROJECT_REFERENCE_ONLY');
+    delete data.sensitivity;
+    delete data.boundParameters;
+    if (s.active.role!=='design') delete data.recommendation;
     if (s.active.identity.stepId==='1.1') {
-      if (project(s)) {
-        const {plan,...facts}=baselinePlan(data.parameters,s.baseline.inputs);
-        s.candidates=orderProblems(plan);
-        s.baseline.proposed={...facts,inputs:{...s.baseline.inputs}};
-        data.parameters={...s.baseline.proposed,problems:plan};
-      } else check(text(data.parameters?.assessment),'EXPERT_BASELINE_ASSESSMENT_REQUIRED');
-    } else if (s.active.identity.cardId==='final-review' && project(s)) {
+      const summary=requirements(data.parameters);
+      if (s.libraryVersion) summary.profile=baselineProfile(data.parameters,s.baseline,s.baselineVersion);
+      s.baseline.proposed={...summary,inputs:{...s.baseline.inputs}};
+      data.parameters=s.baseline.proposed;
+    } else if (s.active.identity.cardId==='route-options') {
+      data.parameters={options:proposals(s.cardPlan,data.parameters?.options)};
+    } else if (s.active.identity.cardId==='route-screen') {
+      data.parameters=examine(s.cardPlan,data.parameters);
+    } else if (s.active.identity.cardId==='route') {
+      check(s.active.role==='planner' && s.startupApproval,'PROJECT_ROUTE_CONTROLLER_REQUIRED');
+      const problems=routePlan(data.parameters?.problems,s.baseline.inputs);
+      if(s.cardPlan) s.chosenCards=bindPlan(s.cardPlan,s.routeScreen?.parameters,data.parameters,problems);
+      const plan=orderProblems(problems);
+      const previous=new Map(s.cards.map(item=>[item.id,item]));
+      const changed=new Set(plan.filter(item=>JSON.stringify(previous.get(item.id))!==JSON.stringify(item)).map(item=>item.id));
+      for (const task of plan) if (task.dependencies.some(dep=>changed.has(dep.cardId))) changed.add(task.id);
+      s.results=Object.fromEntries(plan.filter(item=>!changed.has(item.id) && s.results[item.id])
+        .map(item=>[item.id,s.results[item.id]]));
+      s.cards=plan;
+      data.parameters={problems:plan,...(s.cardPlan ? {selected:s.chosenCards,excluded:s.cardPlan.excluded,
+        pending:s.cardPlan.pending,choice:data.parameters.choice,screen:s.routeScreen?.receipt.result.sha256} : {})};
+      delete s.routeRequest;
+    } else if (s.active.identity.cardId==='final-review') {
       const {verdict,findings,issues}=data.parameters ?? {};
       check(['pass','return'].includes(verdict) && findings && reviewAreas.every(area=>text(findings[area])) &&
         Array.isArray(issues) && (verdict==='pass' ? !issues.length : issues.length &&
           issues.every(i=>s.cards.some(c=>c.id===i?.problemId) && text(i.reason))),
         'PROJECT_INDEPENDENT_REVIEW_INVALID');
-      data.parameters={digest:s.handoff.digest,verdict,findings,issues};
+      data.parameters={digest:s.handoff.digest,verdict,findings,issues,approvedVersion:s.handoff};
     } else {
       const card=s.cards.find(c=>c.id===s.active.identity.cardId);
       check(data.parameters && Object.keys(data.parameters).length===card.outputs.length,'EXPERT_OUTPUT_FIELDS');
       for (const f of card.outputs) {
         const row=Object.hasOwn(data.parameters,f.key) && data.parameters[f.key];
         const value=row?.value;
-        if (project(s) && !['cadSpec','rooms'].includes(f.key)) {
+        if (!['cadSpec','rooms'].includes(f.key)) {
           check(row && text(row.unit),'PROJECT_OUTPUT_MISSING: '+f.key);
           data.parameters[f.key]={value:measured(value,row.unit,f),unit:f.unit};
         } else {
           check(row?.unit===f.unit && (text(value)||Number.isFinite(value)||f.key==='cadSpec'||f.key==='rooms'),
             'EXPERT_OUTPUT_INVALID: '+f.key);
-          if (f.key==='cadSpec') checkCadSpec(value);
-          if (project(s) && f.key==='rooms') validateRooms(data.parameters.cadSpec?.value,value);
+          if (f.key==='cadSpec') {
+            checkCadSpec(value);
+            for (const b of bindingsFor(s)) check(b.part==='assembly' || value.parts.some(p=>p.id===b.part),
+              'CARD_BINDING_PART_UNKNOWN: '+b.part);
+          }
+          if (f.key==='rooms') validateRooms(data.parameters.cadSpec?.value,value);
         }
       }
       check(Array.isArray(data.checks) && data.checks.length===card.checks.length && card.checks.every(k=>
         data.checks.some(row=>row.id===k.id && row.passed===true && text(row.evidence))),
         'EXPERT_CARD_CHECK_FAILED');
-      if (project(s) && card.role==='knowledge') {
-        check(Array.isArray(data.basis) && data.basis.some(b=>/https?:\/\/[^\s]+/i.test(b)) &&
-          memory().usedTool?.(workerOf(s.active.worker),s.active.identity,'web_search'),
-          'PROJECT_KNOWLEDGE_WEB_EVIDENCE_REQUIRED');
-      }
+      if (card.id!=='dsh-cad-handoff') verifyResult(card,s.active,data);
+      if (card.expertCard) data.boundParameters=bindParameters(card,s.active,s.baseline,data);
     }
     archive(s,data);
   }
@@ -528,6 +486,10 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       && cad.parts.every(p=>parts.includes(p.id)), 'EXPERT_ROOM_PARTS_MISMATCH');
   }
 
+  function bindingsFor(s) {
+    return (s.chosenCards ?? []).flatMap(c=>Object.values(s.results[c.id].boundParameters));
+  }
+
   async function beginReview(s,rooms) {
     check(s.phase==='ready_for_review' && completed(s)===s.cards.length,'EXPERT_RESULTS_INCOMPLETE');
     const cad=s.cards.map(c=>s.results[c.id].parameters.cadSpec?.value).filter(Boolean);
@@ -536,26 +498,24 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     validateRooms(cad[0],rooms);
     const index=s.cards.map(c=>({id:c.id,result:s.results[c.id].receipt.result.sha256,
       calculations:s.results[c.id].receipt.calculations.sha256}));
-    const handoff={cadSpec:cad[0],rooms,index,baselineVersion:s.baselineVersion};
+    if (s.cardPlan) assertComplete(s.cardPlan);
+    const handoff={cadSpec:cad[0],rooms,index,baselineVersion:s.baselineVersion,
+      ...(s.chosenCards?.length ? {parameterBindings:bindingsFor(s)} : {}),
+      route:s.route.receipt.result.sha256,baseline:s.startupApproval.result};
     const digest=sha(JSON.stringify(handoff));
     s.handoff={...handoff,digest};
-    if (project(s)) {
-      check(s.startupApproval?.reviewer===s.workers.review,'PROJECT_SAME_REVIEWER_REQUIRED');
-      const evidence=s.cards.map(c=>({id:c.id,problem:c.problem,
-        ...Object.fromEntries(['parameters','checks','basis'].map(k=>[k,s.results[c.id][k]]))}));
-      await startStep(s,'review',keyOf(s,'final-review','3.1'),{problem:'独立核对当前版本是否达到冻结基线',
-        frozenBaseline:s.baseline.frozen, confirmedInputs:s.baseline.inputs, evidence,
-        instructions:'逐项说明功能、内部机构、现实波动、供应商互换（不适用须说明理由）。parameters 提交 {verdict:"pass"或"return",findings:{function,mechanism,variation,interchangeability},issues:[{problemId,reason}]}。不合格则指明应重算的问题，自己不要代改设计。'},[]);
-      return;
-    }
-    askFinal(s);
-    save(s);
+    check(s.startupApproval?.planner===s.workers.planner,'PROJECT_CONTROLLER_REQUIRED');
+    const evidence=s.cards.map(c=>({id:c.id,problem:c.problem,
+      ...Object.fromEntries(['parameters','checks','basis','recommendation','sensitivity','boundParameters'].map(k=>[k,s.results[c.id][k]]))}));
+    await startStep(s,'review',keyOf(s,'final-review','3.1'),{problem:'独立核对当前版本是否达到冻结基线',
+      frozenBaseline:s.baseline.frozen, confirmedInputs:s.baseline.inputs, evidence,
+      instructions:'独立复核功能、性能、风险和接口，覆盖内部机构、现实波动与供应商互换。parameters 提交 {verdict:"pass"或"return",findings:{function,performance,risk,interfaces},issues:[{problemId,reason}]}。不合格则指明应重算的问题，自己不要代改设计。'},[]);
   }
 
   function askFinal(s) {
     s.question=question('final',[{key:'final',options:['批准','退回'],
       question:'审核设计版本 '+s.baselineVersion+' / '+s.handoff.digest+
-        (project(s) ? '。请核对独立复核意见和建模规格后选择批准或退回。' : '。逐卡查看记录后选择批准或退回。')}],project(s));
+        '。请核对独立复核意见和建模规格后选择批准或退回。'}]);
     s.phase='final_review';
   }
 
@@ -571,15 +531,14 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       check(['批准','退回'].includes(answers.startup),'PROJECT_STARTUP_VERDICT_REQUIRED');
       if (answers.startup==='退回') {
         s.question=question('startup_correction',[{key:'correction',
-          question:'需求基线有哪些错误或缺漏？请提供会影响设计的实际条件。'}],true);
+          question:'需求基线有哪些错误或缺漏？请提供会影响设计的实际条件。'}]);
         save(s); return;
       }
-      s.cards=s.candidates;
-      s.candidates=[];
+      s.pendingRoute=true;
       s.baseline.frozen={...s.baseline.proposed,requirement:s.baseline.requirement};
       s.baseline.depth=s.baseline.frozen.depth;
       delete s.baseline.proposed;
-      s.startupApproval={messageId,question:q.items[0].id,actor:s.root,reviewer:s.workers.review,
+      s.startupApproval={messageId,question:q.items[0].id,actor:s.root,planner:s.workers.planner,
         result:s.baselineAssessment.receipt.result.sha256};
       s.phase='solving';
     } else if (q.kind==='startup_correction') {
@@ -592,7 +551,7 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     } else if (q.kind==='final') {
       check(['批准','退回'].includes(answers.final),'EXPERT_REVIEW_VERDICT_REQUIRED');
       if (answers.final==='批准') {
-        check(!project(s) || (s.independentReview?.worker===s.startupApproval?.reviewer &&
+        check((s.independentReview?.worker===s.workers.review && s.workers.review!==s.workers.planner &&
           s.independentReview.parameters.verdict==='pass' && s.independentReview.parameters.digest===s.handoff.digest),
           'PROJECT_INDEPENDENT_REVIEW_REQUIRED');
         s.approval={messageId,question:q.items[0].id,actor:s.root,digest:s.handoff.digest};
@@ -600,16 +559,47 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       } else s.phase='returned';
       save(s); return;
     } else {
-      for (const f of s.inputFields) s.baseline.inputs[f.key]={
+      const unknown=s.inputFields.filter(item=>item.unit==='yes-no' && answers[item.key]==='未知');
+      const deferred=unknown.filter(f=>s.active?.identity.stepId==='1.1' && Object.hasOwn(selectionFields,f.key));
+      for (const f of s.inputFields.filter(item=>!unknown.includes(item))) s.baseline.inputs[f.key]={
         value:userValue(answers[f.key],f),
-        unit:f.unit,source:{messageId,questionId:q.items.find(item=>item.key===f.key).id},
+        unit:f.unit,group:f.group,question:f.question,source:{messageId,questionId:q.items.find(item=>item.key===f.key).id},
         baselineVersion:s.baselineVersion
       };
+      if (deferred.length) {
+        s.baseline.deferred=deferred.map(f=>({key:f.key,state:'未知',messageId}));
+      }
+      const retry=unknown.filter(item=>!deferred.includes(item));
+      if (retry.length) {
+        s.inputFields=retry;
+        s.question=inputQuestions(retry,'该条件仍未知，请核实后确认。');
+        save(s); return;
+      }
       delete s.inputFields;
+      if (s.waitingForBranch) {
+        delete s.waitingForBranch;
+        invalidate(s,[]);
+        s.pendingRoute=true;
+        save(s);
+        return dispatch(s);
+      }
+      if (s.reconfirm) {
+        delete s.reconfirm;
+        await startBaseline(s); return;
+      }
       if (s.active) {
-        s.pendingSupply=Object.entries(s.baseline.inputs).filter(([,v])=>v.source.messageId===messageId)
+        s.pendingSupply=Object.entries(s.baseline.inputs).filter(([name])=>s.active.requestKeys?.includes(name))
           .map(([name,v])=>({name,value:v.value,unit:v.unit,status:'human-confirmed',
-            source:keyOf(s,'baseline','1.1')}));
+            source:s.active.identity}));
+        delete s.active.requestKeys;
+        if (deferred.length && !s.pendingSupply.length) {
+          delete s.pendingSupply;
+          s.phase='solving';
+          save(s);
+          await ctx.subagents.prompt({requestId:randomUUID(),childSessionId:s.active.worker,delivery:'steer',
+            content:[{type:'text',text:'本步分支条件仍未知。只整理基线，2.1 继续独立分支。'}]},AbortSignal.timeout(15_000));
+          return;
+        }
         save(s);
         await dispatch(s); return;
       }
@@ -647,20 +637,6 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       check(data && typeof data==='object' && !Array.isArray(data),'EXPERT_DATA_JSON_INVALID');
       if (!s) {
         check(root && action==='start','EXPERT_TASK_NOT_STARTED');
-        // ══ 【2026-12-10 · BUG-001 死锁修复】requirementMessageId 不能再"精确匹配"══
-        // 现场（机械臂测试）：门禁第 3 步要求走专家卡，主对话调 start 却永远拿不到
-        //   requirementMessageId —— 消息 id 只存在于宿主内存（agent.session.deriveMessages），
-        //   而主对话可用的工具里【没有任何一个能读它】，会话落盘的 json 也只有 turnOutline。
-        //   于是 start 必然 EXPERT_BASELINE_REQUIRED，整个分析起不来 = 死锁。
-        //
-        // 这不是新问题：旧的七阶段 attach 在会话 c9c2fd56 就踩过同一坑，当时的修法是
-        //   「空数组/无效项 → 退回最近一条真人原文；仍找不到就把可选清单列进错误里」。
-        //   专家卡这条路径当时没继承那段修复，现在补齐，口径完全一致：
-        //     · 显式给了 id 且能对上 → 用那一条（保持可追溯，不改变原语义）；
-        //     · 没给 / 给了空串 / 给了对不上的 id → 退回【最近一条 source==='user' 的真人原文】；
-        //     · 一条真人原文都没有 → 报错里列出最近 8 条可采集记录（id + 预览）供选择。
-        //   ⚠️ 准入条件【没有放宽】：仍然只认 source==='user'（模型自拟的文本永远进不来）。
-        //      变的只是"指定哪一条"的容错，不是"能不能伪造"。
         const all = userMessages(exec.agent);
         const humans = all.filter(m => m.source === 'user');
         const wanted = text(data.requirementMessageId) ? String(data.requirementMessageId).trim() : '';
@@ -685,52 +661,55 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         const workers=data.workers ?? {};
         for (const [role,worker] of Object.entries(workers)) {
           const parent=actorOf(workerOf(worker))?.parent;
-          check(TOPOLOGY.includes(role) && (parent===actor.id ||
-            (role!=='planner' && workers.planner && parent===workers.planner)), 'PROJECT_WORKER_WRONG_PARENT');
+          check(TOPOLOGY.includes(role) && (role==='planner' ? parent===actor.id :
+            workers.planner && parent===workers.planner), 'PROJECT_WORKER_WRONG_PARENT');
         }
         check(new Set(Object.values(workers)).size===Object.keys(workers).length,'EXPERT_WORKERS_NOT_DISTINCT');
-        s={schema,analysisKind:'project',taskId,root:actor.id,baselineVersion:'1',candidates:[],cards:[],workers,results:{},
+        s={schema,analysisKind:'project',routingVersion:2,libraryVersion:1,taskId,root:actor.id,baselineVersion:'1',cards:[],workers,results:{},
           baseline:{requirement:{id:req.id,text:req.text},depth:text(data.depth) ? data.depth : 'CAD',inputs:{}}};
-        try { await ensureTopology(s); }
-        catch (err) { s.lastError='EXPERT_TOPOLOGY_FAILED: '+String(err.message); save(s); }
         await startBaseline(s);
         return view(s);
       }
       check(s.schema===schema && s.root===wf.seven_stage_root_session_id,'EXPERT_STATE_IDENTITY');
-      if (!project(s)) {
+      if (!project(s) || s.routingVersion!==2) {
         check(root && ['status','record'].includes(action),'PROJECT_LEGACY_READ_ONLY');
         if (action==='status') return {...view(s),historical:true};
       }
       if (!root) {
-        check(!s.pendingClose && s.active && s.active.worker===actor.id &&
+        check(!s.pendingClose && s.active && s.active.worker===actor.id && s.workers[s.active.role]===actor.id &&
           (actor.parent===s.root || (s.workers.planner && actor.parent===s.workers.planner))
           && equal(args,s.active.identity),'EXPERT_STEP_IDENTITY_MISMATCH');
         if (action==='read') return {ok:true,packet:s.active.packet,dependencies:s.active.dependencies};
         if (action==='request') {
-          check(!s.question && !s.pendingSupply && s.active.identity.cardId!=='final-review' &&
-            (project(s) || s.active.identity.stepId!=='1.1'),'EXPERT_QUESTION_UNAVAILABLE');
+          check(!s.question && !s.pendingSupply && s.active.identity.cardId!=='final-review','EXPERT_QUESTION_UNAVAILABLE');
           const card=s.cards.find(c=>c.id===s.active.identity.cardId);
-          const proposed=project(s) && (s.active.identity.stepId==='1.1' || s.active.role==='design') &&
+          const proposed=(s.active.role==='planner' || s.active.role==='design') &&
             Array.isArray(data.fields)
             ? data.fields.map(f=>field(f,true)) : [];
+          if (s.active.role==='planner') {
+            check(conditionGroups.includes(data.group),'PROJECT_CONDITION_GROUP_REQUIRED');
+            for (const item of proposed) item.group=data.group;
+          }
           if (card && proposed.length) {
             for (const f of proposed) {
               const declared=s.cards.flatMap(c=>c.inputs).find(x=>x.key===f.key);
               check(!declared || declared.unit===f.unit,'PROJECT_INPUT_UNIT_CONFLICT: '+f.key);
             }
-            card.inputs.push(...proposed.filter(f=>!card.inputs.some(x=>x.key===f.key)));
+            s.additionalInputs ??= {};
+            const extras=s.additionalInputs[card.id] ??= [];
+            extras.push(...proposed.filter(item=>![...card.inputs,...extras].some(input=>input.key===item.key)));
           }
           const requested=(Array.isArray(data.keys) ? (card?.inputs ?? []).filter(f=>data.keys.includes(f.key)) : proposed)
             .filter(f=>!Object.hasOwn(s.baseline.inputs,f.key));
           check(requested.length<=12 && new Set(requested.map(f=>f.key)).size===requested.length,'PROJECT_REQUEST_FIELDS_INVALID');
           check(requested.length,'EXPERT_NO_UNCONFIRMED_DECLARED_INPUT');
           s.inputFields=requested;
-          s.question=question('input',requested.map(f=>({key:f.key,
-            question:f.question+(f.unit==='text' ? '' : ' 单位 '+f.unit+'。')})),project(s));
+          s.active.requestKeys=requested.map(item=>item.key);
+          s.question=inputQuestions(requested);
           s.phase='blocked'; save(s); informRoot(s);
           return {ok:true,phase:s.phase};
         }
-        if (project(s) && action==='support') {
+        if (action==='support') {
           check(!s.question && !s.pendingSupply,'EXPERT_STEP_ACTION_DENIED');
           requestSupport(s,data);
           return {ok:true,phase:s.phase};
@@ -743,7 +722,7 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       if (action==='record') {
         if (project(s) && data.history===true) return {ok:true,history:(s.history ?? [])
           .map(({archiveId,identity,worker})=>({archiveId,identity,worker}))};
-        const record=data.cardId==='baseline' ? s.baselineAssessment :
+        const record=data.cardId==='baseline' ? s.baselineAssessment : data.cardId==='route' ? s.route :
           data.cardId==='final-review' ? s.independentReview : s.results[data.cardId];
         const selected=data.archiveId && project(s) ? s.history?.find(r=>r.archiveId===data.archiveId) : record;
         check(selected,'EXPERT_RECORD_NOT_FOUND');
@@ -753,27 +732,42 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       else if (action==='dispatch') await dispatch(s);
       else if (action==='review') throw Error('PROJECT_REVIEW_AUTOMATIC');
       else if (action==='revise') {
-        check(!s.active && !s.pendingClose && Array.isArray(data.keys) && data.keys.length
-          && data.keys.every(k=>Object.hasOwn(s.baseline.inputs,k) &&
-            (!project(s) || !Object.hasOwn(s.baseline.frozen?.inputs ?? {},k))),'EXPERT_REVISION_INPUT_INVALID');
-        const impacted=s.cards.filter(c=>c.inputs.some(f=>data.keys.includes(f.key)));
-        check(impacted.length,'EXPERT_REVISION_INPUT_INVALID');
-        invalidate(s,impacted.map(c=>c.id));
-        s.inputFields=[...new Map(impacted.flatMap(c=>c.inputs).filter(f=>data.keys.includes(f.key))
-          .map(f=>[f.key,f])).values()];
-        for (const f of s.inputFields) delete s.baseline.inputs[f.key];
-        s.question=question('input',s.inputFields.map(f=>({key:f.key,question:f.question+' 单位 '+f.unit+'。'})),project(s));
+        check(!s.active && !s.pendingClose && !s.pendingSupply && s.startupApproval &&
+          Array.isArray(data.keys) && data.keys.length && new Set(data.keys).size===data.keys.length &&
+          data.keys.every(name=>Object.hasOwn(s.baseline.inputs,name)),'EXPERT_REVISION_INPUT_INVALID');
+        const geometryKeys=['standardGear','standardCenter','shifted','internal'];
+        const geometryChanged=data.keys.some(name=>geometryKeys.includes(name));
+        const hubChanged=data.keys.some(k=>Object.hasOwn(selectionFields,k) && !geometryKeys.includes(k));
+        const changedBranch=s.cardPlan && (geometryChanged || hubChanged);
+        const impacted=s.cards.filter(task=>[...task.inputs,...(s.additionalInputs?.[task.id] ?? [])].some(item=>data.keys.includes(item.key)) ||
+          (changedBranch && (geometryChanged && (task.id.startsWith('V2-H01-') || task.geometrySource) ||
+            hubChanged && (task.id.startsWith('V2-E') || task.id==='V3-L01-006'))));
+        s.inputFields=data.keys.map(name=>{
+          const item=s.cards.flatMap(task=>task.inputs).find(input=>input.key===name);
+          const value=s.baseline.inputs[name];
+          return {...(item ?? {key:name,unit:value.unit,question:value.question ?? name}),group:value.group};
+        });
+        invalidate(s,impacted.map(task=>task.id));
+        if (changedBranch) s.pendingRoute=true;
+        s.reconfirm=data.keys.some(name=>s.baseline.inputs[name].group);
+        for (const name of data.keys) delete s.baseline.inputs[name];
+        if (s.reconfirm) {
+          delete s.startupApproval;
+          s.routeRequest={changedInputs:data.keys};
+        }
+        s.question=inputQuestions(s.inputFields);
         save(s);
       } else if (action==='retry_cards') {
         check(s.phase==='returned' && Array.isArray(data.cardIds) && data.cardIds.length
           && data.cardIds.every(id=>Object.hasOwn(s.results,id)) &&
-          (!project(s) || s.independentReview?.parameters.verdict!=='return' ||
+          (s.independentReview?.parameters.verdict!=='return' ||
             s.independentReview.parameters.issues.every(issue=>data.cardIds.includes(issue.problemId))),
           'EXPERT_RETRY_CARDS_INVALID');
+        s.rework=Object.fromEntries((s.independentReview?.parameters.issues ?? []).map(issue=>[issue.problemId,issue.reason]));
         invalidate(s,data.cardIds); save(s); await dispatch(s);
       } else {
         check(action==='status','EXPERT_ROOT_ACTION_DENIED');
-        if (s.pendingClose || s.pendingSupply) await dispatch(s);
+        if (s.pendingClose || s.pendingSupply || s.pendingRoute) await dispatch(s);
       }
       return view(s);
     } finally { active.delete(taskId); }
@@ -802,7 +796,7 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
 
   ctx.tools.register({
     name:expertTool,
-    description:'工程分析。新任务直接 start，无需选卡。主对话用 messages/status/capture/dispatch/record/revise/retry_cards。'
+    description:'工程分析。主对话直接 start，确认基线后总控编排任务。主对话用 messages/status/capture/dispatch/record/revise/retry_cards。'
       + 'messages 只读返回本会话可采集的真人消息 id（start 的 requirementMessageId 可省略，自动取最近一条）。'
       + '执行子代理 read/request/support/submit 严格带任务包四个身份字段。',
     parameters:{type:'object',additionalProperties:false,required:['taskId','action'],

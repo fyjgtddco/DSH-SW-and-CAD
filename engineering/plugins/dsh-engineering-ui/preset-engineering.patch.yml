@@ -225,11 +225,11 @@
 
                 【工程设计分析】真实主对话调用 engineering_analysis_step action=start。
                   可用 messages 查看原始需求消息 ID，再传 requirementMessageId 和 depth。
-                  现有系统工程师独立查漏，真人确认需求基线后才开始按依赖派题。
+                  1.x 由总控只核实功能、工况、约束和验收。真人确认基线后，2.1 总控按依赖编排任务。
                   · 插件把问题写进 status.question 时，用 ask_user_question 原样问用户，
                     再用 action=capture 回填【宿主答复的消息 ID】；禁止用正文代替提问，禁止自拟用户答复；
-                  · 设计提交参数、依据和校核。资料缺口才派知识联网，复杂耦合按需请系统工程师比较一次。
-                  · 全部问题存档后，插件自动派同一系统工程师独立复核。退回时以 action=retry_cards
+                  · 编程助手按受支持规则计算，设计工程师负责选型取舍。只有可比结果才派分析师。
+                  · 全部问题存档后，插件派系统工程师独立复核功能、性能、风险和接口。退回时以 action=retry_cards
                     指定问题编号，现场输入变化用 action=revise 再收取真人答复。
                   · 独立复核通过后展示建模规格和审核结论，并收取真人批准。
                     批准后主对话执行 mode2_flow.py register-design，才允许 select。
@@ -390,7 +390,7 @@
                      argument cmd: invalid choice。分析角色早已不存在，别再找它们。
                   现役只读判据：
                   python "<根>\tools\workflow_gate.py" seven-status   ← 分析 phase / 已完成卡数 / 待答问题
-                  （该命令名保留兼容；它读的是专家卡状态，过去在未设 DSH_SEVEN_STAGE_STATE_DIR 时恒返回空）
+                  （该命令名保留兼容；它读的是工程分析状态，过去在未设 DSH_SEVEN_STAGE_STATE_DIR 时恒返回空）
                   python "<根>\tools\mode_gate.py" room-board --json ← 建模房间的 board / pulse.alive
                   python "<根>\tools\mode_gate.py" room-board --json ← 顶层 pulse.alive 表示判据本身可不可信
                 判死规则：只有 pulse.alive=true 且 agent status=disposed 才算【确认已死】；
@@ -893,21 +893,6 @@
                 PYTHONUTF8: '1'
               failOnStartupError: false
 
-          # ── 专家卡分析插件（Mode 2 的唯一分析引擎）────────────────────────────────
-          # 【2026-12-10】七阶段分析引擎已整体删除，分析路径只剩专家卡。
-          #
-          # 它是什么：一个独立的 Cordis 宿主插件，提供工具 engineering_analysis_step。
-          #   设备类型 → 已复核卡库（expert-cards.json）→ 逐卡求解 → 真人审核 → 建模编制。
-          #
-          # 会话谱系（用户口径）：
-          #   真实根会话（主对话）发起 start / capture / review；
-          #   每张卡由一个执行子代理求解，子代理在首次模型请求前由插件 enroll+activate。
-          #
-          # 硬约束（改之前先看）：
-          #   · stateDir / workflowFile 必须是【绝对路径】；
-          #   · 状态目录与 workflow_state.json 必须由【同一个 DSH 进程】写；
-          #   · 包名仍叫 dsh-engineering-seven-stage（部署路径不变），对外只做专家卡。
-          #
           # 🔴 【2026-11-18 事故修复 · 配置默认值】
           #   现场报错：webserver: duplicate exact route "/dsh-engineering-ui/agents"
           #   根因：workerProvider/stateDir 之前写成 ''（空串），install() 见空串就
@@ -928,8 +913,6 @@
           #   stateDir 不显式给：插件按 dirname(workflowFile)/seven_stage 推导，
           #   与 expert_stage_gate.state_dir_for() 逐字一致。
           #
-          # expertTemplates：卡库 JSON 的绝对路径。留空时插件自动找
-          #   <workflow 目录>/expert-cards.json（本仓库 tools/expert-cards.json 的部署副本）。
           - id: engineering-seven-stage
             name: 'dsh-engineering-seven-stage'
             isolate:
@@ -941,7 +924,6 @@
               # 只有部署方确实要覆盖时才设这些环境变量。
               workflowFile: !!js (process.env.DSH_SEVEN_STAGE_WORKFLOW_FILE || undefined)
               stateDir: !!js (process.env.DSH_SEVEN_STAGE_STATE_DIR || undefined)
-              expertTemplates: !!js (process.env.DSH_EXPERT_TEMPLATES || undefined)
 
           # ── 网络搜索 ────────────────────────────────────────────────────────────────
           # 用于查询技术标准、标准件参数、材料数据等
