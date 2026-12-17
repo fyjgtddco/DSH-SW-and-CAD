@@ -1436,57 +1436,555 @@ window.__ModuleLoader__.load({
         '.eng-persona-in{background:#22262e;border-color:#3a4048;color:#e5e7eb}' +
       '}',
 
-      // ══ 【工程模型插件】左栏面板：目录 + 详情（用户需求 2026-12-11）════════
-      // 版式对齐「插件」页：左侧一列条目（图标 + 名称 + 一句说明），
-      //   点开右侧看这个插件到底干什么、在哪一步起作用、装没装。
+      // ══ 【工程模型插件 · v2 重设计】目录页 ═══════════════════════════════════
+      // 设计目标：
+      //   ① 可读性优先：页面自带不透明渐变底 + 完整设计令牌，不再让壁纸从文字底下透出；
+      //   ② 信息架构：页头（标题 / 状态概览 / 刷新）→ 筛选工具栏（类型页签 + 搜索）
+      //      → 主区（左侧目录 + 右侧详情）；
+      //   ③ 详情层次：Hero（图标 / 名称 / 状态版本标签 / 摘要）→ 七阶段定位条
+      //      → 「它做什么」「它守的门」「在哪能看到它」→ 技术信息（入口 / 路径 / 文档，可复制）。
+      // 所有颜色只发生在 .eng-cat 作用域内；不依赖壁纸或玻璃插件的私有变量。
       // 只读：不装不卸不改 profile —— 这是目录，不是管理器。
-      '.eng-cat{align-content:start;box-sizing:border-box;display:grid;gap:14px;grid-template-columns:minmax(240px,300px) minmax(0,1fr);height:100%;min-height:0;padding:16px 18px}' +
-      '.eng-cat-hd{display:flex;flex-direction:column;gap:4px;grid-column:1/-1}' +
-      '.eng-cat-hd-t{color:var(--dsw-alias-label-primary,#1f2328);font-size:17px;font-weight:700;line-height:1.35}' +
-      '.eng-cat-hd-s{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:12px;line-height:1.6}' +
-      '.eng-cat-hd-b{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}' +
-      '.eng-cat-pill{background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.04));border-radius:999px;color:var(--dsw-alias-label-secondary,#475569);font-size:11px;line-height:1;padding:5px 9px}' +
-      '.eng-cat-list{border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;display:flex;flex-direction:column;min-height:0;overflow-y:auto}' +
-      '.eng-cat-grp{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;font-weight:600;letter-spacing:.04em;padding:10px 12px 4px}' +
-      '.eng-cat-item{align-items:center;background:transparent;border:0;border-top:1px solid var(--dsw-alias-border-l1,#f0f2f5);color:inherit;cursor:pointer;display:flex;font:inherit;gap:10px;padding:9px 12px;text-align:left;width:100%}' +
-      '.eng-cat-item:hover{background:var(--dsw-alias-bg-layer-3,#f7f8fa)}' +
-      '.eng-cat-item.on{background:var(--dsw-alias-state-business-tertiary,rgba(37,99,235,.08))}' +
-      '.eng-cat-item:focus-visible{outline:2px solid var(--dsw-alias-button-primary-fill,#2563eb);outline-offset:-2px}' +
-      '.eng-cat-ico{align-items:center;background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.05));border-radius:8px;color:var(--dsw-alias-label-secondary,#475569);display:flex;flex:none;height:28px;justify-content:center;width:28px}' +
-      '.eng-cat-item.on .eng-cat-ico{background:var(--dsw-alias-state-business-primary,#2563eb);color:#fff}' +
-      '.eng-cat-txt{flex:1;min-width:0}' +
-      '.eng-cat-name{color:var(--dsw-alias-label-primary,#1f2328);font-size:13px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
-      '.eng-cat-sub{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
-      '.eng-cat-dot{border-radius:999px;flex:none;height:7px;width:7px}' +
-      '.eng-cat-dot.installed{background:#16a34a}' +
-      '.eng-cat-dot.source{background:#f59e0b}' +
-      '.eng-cat-dot.missing{background:var(--dsw-alias-border-l2,#cbd5e1)}' +
-      '.eng-cat-detail{border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;display:flex;flex-direction:column;min-height:0;overflow-y:auto;padding:16px 18px}' +
-      '.eng-cat-dt{color:var(--dsw-alias-label-primary,#1f2328);font-size:16px;font-weight:700;line-height:1.4}' +
-      '.eng-cat-ds{color:var(--dsw-alias-label-secondary,#475569);font-size:12.5px;line-height:1.7;margin-top:6px}' +
-      '.eng-cat-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}' +
-      '.eng-cat-tag{background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.04));border-radius:6px;color:var(--dsw-alias-label-secondary,#475569);font-size:11px;line-height:1;padding:5px 8px}' +
-      '.eng-cat-sec{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;font-weight:600;letter-spacing:.04em;margin:16px 0 6px}' +
-      '.eng-cat-p{color:var(--dsw-alias-label-secondary,#475569);font-size:12.5px;line-height:1.75;margin:0 0 6px}' +
-      '.eng-cat-kv{display:grid;font-size:12.5px;gap:6px 10px;grid-template-columns:64px minmax(0,1fr);line-height:1.7}' +
-      '.eng-cat-k{color:var(--dsw-alias-label-tertiary,#8b95a3)}' +
-      '.eng-cat-v{color:var(--dsw-alias-label-secondary,#475569);overflow-wrap:break-word}' +
-      '.eng-cat-code{background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.05));border-radius:6px;color:var(--dsw-alias-label-secondary,#475569);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;line-height:1.6;margin:0;overflow-wrap:break-word;padding:7px 9px;white-space:pre-wrap}' +
-      '.eng-cat-stages{display:flex;flex-wrap:wrap;gap:4px}' +
-      '.eng-cat-stage{border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:6px;color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;line-height:1;padding:5px 7px}' +
-      '.eng-cat-stage.on{background:var(--dsw-alias-state-business-primary,#2563eb);border-color:transparent;color:#fff}' +
-      '.eng-cat-empty{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:12.5px;line-height:1.7;padding:18px 2px}' +
-      '@media(max-width:820px){.eng-cat{grid-template-columns:minmax(0,1fr)}}' +
-      '@media(prefers-color-scheme:dark){' +
-        '.eng-cat-list,.eng-cat-detail{border-color:#33383f}' +
-        '.eng-cat-item{border-top-color:#2f333c}' +
-        '.eng-cat-item:hover{background:#2a2e37}' +
-        '.eng-cat-item.on{background:rgba(37,99,235,.22)}' +
-        '.eng-cat-ico{background:#2c313a;color:#cbd5e1}' +
-        '.eng-cat-name,.eng-cat-dt{color:#e5e7eb}' +
-        '.eng-cat-pill,.eng-cat-tag,.eng-cat-code{background:#22262e;color:#cbd5e1}' +
-        '.eng-cat-stage{border-color:#33383f;color:#8b95a3}' +
-      '}' +
+      `/* ── 根容器与主题令牌（亮色默认） ─────────────────────────────────── */
+      .eng-cat{
+        --cat-font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+        --cat-panel:rgba(255,255,255,.82);
+        --cat-input-bg:rgba(255,255,255,.78);
+        --cat-inset:rgba(244,248,253,.62);
+        --cat-raised:rgba(15,23,42,.055);
+        --cat-raised-hover:rgba(15,23,42,.10);
+        --cat-tabs-bg:rgba(233,239,247,.72);
+        --cat-tab-active:#ffffff;
+        --cat-tab-active-border:#cfdbeb;
+        --cat-tab-active-text:#1d4ed8;
+        --cat-tab-shadow:0 1px 2px rgba(15,23,42,.08);
+        --cat-border:#dce5f0;
+        --cat-border-strong:#c5d3e4;
+        --cat-divider:#edf1f7;
+        --cat-text:#122033;
+        --cat-text-2:#3d5069;
+        --cat-text-3:#667891;
+        --cat-accent:#2563eb;
+        --cat-accent-text:#1d4ed8;
+        --cat-accent-soft:#eef4ff;
+        --cat-accent-soft-strong:#e2edff;
+        --cat-accent-border:#bdd4fb;
+        --cat-item-hover:#f2f6fb;
+        --cat-item-active:#eaf2ff;
+        --cat-detail-glow:rgba(37,99,235,.07);
+        --cat-shadow:0 12px 30px rgba(30,64,120,.08),0 1px 2px rgba(15,23,42,.04);
+        --cat-scroll-thumb:rgba(100,116,139,.34);
+        --cat-scroll-thumb-hover:rgba(100,116,139,.55);
+        --cat-green:#15803d;
+        --cat-green-dot:#16a34a;
+        --cat-green-soft:#e9f9ef;
+        --cat-green-border:#b5e4c6;
+        --cat-amber:#a85307;
+        --cat-amber-dot:#f59e0b;
+        --cat-amber-soft:#fff5e2;
+        --cat-amber-border:#f3d39c;
+        --cat-gray:#4f6077;
+        --cat-gray-dot:#94a3b8;
+        --cat-gray-soft:#eef2f7;
+        --cat-gray-border:#d2dce8;
+        --cat-kind-plugin-text:#1d4ed8;
+        --cat-kind-plugin-bg:#eaf2ff;
+        --cat-kind-plugin-border:#c7dcff;
+        --cat-kind-engine-text:#0e7490;
+        --cat-kind-engine-bg:#e2f7fc;
+        --cat-kind-engine-border:#b1e3ef;
+        --cat-kind-skill-text:#6d28d9;
+        --cat-kind-skill-bg:#f2ebff;
+        --cat-kind-skill-border:#dccbff;
+        --cat-gate-text:#0e7490;
+        --cat-gate-border:#b4e2ee;
+        --cat-red:#b42318;
+        --cat-red-soft:#fef3f2;
+        --cat-red-border:#fecdca;
+        /* 背景留给 DSH 自己：透明根，直接透出宿主主题 / 壁纸。 */
+        background:transparent;
+        box-sizing:border-box;
+        container-name:engcat;
+        container-type:inline-size;
+        color:var(--cat-text);
+        font-family:inherit;
+        height:100%;
+        overflow-x:hidden;
+        overflow-y:auto;
+        padding:22px 26px 24px;
+        scrollbar-color:var(--cat-scroll-thumb) transparent;
+        scrollbar-width:thin;
+        -webkit-font-smoothing:antialiased;
+      }
+      body[data-ds-dark-theme] .eng-cat,
+      html[data-ds-dark-theme] .eng-cat{
+        --cat-panel:rgba(13,22,38,.76);
+        --cat-input-bg:rgba(5,11,22,.44);
+        --cat-inset:rgba(5,11,22,.32);
+        --cat-raised:rgba(148,163,184,.10);
+        --cat-raised-hover:rgba(148,163,184,.17);
+        --cat-tabs-bg:rgba(5,11,22,.44);
+        --cat-tab-active:rgba(91,157,255,.19);
+        --cat-tab-active-border:rgba(108,165,255,.38);
+        --cat-tab-active-text:#dbeaff;
+        --cat-tab-shadow:inset 0 1px 0 rgba(255,255,255,.05);
+        --cat-border:rgba(148,163,184,.16);
+        --cat-border-strong:rgba(148,163,184,.28);
+        --cat-divider:rgba(148,163,184,.11);
+        --cat-text:#eef3fb;
+        --cat-text-2:#b9c7db;
+        --cat-text-3:#8797ae;
+        --cat-accent:#5b9dff;
+        --cat-accent-text:#8cc0ff;
+        --cat-accent-soft:rgba(79,140,255,.13);
+        --cat-accent-soft-strong:rgba(79,140,255,.22);
+        --cat-accent-border:rgba(108,165,255,.38);
+        --cat-item-hover:rgba(148,163,184,.075);
+        --cat-item-active:rgba(91,157,255,.14);
+        --cat-detail-glow:rgba(65,132,255,.13);
+        --cat-shadow:0 22px 48px rgba(2,6,16,.42),inset 0 1px 0 rgba(255,255,255,.035);
+        --cat-scroll-thumb:rgba(148,163,184,.26);
+        --cat-scroll-thumb-hover:rgba(148,163,184,.45);
+        --cat-green:#5fe0a6;
+        --cat-green-dot:#3ddc97;
+        --cat-green-soft:rgba(52,211,153,.11);
+        --cat-green-border:rgba(52,211,153,.3);
+        --cat-amber:#f8c56a;
+        --cat-amber-dot:#f6b955;
+        --cat-amber-soft:rgba(245,158,11,.12);
+        --cat-amber-border:rgba(245,158,11,.32);
+        --cat-gray:#a5b3c7;
+        --cat-gray-dot:#96a5ba;
+        --cat-gray-soft:rgba(148,163,184,.1);
+        --cat-gray-border:rgba(148,163,184,.24);
+        --cat-kind-plugin-text:#8fb8ff;
+        --cat-kind-plugin-bg:rgba(81,137,255,.14);
+        --cat-kind-plugin-border:rgba(109,158,255,.3);
+        --cat-kind-engine-text:#67d9f2;
+        --cat-kind-engine-bg:rgba(34,185,217,.12);
+        --cat-kind-engine-border:rgba(70,200,230,.28);
+        --cat-kind-skill-text:#bfa8ff;
+        --cat-kind-skill-bg:rgba(155,124,255,.13);
+        --cat-kind-skill-border:rgba(170,146,255,.28);
+        --cat-gate-text:#73d8ef;
+        --cat-gate-border:rgba(73,197,224,.26);
+        --cat-red:#ff9b9b;
+        --cat-red-soft:rgba(248,113,113,.11);
+        --cat-red-border:rgba(248,113,113,.32);
+      }
+      .eng-cat *{box-sizing:border-box}
+      .eng-cat ::selection{background:rgba(91,157,255,.3)}
+      .eng-cat::-webkit-scrollbar,.eng-cat-list::-webkit-scrollbar,.eng-cat-detail::-webkit-scrollbar{width:10px;height:10px}
+      .eng-cat::-webkit-scrollbar-thumb,.eng-cat-list::-webkit-scrollbar-thumb,.eng-cat-detail::-webkit-scrollbar-thumb{background:var(--cat-scroll-thumb);background-clip:padding-box;border:3px solid transparent;border-radius:999px}
+      .eng-cat::-webkit-scrollbar-thumb:hover,.eng-cat-list::-webkit-scrollbar-thumb:hover,.eng-cat-detail::-webkit-scrollbar-thumb:hover{background:var(--cat-scroll-thumb-hover);background-clip:padding-box;border:3px solid transparent}
+      .eng-cat-shell{display:flex;flex-direction:column;gap:14px;height:100%;margin:0 auto;max-width:1360px;min-height:0;width:100%}
+
+      /* ── 页头 ─────────────────────────────────────────────────────────── */
+      .eng-cat-top{align-items:flex-start;display:flex;flex:none;gap:18px;justify-content:space-between}
+      .eng-cat-heading{min-width:0}
+      .eng-cat-eyebrow{align-items:center;color:var(--cat-accent-text);display:flex;font-size:11px;font-weight:650;gap:7px;letter-spacing:.14em;line-height:16px;margin:0 0 3px}
+      .eng-cat-eyebrow::before{background:var(--cat-accent);border-radius:999px;box-shadow:0 0 0 3px var(--cat-accent-soft);content:"";flex:none;height:6px;width:6px}
+      .eng-cat-hd-t{color:var(--cat-text);font-size:26px;font-weight:650;letter-spacing:-.01em;line-height:36px;margin:0}
+      .eng-cat-hd-s{color:var(--cat-text-2);font-size:13.5px;line-height:21px;margin:5px 0 0;max-width:900px}
+      .eng-cat-hd-b{align-items:center;display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+      .eng-cat-kpi{align-items:center;border:1px solid transparent;border-radius:999px;color:var(--cat-text-2);display:inline-flex;font-size:11.5px;gap:6px;height:26px;line-height:1;padding:0 11px;white-space:nowrap}
+      .eng-cat-kpi b{font-variant-numeric:tabular-nums;font-weight:700}
+      .eng-cat-kpi.total{background:var(--cat-raised);border-color:var(--cat-border)}
+      .eng-cat-kpi.total b{color:var(--cat-text)}
+      .eng-cat-kpi.installed{background:var(--cat-green-soft);border-color:var(--cat-green-border);color:var(--cat-green)}
+      .eng-cat-kpi.source{background:var(--cat-amber-soft);border-color:var(--cat-amber-border);color:var(--cat-amber)}
+      .eng-cat-kpi.missing{background:var(--cat-gray-soft);border-color:var(--cat-gray-border);color:var(--cat-gray)}
+      .eng-cat-top-actions{align-items:center;display:flex;flex:none;gap:10px;padding-top:18px}
+      .eng-cat-refresh{align-items:center;background:var(--cat-accent-soft);border:1px solid var(--cat-accent-border);border-radius:9px;color:var(--cat-accent-text);cursor:pointer;display:inline-flex;font:inherit;font-size:12.5px;font-weight:600;gap:6px;height:34px;line-height:1;padding:0 14px 0 11px;transition:background-color .14s ease,border-color .14s ease,opacity .14s ease;white-space:nowrap}
+      .eng-cat-refresh:hover:not(:disabled){background:var(--cat-accent-soft-strong);border-color:var(--cat-accent)}
+      .eng-cat-refresh:focus-visible{outline:2px solid var(--cat-accent);outline-offset:2px}
+      .eng-cat-refresh:disabled{cursor:default;opacity:.72}
+      .eng-cat-refresh-ico{align-items:center;display:inline-flex;flex:none;height:14px;justify-content:center;width:14px}
+      .eng-cat-refresh-ico.spin{animation:eng-cat-spin .85s linear infinite}
+      @keyframes eng-cat-spin{to{transform:rotate(360deg)}}
+
+      /* ── 工具栏：类型分段 + 搜索 ──────────────────────────────────────── */
+      .eng-cat-toolbar{align-items:center;display:flex;flex:none;flex-wrap:wrap;gap:10px 14px;justify-content:space-between}
+      .eng-cat-tabs{align-items:center;background:var(--cat-tabs-bg);border:1px solid var(--cat-border);border-radius:11px;display:inline-flex;gap:2px;padding:3px}
+      .eng-cat-tab{align-items:center;background:transparent;border:1px solid transparent;border-radius:8px;color:var(--cat-text-3);cursor:pointer;display:inline-flex;font:inherit;font-size:12.5px;font-weight:550;gap:6px;height:30px;line-height:1;padding:0 12px;transition:background-color .13s ease,color .13s ease,border-color .13s ease;white-space:nowrap}
+      .eng-cat-tab:hover{color:var(--cat-text)}
+      .eng-cat-tab:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
+      .eng-cat-tab[aria-pressed="true"]{background:var(--cat-tab-active);border-color:var(--cat-tab-active-border);box-shadow:var(--cat-tab-shadow);color:var(--cat-tab-active-text);font-weight:600}
+      .eng-cat-tab-n{border-radius:999px;font-size:10.5px;font-variant-numeric:tabular-nums;font-weight:650;line-height:17px;min-width:19px;opacity:.72;padding:0 5px;text-align:center}
+      .eng-cat-tab[aria-pressed="true"] .eng-cat-tab-n{background:rgba(127,127,127,.13);opacity:1}
+      .eng-cat-search{align-items:center;background:var(--cat-input-bg);border:1px solid var(--cat-border);border-radius:10px;display:flex;flex:0 1 300px;gap:7px;height:36px;min-width:210px;padding:0 6px 0 11px;transition:border-color .14s ease,box-shadow .14s ease}
+      .eng-cat-search:focus-within{border-color:var(--cat-accent-border);box-shadow:0 0 0 3px var(--cat-accent-soft)}
+      .eng-cat-search-ico{align-items:center;color:var(--cat-text-3);display:inline-flex;flex:none}
+      .eng-cat-search-in{-webkit-appearance:none;appearance:none;background:transparent;border:0;color:var(--cat-text);flex:1;font:inherit;font-size:12.5px;height:100%;line-height:normal;min-width:0;outline:none;padding:0}
+      .eng-cat-search-in::placeholder{color:var(--cat-text-3);opacity:.9}
+      .eng-cat-search-in::-webkit-search-cancel-button,.eng-cat-search-in::-webkit-search-decoration{-webkit-appearance:none;appearance:none;display:none}
+      .eng-cat-search-x{align-items:center;background:var(--cat-raised);border:0;border-radius:999px;color:var(--cat-text-2);cursor:pointer;display:inline-flex;flex:none;font:inherit;font-size:14px;height:20px;justify-content:center;line-height:1;padding:0;width:20px}
+      .eng-cat-search-x:hover{background:var(--cat-raised-hover);color:var(--cat-text)}
+      .eng-cat-search-x:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
+
+      /* ── 主区：目录 + 详情 ────────────────────────────────────────────── */
+      .eng-cat-main{display:grid;flex:1 1 auto;gap:14px;grid-template-columns:minmax(280px,348px) minmax(0,1fr);min-height:0}
+      .eng-cat-list-panel{-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);background:var(--cat-panel);border:1px solid var(--cat-border);border-radius:16px;box-shadow:var(--cat-shadow);display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+      .eng-cat-list-head{align-items:center;border-bottom:1px solid var(--cat-divider);display:flex;flex:none;gap:8px;justify-content:space-between;min-height:43px;padding:0 16px}
+      .eng-cat-list-title{color:var(--cat-text);font-size:12px;font-weight:650;letter-spacing:.04em;line-height:18px}
+      .eng-cat-list-meta{color:var(--cat-text-3);font-size:11.5px;font-variant-numeric:tabular-nums;line-height:18px}
+      .eng-cat-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding:3px 8px 10px;scrollbar-color:var(--cat-scroll-thumb) transparent;scrollbar-width:thin}
+      .eng-cat-grp{align-items:center;color:var(--cat-text-3);display:flex;font-size:11px;font-weight:650;gap:6px;letter-spacing:.055em;line-height:17px;padding:12px 9px 5px}
+      .eng-cat-grp:first-child{padding-top:9px}
+      .eng-cat-grp-mark{border-radius:2px;flex:none;height:8px;width:8px}
+      .eng-cat-grp-mark.plugin{background:var(--cat-kind-plugin-text)}
+      .eng-cat-grp-mark.engine{background:var(--cat-kind-engine-text)}
+      .eng-cat-grp-mark.skill{background:var(--cat-kind-skill-text)}
+      .eng-cat-grp-n{font-variant-numeric:tabular-nums;font-weight:550;letter-spacing:0;margin-left:auto;opacity:.78}
+      .eng-cat-item{align-items:center;background:transparent;border:0;border-radius:10px;color:inherit;cursor:pointer;display:flex;font:inherit;gap:11px;min-width:0;padding:8px 10px;position:relative;text-align:left;transition:background-color .13s ease;width:100%}
+      .eng-cat-item + .eng-cat-item{margin-top:1px}
+      .eng-cat-item:hover{background:var(--cat-item-hover)}
+      .eng-cat-item.on{background:var(--cat-item-active)}
+      .eng-cat-item.on::before{background:var(--cat-accent);border-radius:0 3px 3px 0;content:"";height:22px;left:0;position:absolute;top:50%;transform:translateY(-50%);width:3px}
+      .eng-cat-item:focus-visible{outline:2px solid var(--cat-accent);outline-offset:-2px}
+      .eng-cat-ico{align-items:center;border:1px solid transparent;border-radius:10px;display:inline-flex;flex:none;height:34px;justify-content:center;width:34px}
+      .eng-cat-ico.plugin{background:var(--cat-kind-plugin-bg);border-color:var(--cat-kind-plugin-border);color:var(--cat-kind-plugin-text)}
+      .eng-cat-ico.engine{background:var(--cat-kind-engine-bg);border-color:var(--cat-kind-engine-border);color:var(--cat-kind-engine-text)}
+      .eng-cat-ico.skill{background:var(--cat-kind-skill-bg);border-color:var(--cat-kind-skill-border);color:var(--cat-kind-skill-text)}
+      .eng-cat-txt{display:flex;flex:1;flex-direction:column;gap:2px;min-width:0}
+      .eng-cat-name{color:var(--cat-text);font-size:13px;font-weight:550;line-height:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .eng-cat-item.on .eng-cat-name{color:var(--cat-accent-text);font-weight:650}
+      .eng-cat-sub{color:var(--cat-text-2);font-size:11.5px;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .eng-cat-item-end{align-items:center;display:flex;flex:none;padding-left:1px}
+      .eng-cat-dot{border-radius:999px;display:inline-block;flex:none;height:7px;width:7px}
+      .eng-cat-dot.installed{background:var(--cat-green-dot)}
+      .eng-cat-dot.source{background:var(--cat-amber-dot)}
+      .eng-cat-dot.missing{background:var(--cat-gray-dot)}
+      .eng-cat-kpi .eng-cat-dot{box-shadow:0 0 0 2px rgba(127,127,127,.10)}
+
+      /* ── 详情面板 ─────────────────────────────────────────────────────── */
+      .eng-cat-detail{-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);background-color:var(--cat-panel);background-image:radial-gradient(560px 190px at 0% 0%,var(--cat-detail-glow),transparent 72%);background-repeat:no-repeat;border:1px solid var(--cat-border);border-radius:16px;box-shadow:var(--cat-shadow);display:flex;flex-direction:column;gap:16px;min-height:0;min-width:0;overflow-y:auto;padding:24px 26px 16px;position:relative;scrollbar-color:var(--cat-scroll-thumb) transparent;scrollbar-width:thin}
+      .eng-cat-detail-wrap{display:flex;flex-direction:column;min-height:0;min-width:0}
+      .eng-cat-detail-wrap>.eng-cat-detail{flex:1 1 auto;min-height:0}
+      .eng-cat-hero{align-items:flex-start;display:flex;flex:none;gap:16px;min-width:0}
+      .eng-cat-hero-ico{align-items:center;border:1px solid transparent;border-radius:15px;display:inline-flex;flex:none;height:56px;justify-content:center;width:56px}
+      .eng-cat-hero-ico.k-plugin{background:var(--cat-kind-plugin-bg);border-color:var(--cat-kind-plugin-border);color:var(--cat-kind-plugin-text)}
+      .eng-cat-hero-ico.k-engine{background:var(--cat-kind-engine-bg);border-color:var(--cat-kind-engine-border);color:var(--cat-kind-engine-text)}
+      .eng-cat-hero-ico.k-skill{background:var(--cat-kind-skill-bg);border-color:var(--cat-kind-skill-border);color:var(--cat-kind-skill-text)}
+      .eng-cat-hero-body{flex:1;min-width:0}
+      .eng-cat-title-row{align-items:center;display:flex;flex-wrap:wrap;gap:8px 11px;min-width:0}
+      .eng-cat-dt{color:var(--cat-text);font-size:22px;font-weight:650;letter-spacing:-.01em;line-height:30px;margin:0;overflow-wrap:anywhere}
+      .eng-cat-badges{align-items:center;display:inline-flex;flex-wrap:wrap;gap:6px}
+      .eng-cat-tag{align-items:center;border:1px solid transparent;border-radius:6px;display:inline-flex;font-size:11px;font-weight:600;gap:5px;height:22px;line-height:1;padding:0 8px;white-space:nowrap}
+      .eng-cat-tag.status-installed{background:var(--cat-green-soft);border-color:var(--cat-green-border);color:var(--cat-green)}
+      .eng-cat-tag.status-source{background:var(--cat-amber-soft);border-color:var(--cat-amber-border);color:var(--cat-amber)}
+      .eng-cat-tag.status-missing{background:var(--cat-gray-soft);border-color:var(--cat-gray-border);color:var(--cat-gray)}
+      .eng-cat-tag.k-plugin{background:var(--cat-kind-plugin-bg);border-color:var(--cat-kind-plugin-border);color:var(--cat-kind-plugin-text)}
+      .eng-cat-tag.k-engine{background:var(--cat-kind-engine-bg);border-color:var(--cat-kind-engine-border);color:var(--cat-kind-engine-text)}
+      .eng-cat-tag.k-skill{background:var(--cat-kind-skill-bg);border-color:var(--cat-kind-skill-border);color:var(--cat-kind-skill-text)}
+      .eng-cat-tag.stage{background:var(--cat-raised);border-color:var(--cat-border);color:var(--cat-text-2);font-weight:550}
+      .eng-cat-tag .eng-cat-dot{box-shadow:none;height:6px;width:6px}
+      .eng-cat-ds{color:var(--cat-text-2);font-size:14px;line-height:1.72;margin:8px 0 0;max-width:70ch;overflow-wrap:anywhere}
+
+      /* 七阶段流程定位条 */
+      .eng-cat-flow{background:var(--cat-inset);border:1px solid var(--cat-border);border-radius:12px;flex:none;padding:12px 14px 13px}
+      .eng-cat-sec-row{align-items:baseline;display:flex;flex-wrap:wrap;gap:4px 10px;margin-bottom:9px}
+      .eng-cat-sec-h{color:var(--cat-text);font-size:12.5px;font-weight:650;letter-spacing:.01em;line-height:20px;margin:0}
+      .eng-cat-flow-note{color:var(--cat-text-3);font-size:11.5px;line-height:18px}
+      .eng-cat-stages{display:grid;gap:6px;grid-template-columns:repeat(7,minmax(0,1fr));list-style:none;margin:0;padding:0}
+      .eng-cat-stage{align-items:center;background:var(--cat-raised);border:1px solid var(--cat-border);border-radius:8px;color:var(--cat-text-3);display:flex;font-size:12px;gap:6px;height:34px;line-height:1;min-width:0;padding:0 9px;white-space:nowrap}
+      .eng-cat-stage-idx{flex:none;font-family:var(--cat-font-mono);font-size:10px;font-weight:600;letter-spacing:.02em;opacity:.78}
+      .eng-cat-stage-name{font-weight:inherit;overflow:hidden;text-overflow:ellipsis}
+      .eng-cat-stage.on{background:var(--cat-accent-soft);border-color:var(--cat-accent-border);color:var(--cat-accent-text);font-weight:600}
+      .eng-cat-stage.on:not(.all){background:var(--cat-accent-soft-strong);box-shadow:inset 0 0 0 1px var(--cat-accent-border)}
+
+      /* 职责 / 门禁 / 落点 */
+      .eng-cat-cols{align-items:start;display:grid;flex:none;gap:14px;grid-template-columns:minmax(0,1.32fr) minmax(220px,.68fr);min-width:0}
+      .eng-cat-card{background:var(--cat-inset);border:1px solid var(--cat-border);border-radius:12px;min-width:0;padding:15px 16px}
+      .eng-cat-card-head{align-items:center;display:flex;gap:7px;margin-bottom:10px}
+      .eng-cat-card-ico{color:var(--cat-accent-text);display:inline-flex;flex:none}
+      .eng-cat-role-list{display:flex;flex-direction:column;gap:9px}
+      .eng-cat-role{align-items:flex-start;display:flex;gap:9px;min-width:0}
+      .eng-cat-role-idx{background:var(--cat-accent-soft);border-radius:6px;color:var(--cat-accent-text);flex:none;font-family:var(--cat-font-mono);font-size:10px;font-weight:600;height:20px;line-height:20px;margin-top:1px;text-align:center;width:24px}
+      .eng-cat-p{color:var(--cat-text-2);font-size:13px;line-height:1.78;margin:0;min-width:0;overflow-wrap:anywhere}
+      .eng-cat-p + .eng-cat-p{margin-top:6px}
+      .eng-cat-p strong{color:var(--cat-text);font-weight:650}
+      .eng-cat-side{display:flex;flex-direction:column;gap:12px;min-width:0}
+      .eng-cat-card-kicker{align-items:center;color:var(--cat-text-3);display:flex;gap:6px;margin-bottom:7px}
+      .eng-cat-kicker-h{color:inherit;font-size:11.5px;font-weight:650;letter-spacing:.05em;line-height:16px;margin:0}
+      .eng-cat-mini{align-items:center;display:inline-flex;flex:none}
+      .eng-cat-gate.armed{border-color:var(--cat-gate-border)}
+      .eng-cat-gate.armed .eng-cat-card-kicker{color:var(--cat-gate-text)}
+
+      /* 技术信息 */
+      .eng-cat-tech{background:var(--cat-inset);border:1px solid var(--cat-border);border-radius:12px;flex:none;padding:14px 16px 5px}
+      .eng-cat-tech-list{display:flex;flex-direction:column;margin:0}
+      .eng-cat-tech-row{align-items:center;border-top:1px solid var(--cat-divider);display:grid;gap:3px 14px;grid-template-columns:66px minmax(0,1fr) auto;min-height:40px;padding:8px 0}
+      .eng-cat-tech-row dt{color:var(--cat-text-3);font-size:11.5px;font-weight:550;line-height:18px;margin:0}
+      .eng-cat-tech-row dd{color:var(--cat-text-2);font-family:var(--cat-font-mono);font-size:12px;line-height:1.65;margin:0;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;word-break:break-word}
+      .eng-cat-copy{align-items:center;background:transparent;border:1px solid transparent;border-radius:7px;color:var(--cat-text-3);cursor:pointer;display:inline-flex;font:inherit;font-family:inherit;font-size:11px;font-weight:550;gap:4px;height:26px;line-height:1;padding:0 8px;transition:background-color .13s ease,color .13s ease,border-color .13s ease;white-space:nowrap}
+      .eng-cat-copy:hover{background:var(--cat-raised);border-color:var(--cat-border);color:var(--cat-text)}
+      .eng-cat-copy:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
+      .eng-cat-copy.copied{background:var(--cat-green-soft);border-color:var(--cat-green-border);color:var(--cat-green)}
+      .eng-cat-foot{align-items:center;color:var(--cat-text-3);display:flex;flex:none;font-size:11px;gap:6px;line-height:16px;margin-top:auto;padding-top:2px}
+      .eng-cat-foot svg{flex:none;opacity:.85}
+
+      /* 空状态 / 加载 / 失败 / 无匹配 */
+      .eng-cat-state{-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);align-items:center;background:var(--cat-panel);border:1px solid var(--cat-border);border-radius:16px;box-shadow:var(--cat-shadow);display:flex;flex:1 1 auto;flex-direction:column;justify-content:center;min-height:260px;padding:32px 24px;text-align:center}
+      .eng-cat-state-ico{align-items:center;border:1px solid transparent;border-radius:14px;display:inline-flex;height:48px;justify-content:center;margin-bottom:14px;width:48px}
+      .eng-cat-state-error .eng-cat-state-ico{background:var(--cat-amber-soft);border-color:var(--cat-amber-border);color:var(--cat-amber)}
+      .eng-cat-state-loading .eng-cat-state-ico{background:var(--cat-accent-soft);border-color:var(--cat-accent-border);color:var(--cat-accent-text)}
+      .eng-cat-spinner{animation:eng-cat-spin .85s linear infinite;border:2px solid var(--cat-accent-border);border-radius:50%;border-top-color:var(--cat-accent);flex:none;height:22px;width:22px}
+      .eng-cat-state-title{color:var(--cat-text);font-size:15px;font-weight:650;line-height:24px;margin:0}
+      .eng-cat-state-text{color:var(--cat-text-2);font-size:12.5px;line-height:1.8;margin:6px 0 0;max-width:58ch;overflow-wrap:anywhere}
+      .eng-cat-state-btn{align-items:center;background:var(--cat-accent-soft);border:1px solid var(--cat-accent-border);border-radius:9px;color:var(--cat-accent-text);cursor:pointer;display:inline-flex;font:inherit;font-size:12.5px;font-weight:600;gap:6px;height:34px;margin-top:16px;padding:0 14px;transition:background-color .14s ease,border-color .14s ease}
+      .eng-cat-state-btn:hover{background:var(--cat-accent-soft-strong);border-color:var(--cat-accent)}
+      .eng-cat-state-btn:focus-visible{outline:2px solid var(--cat-accent);outline-offset:2px}
+      .eng-cat-detail-empty{align-items:center;justify-content:center;gap:10px;text-align:center}
+      .eng-cat-empty-ico{align-items:center;background:var(--cat-raised);border:1px solid var(--cat-border);border-radius:13px;color:var(--cat-text-3);display:inline-flex;flex:none;height:44px;justify-content:center;width:44px}
+      .eng-cat-empty{color:var(--cat-text-3);font-size:13px;line-height:1.78;margin:0;max-width:36ch}
+      .eng-cat-noresult{align-items:center;display:flex;flex-direction:column;gap:5px;padding:38px 14px 30px;text-align:center}
+      .eng-cat-noresult-ico{align-items:center;background:var(--cat-raised);border:1px solid var(--cat-border);border-radius:12px;color:var(--cat-text-3);display:inline-flex;height:38px;justify-content:center;margin-bottom:4px;width:38px}
+      .eng-cat-noresult-t{color:var(--cat-text);font-size:13px;font-weight:650;line-height:20px}
+      .eng-cat-noresult-s{color:var(--cat-text-3);font-size:11.5px;line-height:18px}
+      .eng-cat-linkbtn{background:transparent;border:1px solid var(--cat-accent-border);border-radius:8px;color:var(--cat-accent-text);cursor:pointer;font:inherit;font-size:12px;font-weight:550;height:28px;margin-top:8px;padding:0 12px;transition:background-color .13s ease}
+      .eng-cat-linkbtn:hover{background:var(--cat-accent-soft)}
+      .eng-cat-linkbtn:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
+
+      /* ── 自适应（按主区自身宽度，不按视口）────────────────────────────── */
+      @container engcat (max-width:900px){
+        .eng-cat-shell{height:auto;min-height:100%}
+        .eng-cat-main{display:flex;flex-direction:column;flex:0 0 auto}
+        .eng-cat-list-panel{flex:none;max-height:310px}
+        .eng-cat-detail-wrap>.eng-cat-detail{flex:none;min-height:280px;overflow:visible}
+      }
+      @container engcat (max-width:780px){
+        .eng-cat-stages{grid-template-columns:repeat(4,minmax(0,1fr))}
+        .eng-cat-cols{grid-template-columns:minmax(0,1fr)}
+      }
+      @container engcat (max-width:560px){
+        .eng-cat-top{flex-wrap:wrap}
+        .eng-cat-top-actions{padding-top:0}
+        .eng-cat-search{flex:1 1 100%;min-width:0}
+        .eng-cat-tabs{display:flex;flex-wrap:wrap;width:100%}
+        .eng-cat-tab{flex:1 1 auto;justify-content:center}
+        .eng-cat-stages{grid-template-columns:repeat(2,minmax(0,1fr))}
+        .eng-cat-detail{padding:18px 16px 14px}
+        .eng-cat-hero-ico{border-radius:12px;height:46px;width:46px}
+        .eng-cat-dt{font-size:19px;line-height:28px}
+        .eng-cat-tech-row{gap:2px 10px;grid-template-columns:minmax(0,1fr) auto}
+        .eng-cat-tech-row dt{grid-column:1/-1}
+      }
+      @media(prefers-reduced-motion:reduce){
+        .eng-cat-refresh,.eng-cat-tab,.eng-cat-item,.eng-cat-copy,.eng-cat-search,.eng-cat-search-x,.eng-cat-state-btn,.eng-cat-linkbtn{transition:none}
+        .eng-cat-spinner{animation-duration:2.4s}
+        .eng-cat-refresh-ico.spin{animation:none}
+      }
+
+      /* ══ 【工程模型插件 · 专家卡图鉴】库切换 + 索引目录 + 详情 ═══════════════ */
+      /* 工程设计分析 → 子目录「专家卡」 */
+      .eng-cat-subitem{margin-left:18px;position:relative;width:calc(100% - 18px)}
+      .eng-cat-subitem::after{background:var(--cat-divider);content:"";height:22px;left:-10px;position:absolute;top:50%;transform:translateY(-50%);width:1px}
+      .eng-cat-subitem-ico{align-items:center;background:var(--cat-accent-soft);border:1px solid var(--cat-accent-border);border-radius:8px;color:var(--cat-accent-text);display:inline-flex;flex:none;height:28px;justify-content:center;width:28px}
+      .eng-cat-subitem-n{color:var(--cat-text-3);font-size:10.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+      .eng-cat-subitem.on .eng-cat-subitem-ico{background:var(--cat-accent);border-color:var(--cat-accent);color:#fff}
+      .eng-cat-subitem.on .eng-cat-subitem-n{color:var(--cat-accent-text)}
+      .eng-cat-subdir-card{align-items:center;background:var(--cat-inset);border:1px dashed var(--cat-accent-border);border-radius:12px;color:inherit;cursor:pointer;display:flex;flex:none;font:inherit;gap:11px;margin:0 0 12px;padding:10px 13px;text-align:left;transition:background-color .13s ease,border-color .13s ease;width:100%}
+      .eng-cat-subdir-card:hover{background:var(--cat-accent-soft);border-style:solid}
+      .eng-cat-subdir-card:focus-visible{outline:2px solid var(--cat-accent);outline-offset:2px}
+      .eng-cat-subdir-ico{align-items:center;background:var(--cat-accent-soft);border:1px solid var(--cat-accent-border);border-radius:9px;color:var(--cat-accent-text);display:inline-flex;flex:none;height:36px;justify-content:center;width:36px}
+      .eng-cat-subdir-txt{display:flex;flex:1 1 auto;flex-direction:column;gap:1px;min-width:0}
+      .eng-cat-subdir-t{color:var(--cat-text);font-size:13px;font-weight:650;line-height:20px}
+      .eng-cat-subdir-s{color:var(--cat-text-2);font-size:11.5px;line-height:18px;overflow-wrap:anywhere}
+      .eng-cat-subdir-go{align-items:center;color:var(--cat-accent-text);display:inline-flex;flex:none;font-size:12px;font-weight:600;gap:3px;white-space:nowrap}
+      .eng-cat-detail-wrap.is-cards{min-height:0;min-width:0}
+      /* ── 专家卡 · 工程设计分析的子目录（嵌在目录右栏）─────────────────────── */
+      .eng-cards-root{display:flex;flex:1 1 auto;flex-direction:column;gap:10px;min-height:0;min-width:0}
+      .eng-cards-head{align-items:flex-start;display:flex;flex:none;flex-wrap:wrap;gap:8px 12px;justify-content:space-between;min-width:0}
+      .eng-cards-head-main{min-width:0}
+      .eng-cards-crumb{align-items:center;color:var(--cat-text-3);display:flex;flex-wrap:wrap;font-size:11.5px;gap:5px;line-height:18px}
+      .eng-cards-crumb b{color:var(--cat-accent-text);font-weight:650}
+      .eng-cards-crumb i{font-style:normal;opacity:.65}
+      .eng-cards-h{color:var(--cat-text);font-size:19px;font-weight:650;letter-spacing:-.005em;line-height:28px;margin:2px 0 0}
+      .eng-cards-sub{color:var(--cat-text-2);font-size:12px;line-height:19px;margin:2px 0 0;overflow-wrap:anywhere}
+      .eng-cards-kpis{align-items:center;display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+      .eng-cards-kpi{align-items:center;background:var(--cat-raised);border:1px solid var(--cat-border);border-radius:999px;color:var(--cat-text-2);display:inline-flex;font-size:11px;gap:5px;line-height:1;padding:4px 9px;white-space:nowrap}
+      .eng-cards-kpi b{color:var(--cat-text);font-variant-numeric:tabular-nums;font-weight:650}
+      .eng-cards-kpi.arch{background:var(--cat-amber-soft);border-color:var(--cat-amber-border);color:var(--cat-amber)}
+      .eng-cards-kpi.arch b{color:var(--cat-amber)}
+      .eng-cards-kpi.src{background:var(--cat-green-soft);border-color:var(--cat-green-border);color:var(--cat-green)}
+      .eng-cards-kpi.src b{color:var(--cat-green)}
+      .eng-cards-kpi.warn{background:var(--cat-amber-soft);border-color:var(--cat-amber-border);color:var(--cat-amber)}
+      .eng-cards-kpi.warn b{color:var(--cat-amber)}
+      .eng-cards-head-actions{align-items:center;display:flex;flex-wrap:wrap;gap:6px}
+
+      .eng-cards-btn{align-items:center;background:var(--cat-raised);border:1px solid var(--cat-border);border-radius:8px;color:var(--cat-text-2);cursor:pointer;display:inline-flex;flex:none;font:inherit;font-size:12px;font-weight:550;gap:5px;height:30px;line-height:1;padding:0 10px;transition:background-color .12s ease,border-color .12s ease,color .12s ease;white-space:nowrap}
+      .eng-cards-btn:hover:not(:disabled){background:var(--cat-raised-hover);color:var(--cat-text)}
+      .eng-cards-btn:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
+      .eng-cards-btn:disabled{cursor:default;opacity:.45}
+      .eng-cards-btn.primary{background:var(--cat-accent-soft);border-color:var(--cat-accent-border);color:var(--cat-accent-text);font-weight:600}
+      .eng-cards-btn.primary:hover:not(:disabled){background:var(--cat-accent-soft-strong);color:var(--cat-accent-text)}
+      .eng-cards-btn.good{background:var(--cat-green-soft);border-color:var(--cat-green-border);color:var(--cat-green);font-weight:600}
+      .eng-cards-btn.warn{background:var(--cat-amber-soft);border-color:var(--cat-amber-border);color:var(--cat-amber)}
+      .eng-cards-btn.ghost{background:transparent;border-color:transparent;color:var(--cat-text-3);padding:0 7px}
+      .eng-cards-btn.ghost:hover:not(:disabled){background:var(--cat-raised);color:var(--cat-text)}
+      .eng-cards-btn svg{flex:none}
+
+      .eng-cards-toolbar{align-items:center;display:flex;flex:none;flex-wrap:wrap;gap:7px 8px;min-width:0}
+      .eng-cards-search{align-items:center;background:var(--cat-input-bg);border:1px solid var(--cat-border);border-radius:9px;display:flex;flex:1 1 230px;gap:6px;height:34px;max-width:380px;min-width:190px;padding:0 4px 0 10px;transition:border-color .14s ease,box-shadow .14s ease}
+      .eng-cards-search:focus-within{border-color:var(--cat-accent-border);box-shadow:0 0 0 3px var(--cat-accent-soft)}
+      .eng-cards-search .eng-cat-search-ico{color:var(--cat-text-3)}
+      .eng-cards-search input{background:transparent;border:0;color:var(--cat-text);flex:1 1 auto;font:inherit;font-size:12.5px;height:100%;min-width:0;outline:0;padding:0}
+      .eng-cards-search input::placeholder{color:var(--cat-text-3)}
+      .eng-cards-search .eng-cat-search-x{flex:none}
+      .eng-cards-select{align-items:center;background:var(--cat-input-bg);border:1px solid var(--cat-border);border-radius:9px;display:inline-flex;gap:5px;height:34px;max-width:190px;min-width:0;padding:0 4px 0 9px;transition:border-color .14s ease,box-shadow .14s ease}
+      .eng-cards-select:focus-within{border-color:var(--cat-accent-border);box-shadow:0 0 0 3px var(--cat-accent-soft)}
+      .eng-cards-select>span{color:var(--cat-text-3);flex:none;font-size:11.5px;line-height:1;white-space:nowrap}
+      .eng-cards-select select{-webkit-appearance:none;appearance:none;background-color:transparent;background-image:linear-gradient(45deg,transparent 50%,var(--cat-text-3) 50%),linear-gradient(135deg,var(--cat-text-3) 50%,transparent 50%);background-position:calc(100% - 9px) 50%,calc(100% - 5px) 50%;background-repeat:no-repeat;background-size:4px 4px,4px 4px;border:0;border-radius:0 7px 7px 0;color:var(--cat-text);cursor:pointer;font:inherit;font-size:12px;font-weight:550;height:100%;min-width:0;outline:0;padding:0 20px 0 2px;text-overflow:ellipsis}
+      .eng-cards-select select option{background-color:#101a2b;color:#eef3fb}
+      body:not([data-ds-dark-theme]) .eng-cards-select select option{background-color:#ffffff;color:#122033}
+      body[data-ds-dark-theme] .eng-cards-select select option{background-color:#101a2b;color:#eef3fb}
+      .eng-cards-status{align-items:center;background:var(--cat-tabs-bg);border:1px solid var(--cat-border);border-radius:9px;display:inline-flex;flex:none;gap:2px;height:34px;padding:2px}
+      .eng-cards-status button{align-items:center;background:transparent;border:0;border-radius:7px;color:var(--cat-text-2);cursor:pointer;display:inline-flex;font:inherit;font-size:11.5px;font-weight:550;gap:4px;height:28px;line-height:1;padding:0 9px;white-space:nowrap}
+      .eng-cards-status button:hover{color:var(--cat-text)}
+      .eng-cards-status button[aria-pressed="true"]{background:var(--cat-tab-active);box-shadow:var(--cat-tab-shadow);color:var(--cat-tab-active-text);font-weight:650}
+      .eng-cards-status button:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
+      .eng-cards-status .n{font-variant-numeric:tabular-nums;font-size:10.5px;opacity:.8}
+      .eng-cards-quick{align-items:center;color:var(--cat-text-3);display:flex;flex:none;flex-wrap:wrap;font-size:11px;gap:5px 6px;line-height:18px}
+      .eng-cards-quick button{background:var(--cat-raised);border:1px solid transparent;border-radius:999px;color:var(--cat-text-2);cursor:pointer;font:inherit;font-size:11px;line-height:1;padding:4px 9px;transition:background-color .12s ease,color .12s ease,border-color .12s ease;white-space:nowrap}
+      .eng-cards-quick button:hover{background:var(--cat-accent-soft);border-color:var(--cat-accent-border);color:var(--cat-accent-text)}
+      .eng-cards-quick button:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
+      .eng-cards-flash{align-items:center;background:var(--cat-green-soft);border:1px solid var(--cat-green-border);border-radius:8px;color:var(--cat-green);display:inline-flex;flex:none;font-size:11.5px;gap:5px;line-height:17px;padding:4px 9px}
+      .eng-cards-flash.warn{background:var(--cat-amber-soft);border-color:var(--cat-amber-border);color:var(--cat-amber)}
+      .eng-cards-flash.bad{background:var(--cat-red-soft);border-color:var(--cat-red-border);color:var(--cat-red)}
+
+      .eng-cards-main{display:grid;flex:1 1 auto;gap:12px;grid-template-columns:minmax(230px,296px) minmax(0,1fr);min-height:0;min-width:0}
+      .eng-cards-list-panel{-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);background:var(--cat-panel);border:1px solid var(--cat-border);border-radius:14px;box-shadow:var(--cat-shadow);display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+      .eng-cards-list-head{align-items:center;border-bottom:1px solid var(--cat-divider);display:flex;flex:none;gap:8px;justify-content:space-between;min-height:40px;padding:0 12px}
+      .eng-cards-list-title{color:var(--cat-text);font-size:12px;font-weight:650;letter-spacing:.03em;line-height:18px;white-space:nowrap}
+      .eng-cards-list-meta{color:var(--cat-text-3);font-size:11px;font-variant-numeric:tabular-nums;line-height:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .eng-cards-list{display:flex;flex:1 1 auto;flex-direction:column;gap:2px;min-height:0;overflow-y:auto;padding:6px 6px 8px;scrollbar-color:var(--cat-scroll-thumb) transparent;scrollbar-width:thin}
+      .eng-cards-item{background:transparent;border:1px solid transparent;border-radius:10px;color:inherit;cursor:pointer;display:flex;flex:none;flex-direction:column;gap:3px;font:inherit;min-width:0;padding:7px 9px 8px;position:relative;text-align:left;transition:background-color .12s ease,border-color .12s ease;width:100%}
+      .eng-cards-item:hover{background:var(--cat-item-hover)}
+      .eng-cards-item.on{background:var(--cat-item-active);border-color:var(--cat-accent-border)}
+      .eng-cards-item.on::before{background:var(--cat-accent);border-radius:0 3px 3px 0;content:"";height:22px;left:-1px;position:absolute;top:50%;transform:translateY(-50%);width:3px}
+      .eng-cards-item:focus-visible{outline:2px solid var(--cat-accent);outline-offset:-2px}
+      .eng-cards-item.arch{opacity:.72}
+      .eng-cards-item-top{align-items:center;display:flex;flex-wrap:wrap;gap:4px 6px;min-width:0;width:100%}
+      .eng-cards-item-id{color:var(--cat-accent-text);flex:0 1 auto;font-family:var(--cat-font-mono);font-size:11px;font-weight:650;letter-spacing:.01em;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .eng-cards-item.on .eng-cards-item-id{color:var(--cat-tab-active-text)}
+      .eng-cards-item-vol{background:var(--cat-raised);border-radius:5px;color:var(--cat-text-3);flex:none;font-size:10px;font-weight:550;line-height:16px;padding:0 5px;white-space:nowrap}
+      .eng-cards-tag{border-radius:5px;flex:none;font-size:10px;font-weight:600;line-height:16px;padding:0 5px;white-space:nowrap}
+      .eng-cards-tag.edited{background:var(--cat-accent-soft);color:var(--cat-accent-text)}
+      .eng-cards-tag.archived{background:var(--cat-amber-soft);color:var(--cat-amber)}
+      .eng-cards-tag.recall{background:var(--cat-green-soft);color:var(--cat-green);font-variant-numeric:tabular-nums}
+      .eng-cards-item-title{color:var(--cat-text);display:-webkit-box;font-size:12.5px;font-weight:550;line-height:19px;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+      .eng-cards-item.on .eng-cards-item-title{font-weight:650}
+      .eng-cards-item-sub{align-items:center;color:var(--cat-text-3);display:flex;flex-wrap:wrap;font-size:10.5px;gap:2px 6px;line-height:16px;min-width:0}
+      .eng-cards-item-sub i{background:var(--cat-border-strong);border-radius:999px;flex:none;height:2px;width:2px}
+      .eng-cards-item-sub .t{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+      .eng-cards-pager{align-items:center;border-top:1px solid var(--cat-divider);display:flex;flex:none;gap:6px;justify-content:space-between;min-height:42px;padding:0 8px}
+      .eng-cards-pager-btn{align-items:center;background:var(--cat-raised);border:1px solid var(--cat-border);border-radius:8px;color:var(--cat-text-2);cursor:pointer;display:inline-flex;flex:none;font:inherit;font-size:11.5px;font-weight:550;gap:3px;height:27px;line-height:1;padding:0 8px;transition:background-color .12s ease,color .12s ease}
+      .eng-cards-pager-btn:hover:not(:disabled){background:var(--cat-raised-hover);color:var(--cat-text)}
+      .eng-cards-pager-btn:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
+      .eng-cards-pager-btn:disabled{cursor:default;opacity:.4}
+      .eng-cards-pager-info{color:var(--cat-text-3);font-size:11px;font-variant-numeric:tabular-nums;line-height:18px;text-align:center;white-space:nowrap}
+      .eng-cards-pager-info b{color:var(--cat-text-2);font-weight:600}
+
+      .eng-cards-screen-panel{-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);background:var(--cat-panel);border:1px solid var(--cat-border);border-radius:14px;box-shadow:var(--cat-shadow);display:flex;flex:1 1 auto;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+      .eng-cards-screenbar{align-items:center;border-bottom:1px solid var(--cat-divider);display:flex;flex:none;flex-wrap:wrap;gap:5px 8px;min-height:42px;padding:6px 10px 6px 14px}
+      .eng-cards-screenid{color:var(--cat-accent-text);font-family:var(--cat-font-mono);font-size:12px;font-weight:700;letter-spacing:.01em;line-height:20px;white-space:nowrap}
+      .eng-cards-screenfile{color:var(--cat-text-3);font-size:11px;line-height:18px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .eng-cards-screentime{color:var(--cat-text-3);font-size:11px;font-variant-numeric:tabular-nums;line-height:18px;white-space:nowrap}
+      .eng-cards-screenbar .grow{flex:1 1 auto;min-width:0}
+      .eng-cards-title-in{background:var(--cat-input-bg);border:1px solid var(--cat-accent-border);border-radius:7px;color:var(--cat-text);flex:1 1 200px;font:inherit;font-size:12.5px;font-weight:600;height:30px;min-width:120px;outline:0;padding:0 9px}
+      .eng-cards-title-in:focus{border-color:var(--cat-accent);box-shadow:0 0 0 3px var(--cat-accent-soft)}
+      .eng-cards-screen{color:var(--cat-text);flex:1 1 auto;font-family:inherit;font-size:13.5px;line-height:1.88;margin:0;min-height:0;overflow:auto;overflow-wrap:anywhere;padding:15px 20px 24px;scrollbar-color:var(--cat-scroll-thumb) transparent;scrollbar-width:thin;white-space:pre-wrap;word-break:break-word;tab-size:4}
+      .eng-cards-screen::selection{background:var(--cat-accent-soft-strong)}
+      /* ── 专家卡 · 排版后的文字展示屏（只改显示样式；原文/草稿数据一字不动）── */
+      .eng-carddoc{color:var(--cat-text);flex:1 1 auto;font-family:inherit;font-size:13.5px;line-height:1.82;min-height:0;min-width:0;overflow:auto;overflow-wrap:anywhere;padding:16px 22px 26px;scrollbar-color:var(--cat-scroll-thumb) transparent;scrollbar-width:thin;word-break:break-word}
+      .eng-carddoc ::selection{background:var(--cat-accent-soft-strong)}
+      .eng-carddoc-title{align-items:baseline;border-bottom:1px solid var(--cat-divider);display:flex;flex-wrap:wrap;font-size:18px;font-weight:680;gap:4px 10px;letter-spacing:.005em;line-height:1.5;margin:0 0 12px;padding:0 0 12px}
+      .eng-carddoc-title .k{color:var(--cat-accent-text);flex:none;font-family:var(--cat-font-mono);font-size:.8em;font-weight:650;letter-spacing:.01em}
+      .eng-carddoc-title.is-card .t{font-weight:680}
+      .eng-carddoc-title.is-main{margin-top:2px}
+      .eng-carddoc-title.is-main .k{display:none}
+      .eng-carddoc-h{color:var(--cat-text);font-weight:680;line-height:1.5;margin:19px 0 8px}
+      .eng-carddoc-h.d1{font-size:19px}
+      .eng-carddoc-h.d2{font-size:15.5px}
+      .eng-carddoc-h.d3{font-size:14.2px}
+      .eng-carddoc-h.d4{color:var(--cat-text-2);font-size:13.5px}
+      .eng-carddoc-h.d5,.eng-carddoc-h.d6{color:var(--cat-text-2);font-size:13px}
+      .eng-carddoc-p{color:var(--cat-text);margin:0 0 9px;white-space:pre-wrap}
+      .eng-carddoc strong{color:var(--cat-text);font-weight:700}
+      .eng-carddoc em{font-style:italic}
+      .eng-carddoc del{opacity:.72;text-decoration:line-through}
+      .eng-carddoc-a{color:var(--cat-accent-text);text-decoration:underline;text-underline-offset:2px}
+      .eng-carddoc-code{background:var(--cat-raised);border:1px solid var(--cat-divider);border-radius:5px;font-family:ui-monospace,SFMono-Regular,Consolas,'Cascadia Mono',monospace;font-size:.88em;padding:1px 5px;white-space:pre-wrap}
+      .eng-carddoc-pre{background:var(--cat-inset);border:1px solid var(--cat-divider);border-radius:10px;color:var(--cat-text);font-family:ui-monospace,SFMono-Regular,Consolas,'Cascadia Mono',monospace;font-size:12.5px;line-height:1.65;margin:9px 0 13px;overflow-x:auto;padding:11px 14px;tab-size:4;white-space:pre;word-break:normal}
+      .eng-carddoc-pre code{font-family:inherit}
+      .eng-carddoc-quote{border-left:3px solid var(--cat-accent-border);color:var(--cat-text-2);margin:9px 0 13px;padding:2px 0 2px 13px}
+      .eng-carddoc-quote>.eng-carddoc-p:last-child{margin-bottom:0}
+      .eng-carddoc-hr{border:0;border-top:1px solid var(--cat-divider);height:0;margin:16px 0}
+      .eng-carddoc-list{margin:5px 0 10px;padding-left:24px}
+      .eng-carddoc-list.ol{list-style:none;padding-left:0}
+      .eng-carddoc-list.ul{list-style:disc}
+      .eng-carddoc-list li{margin:3px 0;padding-left:0}
+      .eng-carddoc-list.ol>li{display:grid;gap:0 7px;grid-template-columns:auto minmax(0,1fr)}
+      .eng-carddoc-list.ol>li>.eng-carddoc-num{color:var(--cat-accent-text);font-variant-numeric:tabular-nums;font-weight:650;line-height:1.82;text-align:right;white-space:nowrap}
+      .eng-carddoc-list .eng-carddoc-list{margin:3px 0 4px}
+      .eng-carddoc-li{min-width:0}
+      .eng-carddoc-li>.eng-carddoc-p:last-child,.eng-carddoc-li>.eng-carddoc-list:last-child,.eng-carddoc-qbody>.eng-carddoc-p:last-child{margin-bottom:0}
+      .eng-carddoc-li-line{white-space:pre-wrap}
+      .eng-carddoc-sub{min-width:0}
+      .eng-carddoc-math{color:var(--cat-text);font-family:'Cambria Math','STIX Two Math','Times New Roman',serif;font-size:1.04em;letter-spacing:.01em}
+      .eng-carddoc-formula{background:var(--cat-inset);border:1px solid var(--cat-divider);border-radius:10px;color:var(--cat-text);font-family:'Cambria Math','STIX Two Math','Times New Roman',serif;font-size:14.5px;line-height:1.9;margin:9px 0 13px;overflow-x:auto;padding:9px 14px;text-align:center;white-space:normal}
+      .eng-carddoc-pre-table{font-size:12px;white-space:pre;max-width:100%;overflow-x:auto}
+      .eng-carddoc-tablescroll{margin:10px 0 14px;max-width:100%;overflow-x:auto;scrollbar-color:var(--cat-scroll-thumb) transparent;scrollbar-width:thin}
+      .eng-carddoc table{border-collapse:collapse;font-size:12.5px;line-height:1.68;table-layout:auto;width:auto;max-width:100%;white-space:normal}
+      .eng-carddoc th,.eng-carddoc td{border:1px solid var(--cat-border);padding:6px 11px;text-align:left;vertical-align:top;overflow-wrap:anywhere;word-break:normal;white-space:normal;min-width:2.2em}
+      .eng-carddoc thead th{background:var(--cat-raised);color:var(--cat-text);font-weight:650;white-space:nowrap}
+      .eng-carddoc tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--cat-raised) 42%,transparent)}
+      .eng-carddoc td>.eng-carddoc-p:last-child{margin-bottom:0}
+      .eng-carddoc-kv{border:1px solid var(--cat-divider);border-radius:10px;display:grid;grid-template-columns:max-content minmax(0,1fr);margin:9px 0 14px;overflow:hidden}
+      .eng-carddoc-kv .k{align-items:center;background:var(--cat-raised);border-bottom:1px solid var(--cat-divider);color:var(--cat-text-2);display:flex;font-size:12.5px;font-weight:640;line-height:1.68;padding:6px 13px;white-space:nowrap}
+      .eng-carddoc-kv .v{border-bottom:1px solid var(--cat-divider);color:var(--cat-text);font-size:13px;line-height:1.68;min-width:0;padding:6px 13px}
+      .eng-carddoc-kv .k:nth-last-child(2),.eng-carddoc-kv .v:last-child{border-bottom:0}
+      .eng-carddoc-kv .k .eng-carddoc-p,.eng-carddoc-kv .v .eng-carddoc-p{margin:0}
+      .eng-carddoc-kv .v .eng-carddoc-list{margin:2px 0}
+      .eng-carddoc-kv .eng-carddoc-tablescroll{margin:5px 0}
+      .eng-carddoc-fallback{background:var(--cat-inset);border:1px dashed var(--cat-border);border-radius:10px;color:var(--cat-text-2);font-size:11.5px;line-height:17px;margin:0 0 10px;padding:6px 10px}
+      .eng-carddoc-json{background:var(--cat-inset);border:1px solid var(--cat-divider);border-radius:10px;color:var(--cat-text);font-family:ui-monospace,SFMono-Regular,Consolas,'Cascadia Mono',monospace;font-size:12.5px;line-height:1.7;margin:0;overflow-x:auto;padding:12px 14px;white-space:pre-wrap;word-break:break-word}
+      .eng-cards-screenfile{max-width:100%}
+      .eng-cards-editor{background:transparent;border:0;color:var(--cat-text);flex:1 1 auto;font-family:inherit;font-size:13.5px;line-height:1.88;margin:0;min-height:0;outline:0;overflow:auto;overflow-wrap:anywhere;padding:15px 20px 24px;resize:none;scrollbar-color:var(--cat-scroll-thumb) transparent;scrollbar-width:thin;tab-size:4;white-space:pre-wrap;word-break:break-word;width:100%}
+      .eng-cards-editor::selection{background:var(--cat-accent-soft-strong)}
+      .eng-cards-editbar{align-items:center;background:var(--cat-inset);border-top:1px solid var(--cat-divider);color:var(--cat-text-3);display:flex;flex:none;flex-wrap:wrap;font-size:11px;gap:5px 10px;line-height:17px;min-height:36px;padding:5px 12px}
+      .eng-cards-editbar .dirty{color:var(--cat-amber);font-weight:600}
+      .eng-cards-editbar .ok{color:var(--cat-green)}
+      .eng-cards-srcnote{background:var(--cat-inset);border-top:1px solid var(--cat-divider);color:var(--cat-text-3);flex:none;font-size:11px;line-height:17px;margin:0;padding:6px 14px}
+      .eng-cards-detail-state{align-items:center;color:var(--cat-text-2);display:flex;flex:1 1 auto;flex-direction:column;gap:10px;justify-content:center;min-height:240px;padding:24px;text-align:center}
+      .eng-cards-detail-state .eng-cat-spinner{height:26px;width:26px}
+      .eng-cards-detail-state-title{color:var(--cat-text);font-size:14px;font-weight:650;line-height:22px;margin:0}
+      .eng-cards-detail-state-text{color:var(--cat-text-2);font-size:12.5px;line-height:1.8;margin:0;max-width:52ch;overflow-wrap:anywhere}
+      .eng-cards-state{min-height:200px}
+      .eng-cards-empty{display:flex;flex:1 1 auto;flex-direction:column;min-height:240px}
+      .eng-cards-noresult{align-items:center;display:flex;flex-direction:column;gap:5px;padding:34px 12px 26px;text-align:center}
+      .eng-cards-noresult-t{color:var(--cat-text);font-size:13px;font-weight:650;line-height:20px}
+      .eng-cards-noresult-s{color:var(--cat-text-3);font-size:11.5px;line-height:18px}
+
+      @container engcat (max-width:900px){
+        .eng-cards-main{display:flex;flex:0 0 auto;flex-direction:column}
+        .eng-cards-list-panel{flex:none;max-height:270px}
+        .eng-cards-screen-panel{flex:none;min-height:360px;max-height:70vh}
+      }
+      @container engcat (max-width:620px){
+        .eng-cards-search{flex-basis:100%;max-width:none}
+        .eng-cards-select{max-width:none}
+        .eng-cards-screenbar{padding:6px 8px 6px 12px}
+        .eng-cards-screen{padding:12px 14px 20px}
+        .eng-carddoc{padding:12px 14px 22px}
+        .eng-carddoc-title{font-size:16.5px}
+        .eng-carddoc-kv{grid-template-columns:minmax(0,1fr)}
+        .eng-carddoc-kv .k{border-bottom:0;padding-bottom:0}
+        .eng-cards-editor{padding:12px 14px 20px}
+      }
+      }`
+      ,
       '@media(prefers-color-scheme:dark){' +
         '.eng-mask{background:rgba(0,0,0,.45)}' +
         '.eng-console{background:#16181d;border-left-color:#33383f;color:#e5e7eb}' +
@@ -6706,6 +7204,65 @@ window.__ModuleLoader__.load({
     var ENG_CATALOG_KIND = { plugin: '插件', engine: '引擎', skill: '技能' };
 
     /**
+     * 目录页可选筛选项（v2）。'all' = 不按 kind 过滤。
+     * 文案保持「运行时插件 / 引擎与工具链 / 工程技能」，与分组标题一致。
+     */
+    var ENG_CATALOG_FILTERS = [
+      ['all', '全部'],
+      ['plugin', '插件'],
+      ['engine', '引擎'],
+      ['skill', '技能'],
+    ];
+
+    /** 搜索索引：名称 + 摘要 + 职责 + 落点 + 门禁 + 入口（全小写）。 */
+    function engCatalogHaystack(e) {
+      var parts = [e.name, e.summary, e.where, e.gate, e.entry, e.id, e.skill, e.pkg];
+      if (Array.isArray(e.role)) parts = parts.concat(e.role);
+      return parts.filter(function (x) { return x !== null && x !== undefined; })
+        .join('\n').toLowerCase();
+    }
+
+    /**
+     * 角色文本里的 **强调** 渲染为 <strong>。目录数据由宿主只读端点下发、
+     * 可信；这里只做极简 token 化，不解析 HTML、不执行任何脚本。
+     */
+    function engCatalogInline(text) {
+      var s = String(text == null ? '' : text);
+      if (s.indexOf('**') < 0) return s;
+      var parts = s.split('**');
+      return parts.map(function (part, i) {
+        return i % 2 === 1 ? h('strong', { key: 'em-' + i }, part) : part;
+      });
+    }
+
+    /** 写剪贴板：优先 navigator.clipboard，失败回退 execCommand('copy')。 */
+    function engCatalogCopy(text) {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return engCatalogCopyFallback(text); });
+        }
+      } catch (e) { /* fallthrough */ }
+      return Promise.resolve(engCatalogCopyFallback(text));
+    }
+    function engCatalogCopyFallback(text) {
+      try {
+        if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return false;
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', 'readonly');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = false;
+        try { ok = typeof document.execCommand === 'function' && document.execCommand('copy'); } catch (e2) { ok = false; }
+        if (ta.parentNode && typeof ta.parentNode.removeChild === 'function') ta.parentNode.removeChild(ta);
+        return ok;
+      } catch (e) { return false; }
+    }
+
+    /**
      * 左栏「工程模型插件」行的图标。
      * 官方 PanelIcon 把这个渲染结果【直接】放进 glyph 槽，所以必须返回 svg
      *   本身，不能再包 span（包了会变成行盒基线，图标被抬高一截 ——
@@ -6729,7 +7286,8 @@ window.__ModuleLoader__.load({
     /** 条目图标：用 SVG 画，避免依赖任何未声明的图标包。 */
     function EngCatalogGlyph(props) {
       var kind = props && props.kind ? String(props.kind) : 'plugin';
-      var common = { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true,
+      var gs = props && typeof props.size === 'number' && props.size > 0 ? props.size : 16;
+      var common = { viewBox: '0 0 16 16', width: gs, height: gs, 'aria-hidden': true,
         fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
         strokeLinejoin: 'round', strokeLinecap: 'round' };
       if (kind === 'skill') {
@@ -6746,75 +7304,200 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M6.2 2.6h3.6v1.9a1.2 1.2 0 0 0 2.4 0V2.6h1.2v3.6h-1.9a1.2 1.2 0 0 0 0 2.4h1.9v4.8H8.6v-1.9a1.2 1.2 0 0 0-2.4 0v1.9H2.6V8.6h1.9a1.2 1.2 0 0 0 0-2.4H2.6V2.6z' }));
     }
 
-    /** 一条目录的详情（右侧）。entry 为目录条目（含服务端补的 installed/version/path）。 */
+    /** 小型内联图标集（16px 线框，跟随 currentColor）。 */
+    function EngCatalogIcon(props) {
+      var name = props && props.name ? String(props.name) : '';
+      var size = props && props.size ? Number(props.size) : 16;
+      var common = { viewBox: '0 0 16 16', width: size, height: size, 'aria-hidden': true,
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.45,
+        strokeLinejoin: 'round', strokeLinecap: 'round' };
+      switch (name) {
+        case 'refresh':
+          return h('svg', common,
+            h('path', { d: 'M13.4 8a5.4 5.4 0 1 1-1.58-3.82' }),
+            h('path', { d: 'M13.5 2.6v2.9h-2.9' }));
+        case 'search':
+          return h('svg', common, h('circle', { cx: 7, cy: 7, r: 3.9 }), h('path', { d: 'm10.2 10.2 3 3' }));
+        case 'gate':
+          return h('svg', common,
+            h('path', { d: 'M8 1.8 13 3.8v4c0 3.1-2.05 5.25-5 6.4-2.95-1.15-5-3.3-5-6.4v-4z' }),
+            h('path', { d: 'm5.7 8 1.6 1.6 3-3.1' }));
+        case 'pin':
+          return h('svg', common,
+            h('path', { d: 'M8 14s4.2-3.7 4.2-7.1a4.2 4.2 0 1 0-8.4 0C3.8 10.3 8 14 8 14z' }),
+            h('circle', { cx: 8, cy: 6.9, r: 1.45 }));
+        case 'bolt':
+          return h('svg', common, h('path', { d: 'M8.9 1.8 3.6 9h3.7l-.5 5.2L12.4 7H8.6z' }));
+        case 'copy':
+          return h('svg', common,
+            h('rect', { x: 5.4, y: 5.4, width: 7.6, height: 7.6, rx: 1.6 }),
+            h('path', { d: 'M10.6 5.4V4.2a1.4 1.4 0 0 0-1.4-1.4H4.2a1.4 1.4 0 0 0-1.4 1.4v5a1.4 1.4 0 0 0 1.4 1.4h1.2' }));
+        case 'check':
+          return h('svg', common, h('path', { d: 'm3.2 8.3 3.1 3.1 6.5-6.8' }));
+        case 'lock':
+          return h('svg', common,
+            h('rect', { x: 3.2, y: 7, width: 9.6, height: 6.8, rx: 1.6 }),
+            h('path', { d: 'M5.3 7V5.1a2.7 2.7 0 0 1 5.4 0V7' }));
+        case 'arrow':
+          return h('svg', common, h('path', { d: 'M3 8h10M9.2 4.2 13 8l-3.8 3.8' }));
+        case 'left':
+          return h('svg', common, h('path', { d: 'M9.5 3.5 5 8l4.5 4.5' }));
+        case 'right':
+          return h('svg', common, h('path', { d: 'M6.5 3.5 11 8l-4.5 4.5' }));
+        case 'inbox':
+          return h('svg', common,
+            h('path', { d: 'M2 9.2 3.8 3.5h8.4L14 9.2v3.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z' }),
+            h('path', { d: 'M2 9.2h3.4l.7 1.5h3.8l.7-1.5H14' }));
+        case 'layers':
+          return h('svg', common,
+            h('path', { d: 'm8 2.2 5.6 2.9L8 8 2.4 5.1z' }),
+            h('path', { d: 'm2.6 7.9 5.4 2.8 5.4-2.8M2.6 10.6 8 13.4l5.4-2.8' }));
+        case 'book':
+          return h('svg', common,
+            h('path', { d: 'M2.4 3.2c1.9-.5 3.8-.2 5.6.9 1.8-1.1 3.7-1.4 5.6-.9v9.3c-1.9-.5-3.8-.2-5.6.9-1.8-1.1-3.7-1.4-5.6-.9z' }),
+            h('path', { d: 'M8 4.1v9.3' }));
+        default:
+          return null;
+      }
+    }
+
+    /**
+     * 一条目录的详情（右侧）。
+     * entry 为目录条目（含服务端补的 installed/version/path）。
+     * 纯展示组件，可在测试 / 外部复用里不带 hooks 直接调用。
+     */
     function EngCatalogDetail(props) {
       var e = props && props.entry ? props.entry : null;
       var stages = Array.isArray(props && props.stages) ? props.stages : [];
+      var copiedKey = props && typeof props.copiedKey === 'string' ? props.copiedKey : '';
+      var onCopy = props && typeof props.onCopy === 'function' ? props.onCopy : null;
       if (!e) {
         return h('div', { className: 'eng-cat-detail' },
-          h('p', { className: 'eng-cat-empty' }, '左侧选一个插件，这里显示它干什么、在哪一步起作用。'));
+          h('div', { className: 'eng-cat-detail-empty' },
+            h('span', { className: 'eng-cat-empty-ico' }, h(EngCatalogIcon, { name: 'inbox', size: 20 })),
+            h('p', { className: 'eng-cat-empty' }, '左侧选一个插件，这里显示它干什么、在哪一步起作用。')));
       }
+      var kind = e.kind ? String(e.kind) : 'plugin';
+      var kindLabel = ENG_CATALOG_KIND[kind] || kind;
+      var status = String(e.status || 'missing');
+      var statusLabel = ENG_CATALOG_STATUS[status] || status;
       var stageId = e.stage ? String(e.stage) : '';
       var stageLabel = '';
       for (var si = 0; si < stages.length; si++) {
         if (String(stages[si].id) === stageId) stageLabel = String(stages[si].label || stageId);
       }
+      var isAll = stageId === 'all';
       var stageChips = stages.length
-        ? h('div', { className: 'eng-cat-stages' }, stages.map(function (s) {
-            var on = stageId === 'all' || stageId === String(s.id);
-            return h('span', {
+        ? h('ol', { className: 'eng-cat-stages', 'aria-label': '七阶段流程定位' }, stages.map(function (s, idx) {
+            var on = isAll || stageId === String(s.id);
+            return h('li', {
               key: 'st-' + s.id,
-              className: 'eng-cat-stage' + (on ? ' on' : ''),
+              className: 'eng-cat-stage' + (on ? ' on' : '') + (isAll ? ' all' : ''),
               title: s.hint || '',
-            }, String(s.label || s.id));
+              'aria-current': (on && !isAll) ? 'step' : undefined,
+              'data-stage': String(s.id),
+            },
+              h('span', { className: 'eng-cat-stage-idx', 'aria-hidden': true }, '0' + (idx + 1)),
+              h('span', { className: 'eng-cat-stage-name' }, String(s.label || s.id)));
           }))
-        : null;
+        : h('p', { className: 'eng-cat-p' }, '贯穿全程');
+      var flowNote = isAll
+        ? '贯穿全程 · 七阶段都参与'
+        : (stageLabel ? '本项主要作用于 ' + stageLabel : '');
       var role = Array.isArray(e.role) ? e.role : (e.role ? [String(e.role)] : []);
-      return h('div', { className: 'eng-cat-detail' },
-        h('div', { className: 'eng-cat-dt' }, String(e.name || e.id || '')),
-        e.summary ? h('div', { className: 'eng-cat-ds' }, String(e.summary)) : null,
-        h('div', { className: 'eng-cat-meta' },
-          h('span', { className: 'eng-cat-tag' },
-            (ENG_CATALOG_STATUS[e.status] || String(e.status || ''))
-              + (e.version ? ' · v' + e.version : '')),
-          stageId === 'all'
-            ? h('span', { className: 'eng-cat-tag' }, '贯穿全程')
-            : (stageId ? h('span', { className: 'eng-cat-tag' }, '阶段：' + (stageLabel || stageId)) : null),
-          e.kind ? h('span', { className: 'eng-cat-tag' },
-            ENG_CATALOG_KIND[String(e.kind)] || String(e.kind)) : null),
+      var gateText = String(e.gate || '—');
+      var gateLabel = gateText.replace(/^—+$/, '');
+      var hasGate = gateLabel !== '' && gateLabel.indexOf('—') !== 0;
+      var whereText = String(e.where || '—');
+      var entryText = String(e.entry || '—');
+      var pathText = String(e.path || e.sourcePath || '—');
+      var docsText = e.docsPath ? String(e.docsPath) : '';
+      var copyBtn = function (key, label) {
+        if (!onCopy) return null;
+        var done = copiedKey === key;
+        return h('button', {
+          key: 'cp-' + key,
+          type: 'button',
+          className: 'eng-cat-copy' + (done ? ' copied' : ''),
+          onClick: function () { onCopy(key, label); },
+          'aria-label': '复制' + label,
+        },
+          h(EngCatalogIcon, { name: done ? 'check' : 'copy', size: 12 }),
+          done ? '已复制' : '复制');
+      };
+      return h('div', { className: 'eng-cat-detail', 'data-entry': String(e.id || '') },
+        h('div', { className: 'eng-cat-hero' },
+          h('span', { className: 'eng-cat-hero-ico k-' + kind }, h(EngCatalogGlyph, { kind: kind, size: 24 })),
+          h('div', { className: 'eng-cat-hero-body' },
+            h('div', { className: 'eng-cat-title-row' },
+              h('h2', { className: 'eng-cat-dt' }, String(e.name || e.id || '')),
+              h('span', { className: 'eng-cat-badges' },
+                h('span', { className: 'eng-cat-tag status-' + status },
+                  h('span', { className: 'eng-cat-dot ' + status, 'aria-hidden': true }),
+                  statusLabel + (e.version ? ' · v' + e.version : '')),
+                h('span', { className: 'eng-cat-tag k-' + kind }, kindLabel),
+                stageId
+                  ? h('span', { className: 'eng-cat-tag stage' }, isAll ? '贯穿全程' : '阶段：' + (stageLabel || stageId))
+                  : null)),
+            e.summary ? h('p', { className: 'eng-cat-ds' }, String(e.summary)) : null)),
 
-        h('div', { className: 'eng-cat-sec' }, '它做什么'),
-        role.length
-          ? h('div', null, role.map(function (line, i) {
-              return h('p', { key: 'r-' + i, className: 'eng-cat-p' }, String(line));
-            }))
-          : h('p', { className: 'eng-cat-p' }, '（暂无说明）'),
+        h('section', { className: 'eng-cat-flow', 'aria-label': '在流程里的位置' },
+          h('div', { className: 'eng-cat-sec-row' },
+            h('h3', { className: 'eng-cat-sec-h' }, '在流程里的位置'),
+            flowNote ? h('span', { className: 'eng-cat-flow-note' }, flowNote) : null),
+          stageChips),
 
-        h('div', { className: 'eng-cat-sec' }, '在流程里的位置'),
-        stageChips || h('p', { className: 'eng-cat-p' }, '贯穿全程'),
+        h('div', { className: 'eng-cat-cols' },
+          h('section', { className: 'eng-cat-card eng-cat-role-card', 'aria-label': '它做什么' },
+            h('div', { className: 'eng-cat-card-head' },
+              h('span', { className: 'eng-cat-card-ico' }, h(EngCatalogIcon, { name: 'bolt', size: 15 })),
+              h('h3', { className: 'eng-cat-sec-h' }, '它做什么')),
+            role.length
+              ? h('div', { className: 'eng-cat-role-list' }, role.map(function (line, i) {
+                  return h('div', { key: 'r-' + i, className: 'eng-cat-role' },
+                    h('span', { className: 'eng-cat-role-idx', 'aria-hidden': true }, '0' + (i + 1)),
+                    h('p', { className: 'eng-cat-p' }, engCatalogInline(line)));
+                }))
+              : h('p', { className: 'eng-cat-p' }, '（暂无说明）')),
 
-        h('div', { className: 'eng-cat-sec' }, '在哪能看到它'),
-        h('div', { className: 'eng-cat-kv' },
-          h('span', { className: 'eng-cat-k' }, '界面'),
-          h('span', { className: 'eng-cat-v' }, String(e.where || '—')),
-          h('span', { className: 'eng-cat-k' }, '守的门'),
-          h('span', { className: 'eng-cat-v' }, String(e.gate || '—')),
-          h('span', { className: 'eng-cat-k' }, '入口'),
-          h('span', { className: 'eng-cat-v' }, String(e.entry || '—')),
-          h('span', { className: 'eng-cat-k' }, '路径'),
-          h('span', { className: 'eng-cat-v' }, String(e.path || e.sourcePath || '—'))),
+          h('div', { className: 'eng-cat-side' },
+            h('section', { className: 'eng-cat-card eng-cat-gate' + (hasGate ? ' armed' : ''), 'aria-label': '它守的门' },
+              h('div', { className: 'eng-cat-card-kicker' },
+                h('span', { className: 'eng-cat-mini' }, h(EngCatalogIcon, { name: hasGate ? 'gate' : 'arrow', size: 14 })),
+                h('h3', { className: 'eng-cat-kicker-h' }, '它守的门')),
+              h('p', { className: 'eng-cat-p' }, gateText)),
+            h('section', { className: 'eng-cat-card eng-cat-where', 'aria-label': '在哪能看到它' },
+              h('div', { className: 'eng-cat-card-kicker' },
+                h('span', { className: 'eng-cat-mini' }, h(EngCatalogIcon, { name: 'pin', size: 14 })),
+                h('h3', { className: 'eng-cat-kicker-h' }, '在哪能看到它')),
+              h('p', { className: 'eng-cat-p' }, whereText)))),
 
-        e.docsPath
-          ? h('div', null,
-              h('div', { className: 'eng-cat-sec' }, '说明文档'),
-              h('pre', { className: 'eng-cat-code' }, String(e.docsPath)))
-          : null);
+        h('section', { className: 'eng-cat-tech', 'aria-label': '技术信息' },
+          h('div', { className: 'eng-cat-sec-row' },
+            h('span', { className: 'eng-cat-mini', style: { color: 'var(--cat-text-3)' } }, h(EngCatalogIcon, { name: 'layers', size: 14 })),
+            h('h3', { className: 'eng-cat-sec-h' }, '技术信息')),
+          h('dl', { className: 'eng-cat-tech-list' },
+            h('div', { className: 'eng-cat-tech-row' },
+              h('dt', null, '入口'), h('dd', null, entryText), copyBtn('entry', '入口')),
+            h('div', { className: 'eng-cat-tech-row' },
+              h('dt', null, '路径'), h('dd', null, pathText), copyBtn('path', '路径')),
+            docsText
+              ? h('div', { className: 'eng-cat-tech-row' },
+                  h('dt', null, '说明文档'), h('dd', null, docsText), copyBtn('docs', '说明文档路径'))
+              : null)),
+
+        h('div', { className: 'eng-cat-foot' },
+          h(EngCatalogIcon, { name: 'lock', size: 13 }),
+          h('span', null, '只读目录 · 仅展示工程模式随附的插件、引擎与技能，不会安装、卸载或修改配置')));
     }
 
     /**
-     * 左栏「工程模型插件」整页。
+     * 左栏「工程模型插件」整页（v2）。
      * hooks 必须写在任何早退分支之前（本仓库踩过两次：hook 数量跳变 →
      *   整个面板被 React 卸掉）。
+     * 交互：类型筛选 + 搜索（标题/摘要/职责/落点/门禁/入口），纯前端过滤；
+     *   选中条目被筛掉时自动展示当前可见的第一条（不写回 picked，
+     *   清空搜索后仍回到用户原来选中的那条）。数据只来自只读端点。
      */
     function EngPluginCatalog(props) {
       var st = useState({ stage: 'loading', data: null, err: '', code: '' });
@@ -6826,6 +7509,26 @@ window.__ModuleLoader__.load({
       var selSt = useState(0);
       var reloadSeq = selSt[0];
       var bump = selSt[1];
+      var fSt = useState('all');
+      var filter = fSt[0];
+      var setFilter = fSt[1];
+      var qSt = useState('');
+      var query = qSt[0];
+      var setQuery = qSt[1];
+      var cpSt = useState('');
+      var copiedKey = cpSt[0];
+      var setCopiedKey = cpSt[1];
+      var detailRef = useRef(null);
+      var listRef = useRef(null);
+      var copyTimer = useRef(null);
+      useEffect(function () {
+        return function () { if (copyTimer.current) clearTimeout(copyTimer.current); };
+      }, []);
+      // 列表回到顶部：首次数据到达、切换类型筛选或改搜索词时（选中项变化不重置，
+      //   避免用户滚动目录点击某条时列表突然跳回顶部）。
+      useEffect(function () {
+        if (listRef.current) listRef.current.scrollTop = 0;
+      }, [S.stage, filter, query]);
 
       useEffect(function () {
         var alive = true;
@@ -6873,80 +7576,1287 @@ window.__ModuleLoader__.load({
       var entries = Array.isArray(data.entries) ? data.entries : [];
       var stages = Array.isArray(data.stages) ? data.stages : [];
       var sum = data.summary || {};
-      var current = null;
-      for (var i = 0; i < entries.length; i++) {
-        if (String(entries[i].id) === picked) { current = entries[i]; break; }
+      var counts = { all: entries.length, plugin: 0, engine: 0, skill: 0 };
+      for (var ci = 0; ci < entries.length; ci++) {
+        var ck = String(entries[ci].kind || '');
+        if (Object.prototype.hasOwnProperty.call(counts, ck) && ck !== 'all') counts[ck]++;
       }
-      if (!current && entries.length) current = entries[0];
+      var needle = String(query == null ? '' : query).trim().toLowerCase();
+      var terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
+      var visible = entries.filter(function (e) {
+        if (filter !== 'all' && String(e.kind || '') !== filter) return false;
+        if (!terms.length) return true;
+        var hay = engCatalogHaystack(e);
+        for (var ti = 0; ti < terms.length; ti++) if (hay.indexOf(terms[ti]) < 0) return false;
+        return true;
+      });
+      var current = null;
+      for (var i = 0; i < visible.length; i++) {
+        if (String(visible[i].id) === picked) { current = visible[i]; break; }
+      }
+      if (!current && visible.length) current = visible[0];
+      var filtering = filter !== 'all' || terms.length > 0;
+      var loading = S.stage === 'loading';
+      var subSt = useState(false);
+      var subOpen = subSt[0];
+      var setSubOpen = subSt[1];
+
+      var doCopy = function (key, label, text) {
+        engCatalogCopy(text).then(function (ok) {
+          if (!ok) return;
+          setCopiedKey(key);
+          if (copyTimer.current) clearTimeout(copyTimer.current);
+          copyTimer.current = setTimeout(function () { setCopiedKey(''); }, 1600);
+        });
+      };
+      var onCopy = function (key, label) {
+        var text = key === 'entry' ? String((current && current.entry) || '—')
+          : key === 'path' ? String((current && (current.path || current.sourcePath)) || '—')
+          : key === 'docs' ? String((current && current.docsPath) || '') : '';
+        if (text) doCopy(key, label, text);
+      };
+      var resetFilters = function () { setFilter('all'); setQuery(''); };
+      var pickEntry = function (id) {
+        if (String(id) !== 'seven-stage') setSubOpen(false);
+        setPicked(String(id));
+        // 窄屏堆叠布局下，详情在目录下方：选中后把它滚进视野（宽屏时无操作）。
+        try {
+          if (detailRef.current && detailRef.current.scrollIntoView) {
+            detailRef.current.scrollIntoView({ block: 'nearest' });
+          }
+        } catch (e) { /* 忽略：滚动只是增强 */ }
+      };
 
       var listRows = [];
       for (var g = 0; g < ENG_CATALOG_GROUPS.length; g++) {
         var kind = ENG_CATALOG_GROUPS[g][0];
         var rows = [];
-        for (var r = 0; r < entries.length; r++) {
-          if (String(entries[r].kind) === kind) rows.push(entries[r]);
+        for (var r = 0; r < visible.length; r++) {
+          if (String(visible[r].kind) === kind) rows.push(visible[r]);
         }
         if (!rows.length) continue;
-        listRows.push(h('div', { key: 'g-' + kind, className: 'eng-cat-grp' }, ENG_CATALOG_GROUPS[g][1]));
+        listRows.push(h('div', { key: 'g-' + kind, className: 'eng-cat-grp', role: 'presentation' },
+          h('span', { className: 'eng-cat-grp-mark ' + kind, 'aria-hidden': true }),
+          h('span', null, ENG_CATALOG_GROUPS[g][1]),
+          h('span', { className: 'eng-cat-grp-n' }, String(rows.length))));
         // ⚠️ 必须用 IIFE 固化 e：var 在循环里是同一个绑定，直接写 onClick
         //   会让所有行都指向最后一个条目（点哪行都跳最后一项）。
         rows.forEach(function (row) {
           var on = !!(current && String(current.id) === String(row.id));
+          var stKey = String(row.status || 'missing');
           listRows.push(h('button', {
             key: 'i-' + row.id, type: 'button',
             className: 'eng-cat-item' + (on ? ' on' : ''),
-            'aria-current': on ? 'true' : undefined,
-            onClick: function () { setPicked(String(row.id)); },
+            'aria-pressed': on ? 'true' : 'false',
+            'data-id': String(row.id),
+            onClick: function () { pickEntry(row.id); },
           },
-            h('span', { className: 'eng-cat-ico' }, h(EngCatalogGlyph, { kind: row.kind })),
+            h('span', { className: 'eng-cat-ico ' + String(row.kind || 'plugin') }, h(EngCatalogGlyph, { kind: row.kind, size: 17 })),
             h('span', { className: 'eng-cat-txt' },
               h('span', { className: 'eng-cat-name' }, String(row.name || row.id)),
               h('span', { className: 'eng-cat-sub' }, String(row.summary || ''))),
-            h('span', {
-              className: 'eng-cat-dot ' + String(row.status || 'missing'),
-              title: ENG_CATALOG_STATUS[row.status] || String(row.status || ''),
-            })));
+            h('span', { className: 'eng-cat-item-end' },
+              h('span', {
+                className: 'eng-cat-dot ' + stKey,
+                role: 'img',
+                'aria-label': '安装状态：' + (ENG_CATALOG_STATUS[stKey] || stKey),
+                title: ENG_CATALOG_STATUS[stKey] || stKey,
+              }))));
+          // 「工程设计分析」的子目录：专家卡（点击后在右侧打开专家卡目录）
+          if (String(row.id) === 'seven-stage') {
+            var subOn = !!(current && String(current.id) === 'seven-stage' && subOpen);
+            listRows.push(h('button', {
+              key: 'sub-expert-cards', type: 'button',
+              className: 'eng-cat-item eng-cat-subitem' + (subOn ? ' on' : ''),
+              'aria-pressed': subOn ? 'true' : 'false',
+              'data-id': 'seven-stage/expert-cards',
+              title: '工程设计分析的子目录：专家卡（只读原文，可编辑草稿、归档、恢复）',
+              onClick: function () { setPicked('seven-stage'); setSubOpen(true); },
+            },
+              h('span', { className: 'eng-cat-subitem-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'book', size: 15 })),
+              h('span', { className: 'eng-cat-txt' },
+                h('span', { className: 'eng-cat-name' }, '专家卡'),
+                h('span', { className: 'eng-cat-sub' }, '七卷分类总表 · 原文投屏 · 可改可归档')),
+              h('span', { className: 'eng-cat-item-end' },
+                h('span', { className: 'eng-cat-subitem-n' }, '7,781'))));
+          }
         });
       }
 
-      return h('div', { className: 'eng-cat' },
-        h('div', { className: 'eng-cat-hd' },
-          h('div', { className: 'eng-cat-hd-t' }, '工程模型插件'),
-          h('div', { className: 'eng-cat-hd-s' },
-            '工程模式自带、并真正在跑的插件与技能。点开任一条，看它做什么、在哪一步起作用。'),
-          h('div', { className: 'eng-cat-hd-b' },
-            S.stage === 'ready'
-              ? h('span', { className: 'eng-cat-pill' }, '共 ' + (sum.total || entries.length) + ' 项')
-              : null,
-            S.stage === 'ready'
-              ? h('span', { className: 'eng-cat-pill' }, '已安装 ' + (sum.installed || 0))
-              : null,
-            S.stage === 'ready' && sum.source
-              ? h('span', { className: 'eng-cat-pill' }, '仅在仓库 ' + sum.source) : null,
-            S.stage === 'ready' && sum.missing
-              ? h('span', { className: 'eng-cat-pill' }, '未找到 ' + sum.missing) : null,
-            h('button', {
-              className: 'eng-cat-pill', type: 'button',
-              style: { cursor: 'pointer' },
-              onClick: function () { bump(function (n) { return n + 1; }); },
-            }, '刷新'))),
+      /* 页头：标题 + 一句话说明 + 概览（只在有数据时出现）。
+         刷新按钮始终存在（失败状态下也可重试）。 */
+      var header = h('header', { className: 'eng-cat-top' },
+        h('div', { className: 'eng-cat-heading' },
+          h('div', { className: 'eng-cat-eyebrow' }, 'ENGINEERING · CATALOG'),
+          h('h1', { className: 'eng-cat-hd-t' }, '工程模型插件'),
+          h('p', { className: 'eng-cat-hd-s' },
+            '工程模式随附的插件、引擎与技能：看它做什么、在哪一步起作用、守哪道门。'),
+          S.stage === 'ready'
+            ? h('div', { className: 'eng-cat-hd-b', 'aria-label': '目录概览' },
+                h('span', { className: 'eng-cat-kpi total' }, '共 ', h('b', null, String(sum.total || entries.length)), ' 项'),
+                h('span', { className: 'eng-cat-kpi installed' },
+                  h('span', { className: 'eng-cat-dot installed', 'aria-hidden': true }), '已安装 ', h('b', null, String(sum.installed || 0))),
+                sum.source
+                  ? h('span', { className: 'eng-cat-kpi source' },
+                      h('span', { className: 'eng-cat-dot source', 'aria-hidden': true }), '仅在仓库 ', h('b', null, String(sum.source))) : null,
+                sum.missing
+                  ? h('span', { className: 'eng-cat-kpi missing' },
+                      h('span', { className: 'eng-cat-dot missing', 'aria-hidden': true }), '未找到 ', h('b', null, String(sum.missing))) : null)
+            : null),
+        h('div', { className: 'eng-cat-top-actions' },
+          h('button', {
+            type: 'button', className: 'eng-cat-refresh', disabled: loading,
+            'aria-label': loading ? '正在刷新目录' : '刷新工程插件目录',
+            onClick: function () { bump(function (n) { return n + 1; }); },
+          },
+            h('span', { className: 'eng-cat-refresh-ico' + (loading ? ' spin' : ''), 'aria-hidden': true }, h(EngCatalogIcon, { name: 'refresh', size: 14 })),
+            h('span', null, loading && S.data ? '刷新中…' : '刷新'))));
 
-        S.stage === 'loading'
-          ? h('div', { className: 'eng-cat-empty', role: 'status', style: { gridColumn: '1 / -1' } },
-              '正在读取工程插件目录…')
-          : S.stage === 'failed'
-            ? h('div', { className: 'eng-cat-empty', role: 'alert', style: { gridColumn: '1 / -1' } },
-                S.code === 'HOST_NOT_RELOADED'
-                  ? '工程插件目录暂时读不到：宿主还没加载这个端点。插件代码已更新，'
-                    + '但宿主半是进程级的 —— 完全退出并重开 DSH 之后这里就会有内容。'
-                  : '工程插件目录读取失败：' + (S.err || '未知原因'))
-            : (entries.length === 0
-                ? h('div', { className: 'eng-cat-empty', style: { gridColumn: '1 / -1' } },
-                    '目录是空的 —— 说明宿主返回了 0 条，而不是读取失败。')
-                : [
-                    h('div', { key: 'list', className: 'eng-cat-list' }, listRows),
-                    h(EngCatalogDetail, { key: 'detail', entry: current, stages: stages }),
-                  ]));
+      /* 工具栏：只在有数据时显示。计数始终来自完整目录（不是过滤后的）。 */
+      var toolbar = S.stage === 'ready' && entries.length
+        ? h('div', { className: 'eng-cat-toolbar' },
+            h('div', { className: 'eng-cat-tabs', role: 'group', 'aria-label': '按类型筛选' },
+              ENG_CATALOG_FILTERS.map(function (f) {
+                var fk = f[0];
+                var on = filter === fk;
+                return h('button', {
+                  key: 'tab-' + fk, type: 'button', className: 'eng-cat-tab',
+                  'aria-pressed': on ? 'true' : 'false',
+                  'data-filter': fk,
+                  onClick: function () { setFilter(fk); },
+                },
+                  f[1],
+                  h('span', { className: 'eng-cat-tab-n' }, String(counts[fk])));
+              })),
+            h('label', { className: 'eng-cat-search' },
+              h('span', { className: 'eng-cat-search-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'search', size: 15 })),
+              h('input', {
+                type: 'search', className: 'eng-cat-search-in',
+                value: query, 'aria-label': '搜索工程插件',
+                placeholder: '搜索名称、功能、阶段或入口…',
+                autoComplete: 'off', spellCheck: false,
+                onChange: function (ev) { setQuery(String((ev && ev.target && ev.target.value) || '')); },
+              }),
+              query
+                ? h('button', {
+                    type: 'button', className: 'eng-cat-search-x', 'aria-label': '清空搜索', title: '清空搜索',
+                    onClick: function () { setQuery(''); },
+                  }, '×')
+                : null))
+        : null;
+
+      var body = null;
+      if (S.stage === 'loading') {
+        body = h('div', { className: 'eng-cat-state eng-cat-state-loading', role: 'status', 'aria-live': 'polite' },
+          h('span', { className: 'eng-cat-state-ico' }, h('span', { className: 'eng-cat-spinner', 'aria-hidden': true })),
+          h('p', { className: 'eng-cat-state-title' }, S.data ? '正在刷新工程插件目录…' : '正在读取工程插件目录…'),
+          h('p', { className: 'eng-cat-state-text' }, '从宿主读取真实安装状态与版本号，请稍候。'));
+      } else if (S.stage === 'failed') {
+        body = h('div', { className: 'eng-cat-state eng-cat-state-error', role: 'alert' },
+          h('span', { className: 'eng-cat-state-ico' }, h(EngCatalogIcon, { name: 'layers', size: 22 })),
+          h('p', { className: 'eng-cat-state-title' }, '工程插件目录读取失败'),
+          h('p', { className: 'eng-cat-state-text' },
+            S.code === 'HOST_NOT_RELOADED'
+              ? '工程插件目录暂时读不到：宿主还没加载这个端点。插件代码已更新，但宿主半是进程级的 —— 完全退出并重开 DSH 之后这里就会有内容。'
+              : '工程插件目录读取失败：' + (S.err || '未知原因')),
+          h('button', { type: 'button', className: 'eng-cat-state-btn', onClick: function () { bump(function (n) { return n + 1; }); } },
+            h(EngCatalogIcon, { name: 'refresh', size: 14 }), '重新读取'));
+      } else if (entries.length === 0) {
+        body = h('div', { className: 'eng-cat-state', role: 'status' },
+          h('span', { className: 'eng-cat-state-ico' }, h(EngCatalogIcon, { name: 'inbox', size: 22 })),
+          h('p', { className: 'eng-cat-state-title' }, '目录是空的'),
+          h('p', { className: 'eng-cat-state-text' }, '宿主返回了 0 条 —— 这是空目录，而不是读取失败。'));
+      } else {
+        var listHead = h('div', { className: 'eng-cat-list-head' },
+          h('span', { className: 'eng-cat-list-title' }, '目录'),
+          h('span', { className: 'eng-cat-list-meta', 'aria-live': 'polite' },
+            filtering ? '筛选 ' + visible.length + ' / ' + entries.length + ' 项' : entries.length + ' 项'));
+        var listInner = visible.length
+          ? listRows
+          : h('div', { className: 'eng-cat-noresult' },
+              h('span', { className: 'eng-cat-noresult-ico' }, h(EngCatalogIcon, { name: 'search', size: 18 })),
+              h('span', { className: 'eng-cat-noresult-t' }, '没有匹配的条目'),
+              h('span', { className: 'eng-cat-noresult-s' }, '换个关键词，或清空筛选后重试'),
+              h('button', { type: 'button', className: 'eng-cat-linkbtn', onClick: resetFilters }, '清空筛选'));
+        body = h('div', { className: 'eng-cat-main' },
+          h('div', { className: 'eng-cat-list-panel' },
+            listHead,
+            h('div', { className: 'eng-cat-list', role: 'group', 'aria-label': '工程模式插件目录', ref: listRef }, listInner)),
+          h('div', { className: 'eng-cat-detail-wrap' + (subOpen && current && String(current.id) === 'seven-stage' ? ' is-cards' : ''), ref: detailRef },
+            subOpen && current && String(current.id) === 'seven-stage'
+              ? h(EngExpertCards, { active: true, onBack: function () { setSubOpen(false); } })
+              : h(React.Fragment, null,
+                  (current && String(current.id) === 'seven-stage')
+                    ? h('button', { type: 'button', className: 'eng-cat-subdir-card', onClick: function () { setSubOpen(true); } },
+                        h('span', { className: 'eng-cat-subdir-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'book', size: 18 })),
+                        h('span', { className: 'eng-cat-subdir-txt' },
+                          h('span', { className: 'eng-cat-subdir-t' }, '子目录 · 专家卡'),
+                          h('span', { className: 'eng-cat-subdir-s' }, '7,781 张七卷专家卡：按分类总表检索，右侧直接读原文；文字可改、可归档、可恢复。')),
+                        h('span', { className: 'eng-cat-subdir-go', 'aria-hidden': true }, '打开 ', h(EngCatalogIcon, { name: 'right', size: 13 })))
+                    : null,
+                  h(EngCatalogDetail, { entry: current, stages: stages, copiedKey: copiedKey, onCopy: onCopy }))));
+      }
+
+      return h('div', { className: 'eng-cat' },
+        h('div', { className: 'eng-cat-shell' + (subOpen && current && String(current.id) === 'seven-stage' ? ' is-cards' : '') },
+          h('div', { key: 'cat-head', style: { display: 'contents' } }, header, toolbar, body)));
+    }
+
+    /* ══════════════════════════════════════════════════════════════════════
+     * 【专家卡图鉴】EngExpertCards — 「工程模型插件」页的第二个内容库
+     * ══════════════════════════════════════════════════════════════════════
+     * 用户需求（2026-12-17）：
+     *   「把那个文件里面的 7000+ 多张卡片也做成一个插件显示目录……每一个卡片
+     *    都在『工程模式插件』中都是卡片详细页看到那个卡片的具体内容。最好还能
+     *    在插件页展示一下其相关插件的关系，和修改时间」
+     *
+     * 落点：不改左栏入口、不新增导航——直接在「工程模型插件」整页内切库。
+     * 数据：只读端点 GET /dsh-engineering-ui/expert-cards（宿主侧读桌面
+     *   「机械设计专家卡_7781张_分类与依赖/数据与核对」的 全卡.jsonl + 关系.jsonl，
+     *   原文只读 Z:/可）。浏览器不猜路径，也绝不把「读不到」渲染成「没有卡」。
+     *
+     * 性能：7781 张卡只经宿主分页下发（每页 30 张），浏览器只保留当前页；
+     *   单卡详情按需再取 view=card，原文摘录按需取 view=source。
+     * ⚠️ hooks 全部写在早退 return 之前，数量恒定。
+     */
+    var ENG_CARDS_URL = '/dsh-engineering-ui/expert-cards';
+    var ENG_CARDS_PAGE = 30;
+
+    /** 本地时间格式：YYYY-MM-DD HH:mm（Asia 本地时区，24 小时制）。 */
+    function engCardFmtTime(ms) {
+      if (typeof ms !== 'number' || !isFinite(ms) || ms <= 0) return '—';
+      try {
+        var d = new Date(ms);
+        if (isNaN(d.getTime())) return '—';
+        var p = function (n) { return (n < 10 ? '0' : '') + n; };
+        return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+      } catch (e) { return '—'; }
+    }
+    /** 列表用紧凑时间：同年 → MM-DD HH:mm，跨年 → YYYY-MM-DD。 */
+    function engCardFmtShort(ms) {
+      if (typeof ms !== 'number' || !isFinite(ms) || ms <= 0) return '';
+      try {
+        var d = new Date(ms);
+        if (isNaN(d.getTime())) return '';
+        var p = function (n) { return (n < 10 ? '0' : '') + n; };
+        return d.getFullYear() === new Date().getFullYear()
+          ? p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+          : d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+      } catch (e) { return ''; }
+    }
+    /** 读取只读专家卡端点；统一把网络 / HTTP / 业务错误变成 { ok:false, code, error }。 */
+    function engCardsFetch(url) {
+      if (typeof fetch !== 'function') return Promise.resolve({ ok: false, code: 'NO_FETCH', error: '当前环境没有 fetch，无法读取专家卡索引' });
+      return fetch(url, { cache: 'no-store' }).then(function (r) {
+        if (r.status === 404) return { ok: false, code: 'HOST_NOT_RELOADED', error: '宿主未加载专家卡端点（404）' };
+        if (!r.ok) return { ok: false, code: 'HTTP_' + r.status, error: '宿主返回 HTTP ' + r.status };
+        return r.json().then(function (j) {
+          if (j && j.ok === true) return j;
+          return { ok: false, code: String((j && j.code) || ''), error: String((j && (j.error || j.code)) || '专家卡索引不可用'), hint: (j && j.hint) || '' };
+        }, function () { return { ok: false, code: 'BAD_JSON', error: '宿主返回的专家卡数据不是合法 JSON' }; });
+      }, function (err) {
+        return { ok: false, code: 'NETWORK', error: String((err && err.message) || err || '网络错误') };
+      });
+    }
+
+    /** POST JSON 到专家卡端点（保存/归档/恢复/还原）；统一把网络/HTTP/业务错误变成 { ok:false, code, error }。 */
+    function engCardsPost(body) {
+      if (typeof fetch !== 'function') return Promise.resolve({ ok: false, code: 'NO_FETCH', error: '当前环境没有 fetch' });
+      return fetch(ENG_CARDS_URL, {
+        method: 'POST', cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }).then(function (r) {
+        if (r.status === 404) return { ok: false, code: 'HOST_NOT_RELOADED', error: '宿主未加载专家卡端点（404）' };
+        if (!r.ok) return { ok: false, code: 'HTTP_' + r.status, error: '宿主返回 HTTP ' + r.status };
+        return r.json().then(function (j) {
+          if (j && j.ok === true) return j;
+          return { ok: false, code: String((j && j.code) || ''), error: String((j && (j.error || j.code)) || '操作失败') };
+        }, function () { return { ok: false, code: 'BAD_JSON', error: '宿主返回的不是合法 JSON' }; });
+      }, function (err) { return { ok: false, code: 'NETWORK', error: String((err && err.message) || err || '网络错误') }; });
+    }
+
+    /* ── 专家卡 · 原文排版（纯展示层，零依赖，React 节点输出，不拼 HTML）────────
+     * 用户口径（2026-12-17）：「在不改变卡片内容的情况下，改一下显示逻辑」。
+     *   · 原文（Z:/可）与草稿（cards/<id>.json）一字不改；这里只决定「怎么显示」。
+     *   · 支持卡片里实际存在的写法：##/### 标题、加粗、斜体、删除线、行内代码、
+     *     围栏代码块、Markdown 表格（含对齐、\| 转义、单元格内加粗）、有序/无序列表与嵌套、
+     *     引用、分隔线、<br>/<sub>/<sup>、[文字](http链接)；
+     *   · 字段表（| 字段 | 内容 |）→ 键值卡；表「调度索引/设计动作/…」这类字段式行 → 键值卡；
+     *   · 缺少分隔行、只用 | 对齐的手写表 → 等宽预排版（不猜列）；
+     *   · 行间 $$…$$ / $…$ 公式：不假装成 MathJax 渲染，转成可读的 Unicode 数学文本
+     *     （上下标、分数、根号、求和等常见写法），不认识的命令原文保留；
+     *   · 任何不认识的结构一律退回纯文本节点，绝不吞字、不执行原文里的任何 HTML。
+     */
+    var ENG_CARD_GREEK = {
+      alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ', eta: 'η',
+      theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ',
+      pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', upsilon: 'υ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+      Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+      pm: '±', mp: '∓', times: '×', cdot: '·', div: '÷', ast: '∗', neq: '≠', ne: '≠', leq: '≤', le: '≤', geq: '≥', ge: '≥',
+      approx: '≈', sim: '∼', equiv: '≡', propto: '∝', infty: '∞', partial: '∂', nabla: '∇', to: '→', rightarrow: '→',
+      Rightarrow: '⇒', leftarrow: '←', Leftarrow: '⇐', leftrightarrow: '↔', mapsto: '↦', sum: 'Σ', prod: '∏', int: '∫',
+      oint: '∮', cdots: '⋯', ldots: '…', dots: '…', vdots: '⋮', ddots: '⋱', forall: '∀', exists: '∃', in: '∈', notin: '∉',
+      subset: '⊂', angle: '∠', perp: '⊥', parallel: '∥', langle: '⟨', rangle: '⟩', quad: ' ', qquad: '  ', '%': '%', degree: '°',
+      circ: '∘', triangle: '△', square: '□', prime: '′', therefore: '∴', because: '∵', hbar: 'ℏ', ell: 'ℓ', Re: 'ℜ', Im: 'ℑ',
+    };
+    var ENG_CARD_SUP = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '+': '⁺', '-': '⁻', '−': '⁻', '=': '⁼', '(': '⁽', ')': '⁾', 'n': 'ⁿ', 'i': 'ⁱ', 'a': 'ᵃ', 'b': 'ᵇ', 'c': 'ᶜ', 'd': 'ᵈ', 'e': 'ᵉ', 'f': 'ᶠ', 'g': 'ᵍ', 'h': 'ʰ', 'j': 'ʲ', 'k': 'ᵏ', 'l': 'ˡ', 'm': 'ᵐ', 'o': 'ᵒ', 'p': 'ᵖ', 'r': 'ʳ', 's': 'ˢ', 't': 'ᵗ', 'u': 'ᵘ', 'v': 'ᵛ', 'w': 'ʷ', 'x': 'ˣ', 'y': 'ʸ', 'z': 'ᶻ', 'T': 'ᵀ', 'k': 'ᵏ' };
+    var ENG_CARD_SUB = { '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉', '+': '₊', '-': '₋', '−': '₋', '=': '₌', '(': '₍', ')': '₎', 'a': 'ₐ', 'e': 'ₑ', 'h': 'ₕ', 'i': 'ᵢ', 'j': 'ⱼ', 'k': 'ₖ', 'l': 'ₗ', 'm': 'ₘ', 'n': 'ₙ', 'o': 'ₒ', 'p': 'ₚ', 'r': 'ᵣ', 's': 'ₛ', 't': 'ₜ', 'u': 'ᵤ', 'v': 'ᵥ', 'x': 'ₓ' };
+    /** 行内 LaTeX 子集 → Unicode 文本；未知写法保留原文（不丢信息）。 */
+    function engCardTex(math) {
+      var s = String(math == null ? '' : math);
+      // 先把 \text{..}/\mathrm{..}/\operatorname{..} 等提取出来占位，内容原样保留。
+      var stash = [];
+      s = s.replace(/\\(text|textrm|textbf|mathrm|mathit|mathbf|mathsf|operatorname|mathcal)\s*\{([^{}]*)\}/g, function (m0, cmd, inner) {
+        stash.push(inner);
+        return '\u0001' + (stash.length - 1) + '\u0002';
+      });
+      var style = { display: '', text: '', rm: '', it: '', bf: '', sf: '' };
+      function brace(arg) {
+        arg = String(arg == null ? '' : arg).trim();
+        if (arg.charAt(0) === '{' && arg.charAt(arg.length - 1) === '}') return arg.slice(1, -1);
+        return arg;
+      }
+      function toMapped(arg, table) {
+        var a = brace(arg);
+        var ok = true;
+        var out = '';
+        for (var i = 0; i < a.length; i++) {
+          var c = a.charAt(i);
+          if (c === '\\' && a.substr(i, 5) === '\\circ') { out += table === ENG_CARD_SUP ? '°' : '∘'; i += 4; continue; }
+          var t = table[c];
+          if (t === undefined) { ok = false; break; }
+          out += t;
+        }
+        return ok ? out : null;
+      }
+      function parse(str) {
+        var out = '';
+        var i = 0;
+        function readArg() {
+          // 跳过空白后读一个 {...} 或单个 token
+          while (i < str.length && str.charAt(i) === ' ') i++;
+          if (str.charAt(i) === '{') {
+            var depth = 1; var j = i + 1; var start = j;
+            while (j < str.length && depth > 0) {
+              var cc = str.charAt(j);
+              if (cc === '\\') { j += 2; continue; }
+              if (cc === '{') depth++;
+              else if (cc === '}') depth--;
+              j++;
+            }
+            var innerS = str.slice(start, j - 1);
+            i = j;
+            return parse(innerS);
+          }
+          if (str.charAt(i) === '\\') {
+            var mm = /^\\([A-Za-z]+|.)/.exec(str.slice(i));
+            i += mm ? mm[0].length : 1;
+            return mm ? cmd(mm[1]) : '';
+          }
+          var ch = str.charAt(i); i++;
+          return ch === undefined ? '' : ch;
+        }
+        function cmd(name) {
+          if ((name === 'frac' || name === 'dfrac' || name === 'tfrac' || name === 'cfrac') ) {
+            var num = readArg(); var den = readArg();
+            var simple = function (x) { return /^[0-9A-Za-z.]+$/.test(x) || (/^[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷˣʸᶻᵀ₀₁₂₃₄₅₆₇₈₉ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ]+$/.test(x)); };
+            if (simple(num) && simple(den)) return num + '/\u200b' + den;
+            if (simple(num)) return num + '/(' + den + ')';
+            if (simple(den)) return '(' + num + ')/' + den;
+            return '[' + num + ']/[' + den + ']';
+          }
+          if (name === 'sqrt') {
+            var idx = '';
+            if (str.charAt(i) === '[') { var k = str.indexOf(']', i); if (k > i) { idx = str.slice(i + 1, k); i = k + 1; } }
+            var rad = readArg();
+            var prettyIdx = idx ? toMapped('{' + idx + '}', ENG_CARD_SUP) || idx : '';
+            var needParen = rad.length > 1 && !/^[⁰¹²³⁴⁵⁶⁷⁸⁹]+$/.test(rad) && !/^\u221A/.test(rad);
+            return prettyIdx + '√' + (needParen ? '(' + rad + ')' : rad);
+          }
+          if (name === 'left' || name === 'right') {
+            while (i < str.length && str.charAt(i) === ' ') i++;
+            var d = str.charAt(i);
+            if (d === '.') { i++; return ''; }
+            if (d === '\\') { var m2 = /^\\([A-Za-z]+|.)/.exec(str.slice(i)); i += m2 ? m2[0].length : 1; return m2 ? cmd(m2[1]) : ''; }
+            i++;
+            return d === undefined ? '' : d;
+          }
+          if (name === 'big' || name === 'Big' || name === 'bigg' || name === 'Bigg') { return ''; }
+          if (name === 'overline' || name === 'bar') {
+            var ov = readArg();
+            return ov.normalize('NFC').split('').map(function (c) { var map = { a: 'ā', e: 'ē', i: 'ī', o: 'ō', u: 'ū', A: 'Ā', E: 'Ē', I: 'Ī', O: 'Ō', U: 'Ū', n: 'ñ', N: 'Ñ', y: 'ȳ', c: 'c̄', x: 'x̄', z: 'z̄', F: 'F̄', v: 'v̄', T: 'T̄', r: 'r̄', p: 'p̄' }; return map[c] || c; }).join('') + '';
+          }
+          if (name === 'hat') { var hv = readArg(); var hm = { a: 'â', e: 'ê', i: 'î', o: 'ô', u: 'û', A: 'Â', E: 'Ê', I: 'Î', O: 'Ô', U: 'Û', n: 'ñ', y: 'ŷ', w: 'ŵ', x: 'x̂' }; return hv.split('').map(function (c) { return hm[c] || c; }).join(''); }
+          if (name === 'vec') { var vv = readArg(); return vv + '\u20d7'; }
+          if (name === 'dot') { var dv = readArg(); var dm = { a: 'ȧ', e: 'ė', i: 'İ', o: 'ȯ', u: 'u̇', A: 'Ȧ', E: 'Ė', I: 'İ', O: 'Ȯ', U: 'U̇' }; return dv.split('').map(function (c) { return dm[c] || c; }).join(''); }
+          if (name === 'quad') return ' '; if (name === 'qquad') return '  ';
+          if (name === 'text' || name === 'mathrm' || name === 'mathbf' || name === 'operatorname') { return readArg(); }
+          if (ENG_CARD_GREEK[name] !== undefined) return ENG_CARD_GREEK[name];
+          return '\\' + name;
+        }
+        while (i < str.length) {
+          var ch = str.charAt(i);
+          if (ch === '\\') {
+            var m = /^\\([A-Za-z]+|.)/.exec(str.slice(i));
+            i += m ? m[0].length : 1;
+            if (!m) continue;
+            var nm = m[1];
+            if (nm === '\\') { out += ' '; continue; }
+            if (nm === ',' || nm === ';' || nm === ':' || nm === '!' || nm === ' ' || nm === '>' ) { out += ' '; continue; }
+            if (/^[A-Za-z]+$/.test(nm)) { out += cmd(nm); }
+            else { out += ENG_CARD_GREEK[nm] !== undefined ? ENG_CARD_GREEK[nm] : nm; }
+            continue;
+          }
+          if (ch === '{' || ch === '}') { i++; continue; }
+          if (ch === '^' || ch === '_') {
+            i++;
+            var argText = readArg();
+            var mapped = toMapped('{' + argText + '}', ch === '^' ? ENG_CARD_SUP : ENG_CARD_SUB);
+            if (mapped !== null) out += mapped;
+            else if (ch === '^') out += '^' + (/^[A-Za-z0-9]$/.test(argText) ? argText : '(' + argText + ')');
+            else out += '_' + (/^[A-Za-z0-9]+$/.test(argText) ? argText : '(' + argText + ')');
+            continue;
+          }
+          if (ch === '&') { i++; continue; }
+          if (ch === '~') { i++; out += '\u00a0'; continue; }
+          if (ch === ' ') { i++; continue; }
+          // 字母与数字/运算符之间留一点空隙，避免 a+b 挤成 ab（只在字母→字母以外不处理）
+          out += ch;
+          i++;
+        }
+        return out;
+      }
+      var res = parse(s);
+      res = res.replace(/\u0001(\d+)\u0002/g, function (m0, k) { return stash[Number(k)] !== undefined ? stash[Number(k)] : ''; });
+      return res.replace(/\s{2,}/g, ' ').trim();
+    }
+
+    /** 行内渲染：先切出 `代码`、$公式$ 作为原子，再在普通片段里处理粗体/斜体/删除线/行内小标签。 */
+    function engCardInline(text, keyPrefix, depth) {
+      var s = String(text == null ? '' : text);
+      if (!s) return [];
+      var out = [];
+      var kp = keyPrefix || 'ci';
+      var seq = 0;
+      var d = depth || 0;
+      function pushText(str) {
+        if (!str) return;
+        if (d > 4) { out.push(str); return; }
+        // 手工扫描（不用 lookbehind，兼容旧运行时），***粗斜体*** 这类嵌套可降级。
+        var i = 0;
+        var plain = '';
+        function flush() { if (plain) { out.push(plain); plain = ''; } }
+        while (i < str.length) {
+          var rest = str.slice(i);
+          var ch = str.charAt(i);
+          if (ch === '`') {
+            var km = /^(`+)([^`]+?)\1/.exec(rest);
+            if (km) { flush(); out.push(h('code', { key: kp + '-c' + (seq++), className: 'eng-carddoc-code' }, km[2])); i += km[0].length; continue; }
+          }
+          if (ch === '\\' && str.charAt(i + 1) === '$') { plain += '$'; i += 2; continue; }
+          if (ch === '\\' && /[\\`*_{}\[\]()#+\-.!~|]/.test(str.charAt(i + 1))) { plain += str.charAt(i + 1); i += 2; continue; }
+          if (ch === '$') {
+            var dm = /^\$([^$\n]+?)\$/.exec(rest);
+            if (dm && !/^\s|\s$/.test(dm[1].slice(0, 1) + dm[1].slice(-1))) { flush(); out.push(h('span', { key: kp + '-m' + (seq++), className: 'eng-carddoc-math' }, engCardTex(dm[1]))); i += dm[0].length; continue; }
+          }
+          if (ch === '*' && rest.slice(0, 3) === '***') {
+            var bm = /^\*\*\*([^\s*][^*\n]*?)\*\*\*/.exec(rest);
+            if (bm) { flush(); out.push(h('strong', { key: kp + '-b' + (seq++) }, h('em', null, bm[1]))); i += bm[0].length; continue; }
+          }
+          if (ch === '*' && rest.slice(0, 2) === '**') {
+            // ** 后不能紧跟空白；结束 ** 前不能是空白；也允许紧贴字母数字（如 "为**任意正整数**，恒有"）
+            var b2 = /^\*\*([^*\n]*?\S)\*\*(?!\*)/.exec(rest);
+            var b3 = b2 && b2[1].indexOf('\n') < 0 && b2[1].trim() ? b2 : null;
+            if (b3 && /^[^\s*]/.test(b3[1])) { flush(); out.push(h('strong', { key: kp + '-b' + (seq++) }, engCardInline(b3[1], kp + '-b' + seq, d + 1))); i += b3[0].length; continue; }
+          }
+          if (ch === '_' && rest.slice(0, 2) === '__') {
+            var u2 = /^__([^_\n]*?\S)__(?!_)/.exec(rest);
+            if (u2 && /^[^\s_]/.test(u2[1]) && !/[A-Za-z0-9]$/.test(str.charAt(i - 1))) { flush(); out.push(h('strong', { key: kp + '-b' + (seq++) }, engCardInline(u2[1], kp + '-b' + seq, d + 1))); i += u2[0].length; continue; }
+          }
+          if (ch === '~' && rest.slice(0, 2) === '~~') {
+            var sm = /^~~([^~\n]+?)~~/.exec(rest);
+            if (sm) { flush(); out.push(h('del', { key: kp + '-s' + (seq++) }, engCardInline(sm[1], kp + '-s' + seq, d + 1))); i += sm[0].length; continue; }
+          }
+          if (ch === '*') {
+            var im = /^\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)/.exec(rest);
+            var prev = str.charAt(i - 1);
+            if (im && im[1] && !/[A-Za-z0-9]/.test(prev) && !/^\s/.test(im[1])) { flush(); out.push(h('em', { key: kp + '-i' + (seq++) }, engCardInline(im[1], kp + '-i' + seq, d + 1))); i += im[0].length; continue; }
+          }
+          if (ch === '[') {
+            var lm = /^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/.exec(rest);
+            if (lm) { flush(); out.push(h('a', { key: kp + '-a' + (seq++), className: 'eng-carddoc-a', href: lm[2], target: '_blank', rel: 'noreferrer noopener' }, lm[1])); i += lm[0].length; continue; }
+          }
+          if (ch === '<') {
+            var tm = /^<(br|sub|sup)\s*\/?>/i.exec(rest);
+            if (tm) {
+              var tag = tm[1].toLowerCase();
+              if (tag === 'br') { flush(); out.push(h('br', { key: kp + '-br' + (seq++) })); i += tm[0].length; continue; }
+              var close = new RegExp('^<(' + tag + ')(?:\\s[^>]*)?>([\\s\\S]*?)<\\/' + tag + '>', 'i').exec(rest);
+              if (close) { flush(); out.push(h(tag, { key: kp + '-t' + (seq++) }, engCardInline(close[2], kp + '-t' + seq, d + 1))); i += close[0].length; continue; }
+            }
+          }
+          // 普通字符
+          if (ch === '\\' && /[\\`*_{}\[\]()#+\-.!~|<>]/.test(str.charAt(i + 1))) { plain += str.charAt(i + 1); i += 2; continue; }
+          plain += ch; i++;
+        }
+        flush();
+      }
+      pushText(s);
+      return out;
+    }
+
+    /** 拆表格行：忽略反引号里的 |，支持 \| 转义；保留单元格原文（去首尾空白）。 */
+    function engCardSplitRow(line) {
+      var s = String(line || '').trim();
+      if (!s) return [];
+      // 找出所有未被反引号包裹的竖线位置。
+          var ticks = /(`+)/g;
+      var ranges = [];
+      var tm;
+      while ((tm = ticks.exec(s))) {
+        var n = tm[1].length;
+        var closeRe = new RegExp('`{' + n + '}');
+        var rest = s.slice(ticks.lastIndex);
+        var cm = closeRe.exec(rest);
+        if (cm) { ranges.push([tm.index, ticks.lastIndex + cm.index + n]); ticks.lastIndex += cm.index + n; }
+      }
+      var inCode = function (pos) { for (var r = 0; r < ranges.length; r++) if (pos >= ranges[r][0] && pos < ranges[r][1]) return true; return false; };
+      var trimmed = s;
+      var start = s.charAt(0) === '|';
+      var end = s.length > 1 && s.charAt(s.length - 1) === '|' && s.charAt(s.length - 2) !== '\\' && !inCode(s.length - 1);
+      var body = s.slice(start ? 1 : 0, end ? s.length - 1 : s.length);
+      var cells = [];
+      var cur = '';
+      var offset = start ? 1 : 0;
+      for (var i = 0; i < body.length; i++) {
+        var c = body.charAt(i);
+        if (c === '\\' && body.charAt(i + 1) === '|') { cur += '\\|'; i++; continue; }
+        if (c === '|' && !inCode(offset + i)) { cells.push(cur.trim()); cur = ''; continue; }
+        cur += c;
+      }
+      cells.push(cur.trim());
+      return cells;
+    }
+    var ENG_CARD_SEP_CELL = /^\s*:?-{1,}:?\s*$/;
+    function engCardIsSep(line) {
+      if (!/^[\s|:\-]+$/.test(line) || !line.includes('-')) return false;
+      var cells = engCardSplitRow(line);
+      return cells.length > 0 && cells.every(function (c) { return ENG_CARD_SEP_CELL.test(c); });
+    }
+    function engCardAligns(line) {
+      return engCardSplitRow(line).map(function (c) {
+        var l = c.charAt(0) === ':';
+        var r = c.charAt(c.length - 1) === ':';
+        return l && r ? 'center' : r ? 'right' : l ? 'left' : '';
+      });
+    }
+    function engCardPlainInline(text) {
+      // 单元格/键名等嵌在文字块里的纯文本：去掉行内标记字符只用于判断，不用于输出。
+      return String(text == null ? '' : text);
+    }
+
+    /** 解析专家卡 Markdown → React 节点树。blocks 只描述显示结构，不修改输入字符串。 */
+    function engRenderCardDoc(src, keyPrefix, opts) {
+      var text = String(src == null ? '' : src).replace(/\r\n?/g, '\n');
+      var kp = keyPrefix || 'carddoc';
+      var seq = 0;
+      function nextKey() { return kp + '-' + (seq++); }
+      var lines = text.split('\n');
+      var FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/;
+      var ATX_RE = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+      var HR_RE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
+      var Q_RE = /^\s{0,3}>\s?(.*)$/;
+      var LI_RE = /^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/;
+      function inlineNodes(s, key) { return engCardInline(s, key, 0); }
+      function paragraphFromLines(arr, key) {
+        var nodes = [];
+        for (var j = 0; j < arr.length; j++) {
+          if (j) nodes.push(h('br', { key: key + '-br' + j }));
+          var pieces = inlineNodes(arr[j], key + '-p' + j);
+          for (var q = 0; q < pieces.length; q++) nodes.push(pieces[q]);
+        }
+        return nodes;
+      }
+      function isBlockStart(line) {
+        return FENCE_RE.test(line) || ATX_RE.test(line) || HR_RE.test(line) || Q_RE.test(line) || LI_RE.test(line)
+          || /^\s*\$\$/.test(line) || /^\s*\|/.test(line);
+      }
+
+      // 2) 顶层块解析。
+      function parseBlocks(arr, depth) {
+        var out = [];
+        var i = 0;
+        var n = arr.length;
+        var safeDepth = depth || 0;
+        if (safeDepth > 12) return [h('p', { key: nextKey(), className: 'eng-carddoc-p' }, arr.join('\n'))];
+        while (i < n) {
+          var ln = arr[i];
+          if (!ln.trim()) { i++; continue; }
+          // 围栏代码块
+          var fm = FENCE_RE.exec(ln);
+          if (fm && (fm[1].charAt(0) === '`' || fm[1].charAt(0) === '~')) {
+            var fch = fm[1].charAt(0);
+            var fNeed = fm[1].length;
+            var closeRe = new RegExp('^\\s*' + (fch === '~' ? '~' : '\\x60') + '{' + fNeed + ',}\\s*$');
+            var codeLines = [];
+            i++;
+            while (i < n && !closeRe.test(arr[i])) { codeLines.push(arr[i]); i++; }
+            if (i < n) i++;
+            out.push(h('pre', { className: 'eng-carddoc-pre', key: nextKey() }, h('code', null, codeLines.join('\n'))));
+            continue;
+          }
+          // 行间公式 $$...$$（可跨行）
+          if (/^\s*\$\$/.test(ln)) {
+            var first = ln.replace(/^\s*\$\$/, '');
+            var formula = '';
+            if (first.indexOf('$$') >= 0) { formula = first.slice(0, first.indexOf('$$')); i++; }
+            else {
+              var acc = first;
+              i++;
+              while (i < n && arr[i].indexOf('$$') < 0) { acc += ' ' + arr[i]; i++; }
+              if (i < n) { acc += ' ' + arr[i].slice(0, arr[i].indexOf('$$')); i++; }
+              formula = acc;
+            }
+            out.push(h('div', { className: 'eng-carddoc-formula', key: nextKey() }, engCardTex(formula)));
+            continue;
+          }
+          // 标题
+          var hm = ATX_RE.exec(ln);
+          if (hm) {
+            var lvl = Math.min(6, hm[1].length);
+            var content = hm[2];
+            // 卡片自身的 ## A01-C06　标题 → 卡号加粗 + 标题；其它 ##/### 作为小节标题
+            var idm = /^([A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)+)\s*[\/—–:：\-]?\s*(.*)$/.exec(content);
+            if (lvl <= 2 && idm) {
+              out.push(h('div', { className: 'eng-carddoc-title ' + (lvl === 1 ? 'is-main' : 'is-card'), key: nextKey() },
+                h('span', { className: 'k' }, idm[1]),
+                idm[2] ? h('span', { className: 't' }, inlineNodes(idm[2], nextKey())) : null));
+            } else {
+              out.push(h('div', { className: 'eng-carddoc-h d' + lvl, key: nextKey() }, inlineNodes(content, nextKey())));
+            }
+            i++;
+            continue;
+          }
+          // 分隔线
+          if (HR_RE.test(ln)) { out.push(h('hr', { className: 'eng-carddoc-hr', key: nextKey() })); i++; continue; }
+          // 孤立表格分隔行（原卡手写表缺表头行，如「**输出字段…**」后直接 |---|---|）：是表线，不是正文，跳过。
+          if (engCardIsSep(ln)) { i++; continue; }
+          // 表格（GFM 风格：| 表头 | ... 下一行分隔）
+          if (/^\s*\|/.test(ln) && i + 1 < n && engCardIsSep(arr[i + 1])) {
+            // 找到连续以 | 开头的行（跳过围栏等）。原卡里少量单元格含集合写法（如 a_mm|none、X|Y），
+            // 这样的行竖线比表头多：多出的竖线属于最后一列内容，合并回最后一列，全部字符原样保留。
+            var tj = i + 2;
+            var colN = engCardSplitRow(arr[i]).length;
+            var rowsRaw = [];
+            while (tj < n && /^\s*\|/.test(arr[tj]) && arr[tj].trim() !== '') {
+              var cs = engCardSplitRow(arr[tj]);
+              if (cs.length > colN) {
+                var merged = cs.slice(0, colN - 1);
+                merged.push(cs.slice(colN - 1).join(' | '));
+                cs = merged;
+              }
+              while (cs.length < colN) cs.push('');
+              rowsRaw.push(cs);
+              tj++;
+            }
+            {
+              var headCells = engCardSplitRow(arr[i]);
+              while (headCells.length < colN) headCells.push('');
+              var aligns = engCardAligns(arr[i + 1]);
+              // 只有表头是「字段 | 内容」「字段组 | 内容」「层次 | 内容」这类通用字段名的两列表，才渲染成键值卡（隐藏通用列名）；
+              // 其它表头（如「比较类型 | 不同占比」）哪怕只有两列也是数据表，表头必须完整保留。
+              var isFieldTable = colN === 2 && headCells[0] === '字段' && headCells[1] === '内容';
+              var isFieldGroup = colN === 2 && headCells[0] === '字段组' && headCells[1] === '内容';
+              var isScheduleTable = colN === 2 && headCells[0] === '层次' && headCells[1] === '内容';
+              var isAllKeyValue = isFieldTable || isFieldGroup || isScheduleTable;
+              if (isFieldTable || isAllKeyValue) {
+                var kvNodes = [];
+                for (var ri = 0; ri < rowsRaw.length; ri++) {
+                  kvNodes.push(h('div', { className: 'k', key: nextKey() }, inlineNodes(rowsRaw[ri][0], nextKey())));
+                  kvNodes.push(h('div', { className: 'v', key: nextKey() }, renderCellBlocks(rowsRaw[ri][1])));
+                }
+                out.push(h('div', { className: 'eng-carddoc-kv' + (isScheduleTable ? ' is-schedule' : ''), key: nextKey() }, kvNodes));
+              } else {
+                var ths = headCells.map(function (c, ci) { return h('th', { key: 'h' + ci, style: aligns[ci] ? { textAlign: aligns[ci] } : undefined }, inlineNodes(c, nextKey())); });
+                var trs = rowsRaw.map(function (r) {
+                  return h('tr', { key: nextKey() }, r.map(function (c, ci) {
+                    var cellNodes = renderCellBlocks(c);
+                    return h('td', { key: 'd' + ci, style: aligns[ci] ? { textAlign: aligns[ci] } : undefined }, cellNodes);
+                  }));
+                });
+                out.push(h('div', { className: 'eng-carddoc-tablescroll', key: nextKey(), tabIndex: 0, role: 'region', 'aria-label': '原表（列 ' + colN + '）' },
+                  h('table', null, h('thead', null, h('tr', null, ths)), h('tbody', null, trs))));
+              }
+            }
+            i = tj;
+            continue;
+          }
+          // 引用
+          if (/^\s{0,3}>/.test(ln)) {
+            var qlines = [];
+            while (i < n && /^\s{0,3}>/.test(arr[i])) {
+              qlines.push(arr[i].replace(/^\s{0,3}>\s?/, ''));
+              i++;
+            }
+            out.push(h('div', { className: 'eng-carddoc-quote', key: nextKey() }, parseBlocks(qlines, safeDepth + 1)));
+            continue;
+          }
+          // 列表（有序/无序，含缩进嵌套；续行与子块按缩进归属到当前项）
+          var lm = LI_RE.exec(ln);
+          if (lm) {
+            var baseIndent = lm[1].replace(/\t/g, '    ').length;
+            var ordered = /^\d/.test(lm[2]);
+            var startNum = ordered ? parseInt(lm[2], 10) || 1 : 1;
+            var items = [];
+            var startIdx = ordered ? lm[2] : null;
+            while (i < n) {
+              var curLn = arr[i];
+              var cm = LI_RE.exec(curLn);
+              if (!cm) break;
+              var ind = cm[1].replace(/\t/g, '    ').length;
+              if (ind < baseIndent) break;
+              if (ind > baseIndent) {
+                // 更深缩进的列表项：收集整段更深的块交给递归
+                if (!items.length) break;
+                var sub = [];
+                while (i < n) {
+                  var sm = LI_RE.exec(arr[i]);
+                  var si = /^\s*/.exec(arr[i])[0].replace(/\t/g, '    ').length;
+                  var blankOk = !arr[i].trim();
+                  if (sm && sm[1].replace(/\t/g, '    ').length > baseIndent) { sub.push(arr[i].replace(new RegExp('^' + '\\s{0,' + (baseIndent + 2) + '}'), '')); i++; continue; }
+                  if (blankOk && i + 1 < n && /^\s+/.test(arr[i + 1]) && /^\s*/.exec(arr[i + 1])[0].length > baseIndent) { sub.push(''); i++; continue; }
+                  if (!sm && /^\s+/.test(arr[i]) && !isBlockStart(arr[i].replace(/^\s+/, '')) ) { sub.push(arr[i].replace(new RegExp('^\\s{0,' + (baseIndent + 2) + '}'), '')); i++; continue; }
+                  if (!sm && /^\s+/.test(arr[i]) && isBlockStart(arr[i].replace(/^\s+/, ''))) { sub.push(arr[i].replace(new RegExp('^\\s{0,' + (baseIndent + 2) + '}'), '')); i++; continue; }
+                  break;
+                }
+                if (sub.length) items[items.length - 1].children.push({ kind: 'sub', lines: sub });
+                continue;
+              }
+              var itemIndent = ind;
+              var mIndent = cm[1].length + cm[2].length + 1; // 内容起点（列单位）
+              var itemLines = [cm[3]];
+              i++;
+              while (i < n) {
+                var next = arr[i];
+                var nm = LI_RE.exec(next);
+                if (nm) {
+                  var ni = nm[1].replace(/\t/g, '    ').length;
+                  if (ni < itemIndent + 2) break; // 新条目或回到上层
+                  // 子列表：留给外层循环处理（继续保持 i 不动）
+                  break;
+                }
+                if (!next.trim()) {
+                  // 空行后若仍是本条的缩进续行 → 继续；否则列表结束
+                  if (i + 1 < n && /^\s+/.test(arr[i + 1]) && /^\s+/.exec(arr[i + 1])[0].replace(/\t/g, '    ').length >= itemIndent + 2) { itemLines.push(''); i++; continue; }
+                  break;
+                }
+                var lead = /^\s*/.exec(next)[0].replace(/\t/g, '    ').length;
+                if (lead >= itemIndent + 2) { itemLines.push(next.replace(/^\s+/, '')); i++; continue; }
+                break;
+              }
+              items.push({ inline: itemLines.join('\n'), children: [] });
+              // 如果下一个是更深的列表项，由循环顶部收集为 children
+            }
+            var rendered = items.map(function (it, idx) {
+              // 首行是条目的行内正文；同一项下缩进的续行可能是表格/公式/代码块/子段落，交给 parseBlocks 递归渲染。
+              var ilines = it.inline.split('\n');
+              var bodyNodes = [h('div', { key: keyOr(ilines[0], 0), className: 'eng-carddoc-li-line' }, inlineNodes(ilines[0], nextKey()))];
+              if (ilines.length > 1) {
+                var cont = parseBlocks(ilines.slice(1), safeDepth + 1);
+                for (var cq = 0; cq < cont.length; cq++) bodyNodes.push(cont[cq]);
+              }
+              for (var cc = 0; cc < it.children.length; cc++) bodyNodes.push(parseBlocks(it.children[cc].lines, safeDepth + 1));
+              return h('li', { key: nextKey() + '-li' + idx },
+                ordered ? h('span', { className: 'eng-carddoc-num', key: 'n' + idx }, String(idx === 0 ? startNum : (startNum + idx)) + '.') : null,
+                h('div', { className: 'eng-carddoc-li', key: 'b' + idx }, bodyNodes));
+            });
+            out.push(h(ordered ? 'ol' : 'ul', { className: 'eng-carddoc-list ' + (ordered ? 'ol' : 'ul'), key: nextKey(), start: ordered ? startNum : undefined }, rendered));
+            continue;
+          }
+          // 普通段落：连续到下一个块边界
+          var para = [ln];
+          i++;
+          while (i < n && arr[i].trim() && !isBlockStart(arr[i])) { para.push(arr[i]); i++; }
+          out.push(h('p', { className: 'eng-carddoc-p', key: nextKey() }, paragraphFromLines(para, nextKey())));
+        }
+        return out;
+      }
+      function keyOr(line, li) { return kp + '-l' + (seq++) + '-' + li; }
+      /** 渲染表格单元格：支持内联标记；若单元格内有 <br> 拆行，保持全部内容。 */
+      function renderCellBlocks(cell) {
+        var c = String(cell == null ? '' : cell);
+        if (!c) return '';
+        // `<br>` 只是单元格内换行，这里拆成行；其它内容走行内渲染。
+        var segs = c.split(/<br\s*\/?>/i);
+        if (segs.length === 1) return inlineNodes(c, nextKey());
+        var outNodes = [];
+        for (var k = 0; k < segs.length; k++) {
+          if (k) outNodes.push(h('br', { key: nextKey() }));
+          var ps = inlineNodes(segs[k], nextKey());
+          for (var q = 0; q < ps.length; q++) outNodes.push(ps[q]);
+        }
+        return outNodes;
+      }
+      return parseBlocks(lines, 0);
+    }
+
+    /** 专家卡页头里的「专家卡图鉴」标题区；列表状态（loading/失败/空）在面板体内分别呈现。 */
+    /**
+     * 专家卡图鉴：列表（宿主分页）+ 卡片详情 + 原文摘录 + 关联关系。
+     * 注意：所有 hooks 必须在任何 return 之前调用，且数量恒定（旧测试会真跑首渲染）。
+     */
+    /**
+     * 专家卡 · 文字展示屏（v4，遵循 2026-12-17 用户口径：直接读卡投屏，不做重 UI）。
+     *   · 只保留：搜索 / 卷别下拉 / 目录翻页 / 原文逐字展示；
+     *   · 额外信息只留一行「修改时间」（来自源文件 mtime，不额外请求）；
+     *   · 数据：列表按页向宿主取（默认 30 张/页），选中后才取该卡原文；
+     *     浏览器不常驻 15MB 索引，也不缓存已看过的卡片。
+     * ⚠️ hooks 全部写在早退之前，且数量恒定（旧测试会真跑首渲染）。
+     */
+    /**
+     * 专家卡 · 文字展示屏（v4，2026-12-17 用户口径：直接读卡投屏，不做重 UI）。
+     *   · 只有：搜索 / 卷别下拉 / 目录翻页 / 原文逐字展示；
+     *   · 原文上方一行：卡号 · 文件与行号 · 修改时间（源文件 mtime）· 复制；
+     *   · 数据：目录按页向宿主取（30 张/页），选中后才取这一张卡的原文；
+     *     浏览器不常驻索引，不保存旧卡正文，也不请求关系表。
+     * ⚠️ hooks 全部写在早退之前，数量恒定（旧测试会真跑首渲染）。
+     */
+    /**
+     * 专家卡 · 工程设计分析的子目录（嵌在目录右栏，2026-12-17 用户口径）。
+     *   · 文字展示屏：直接读原文；点「编辑」可改文字，保存到用户草稿层（原始索引/原文只读）。
+     *   · 归档 / 恢复 / 还原原文：草稿层支持，归档不删文字，可随时恢复。
+     *   · 检索：按七卷分类总表（xlsx 全卡分类）筛选：卷别 / 主层级 / 领域 / 任务性质 / 约束建议；
+     *     关键词走工作流 recall() 口径（卡号精确100、关键词精确4、标题包含2），默认相关度优先，
+     *     同时保留全文命中兜底。召回只是候选，不代表放行或签发。
+     *   · 性能：列表每页 30 张；浏览器只保留当前页与当前卡文字。
+     * ⚠️ hooks 全部写在早退之前，数量恒定（旧测试会真跑首渲染）。
+     */
+    function EngExpertCards(props) {
+      var listSt = useState({ stage: 'loading', data: null, err: '', code: '', hint: '' });
+      var LS = listSt[0];
+      var setLS = listSt[1];
+      var qSt = useState('');
+      var query = qSt[0];
+      var setQuery = qSt[1];
+      var dqSt = useState('');
+      var dq = dqSt[0];
+      var setDq = dqSt[1];
+      var volSt = useState('');
+      var vol = volSt[0];
+      var setVol = volSt[1];
+      var layerSt = useState('');
+      var layer = layerSt[0];
+      var setLayer = layerSt[1];
+      var domainSt = useState('');
+      var domain = domainSt[0];
+      var setDomain = domainSt[1];
+      var kindSt = useState('');
+      var kind = kindSt[0];
+      var setKind = kindSt[1];
+      var forceSt = useState('');
+      var force = forceSt[0];
+      var setForce = forceSt[1];
+      var statusSt = useState('active');
+      var status = statusSt[0];
+      var setStatus = statusSt[1];
+      var sortSt = useState('auto');
+      var sort = sortSt[0];
+      var setSort = sortSt[1];
+      var pageSt = useState(0);
+      var page = pageSt[0];
+      var setPage = pageSt[1];
+      var reloadSt = useState(0);
+      var reload = reloadSt[0];
+      var setReload = reloadSt[1];
+      var pickSt = useState('');
+      var picked = pickSt[0];
+      var setPicked = pickSt[1];
+      var textSt = useState({ stage: 'idle', id: '', data: null, err: '' });
+      var TX = textSt[0];
+      var setTX = textSt[1];
+      var editSt = useState({ on: false, text: '', title: '', dirty: false });
+      var ED = editSt[0];
+      var setED = editSt[1];
+      var savingSt = useState(false);
+      var saving = savingSt[0];
+      var setSaving = savingSt[1];
+      var copiedSt = useState('');
+      var copied = copiedSt[0];
+      var setCopied = copiedSt[1];
+      var flashSt = useState(null);
+      var flash = flashSt[0];
+      var setFlash = flashSt[1];
+      var seqRef = useRef({ list: 0, text: 0 });
+      var aliveRef = useRef(true);
+      var debounceRef = useRef(null);
+      var copyTimerRef = useRef(null);
+      var flashTimerRef = useRef(null);
+      var active = !props || props.active !== false;
+
+      var showFlash = function (tone, text) {
+        if (!aliveRef.current) return;
+        setFlash({ tone: tone, text: text });
+        if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = setTimeout(function () { if (aliveRef.current) setFlash(null); }, 4500);
+      };
+      var bumpReload = function () { setReload(function (n) { return n + 1; }); };
+
+      // 搜索防抖（220ms）。
+      useEffect(function () {
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        debounceRef.current = setTimeout(function () { if (aliveRef.current) setDq(query); }, 220);
+        return function () { if (debounceRef.current) clearTimeout(debounceRef.current); };
+      }, [query]);
+      useEffect(function () {
+        aliveRef.current = true;
+        return function () {
+          aliveRef.current = false;
+          if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+          if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+        };
+      }, []);
+      // 目录：仅在激活时取数。所有筛选变化由事件处理函数同步 setPage(0)。
+      useEffect(function () {
+        if (!active) return undefined;
+        var seq = ++seqRef.current.list;
+        var params = ['action=list', 'limit=' + ENG_CARDS_PAGE, 'offset=' + (page * ENG_CARDS_PAGE)];
+        if (dq) params.push('q=' + encodeURIComponent(dq));
+        if (vol) params.push('vol=' + encodeURIComponent(vol));
+        if (layer) params.push('layer=' + encodeURIComponent(layer));
+        if (domain) params.push('domain=' + encodeURIComponent(domain));
+        if (kind) params.push('kind=' + encodeURIComponent(kind));
+        if (force) params.push('force=' + encodeURIComponent(force));
+        if (status && status !== 'active') params.push('status=' + encodeURIComponent(status));
+        if (sort && sort !== 'auto') params.push('sort=' + encodeURIComponent(sort));
+        engCardsFetch(ENG_CARDS_URL + '?' + params.join('&')).then(function (j) {
+          if (!aliveRef.current || seq !== seqRef.current.list) return;
+          if (!j || j.ok !== true) {
+            setLS({ stage: 'failed', data: null, err: (j && j.error) || '专家卡索引不可用', code: (j && j.code) || '', hint: (j && j.hint) || '' });
+            return;
+          }
+          setLS({ stage: 'ready', data: j, err: '', code: '', hint: '' });
+        });
+        return undefined;
+      }, [active, reload, page, dq, vol, layer, domain, kind, force, status, sort]);
+
+      var listData = LS.data || null;
+      var items = listData && Array.isArray(listData.items) ? listData.items : [];
+      var selectedId = '';
+      if (items.length) {
+        selectedId = String(picked || '');
+        var onPage = false;
+        for (var i = 0; i < items.length; i++) if (String(items[i].id) === selectedId) { onPage = true; break; }
+        if (!onPage) selectedId = String(items[0].id);
+      }
+      var focusId = selectedId;
+
+      // 当前卡文字：一次只取这一张；切卡立即丢弃上一张。
+      useEffect(function () {
+        if (!active || !focusId) return undefined;
+        var seq = ++seqRef.current.text;
+        setTX({ stage: 'loading', id: focusId, data: null, err: '' });
+        engCardsFetch(ENG_CARDS_URL + '?action=source&id=' + encodeURIComponent(focusId)).then(function (j) {
+          if (!aliveRef.current || seq !== seqRef.current.text) return;
+          if (!j || j.ok !== true) {
+            setTX({ stage: 'failed', id: focusId, data: null, err: (j && j.error) || '原文不可读取' });
+            return;
+          }
+          setTX({ stage: 'ready', id: focusId, data: j, err: '' });
+        });
+        return undefined;
+      }, [active, focusId, reload]);
+
+      var meta = (listData && listData.meta) || {};
+      var facets = (listData && listData.facets) || { vols: [], layers: [], domains: [], kinds: [], forces: [] };
+      var total = listData && typeof listData.total === 'number' ? listData.total : 0;
+      var pageCount = Math.max(1, Math.ceil(total / ENG_CARDS_PAGE));
+      var hasFilter = !!(dq || vol || layer || domain || kind || force || status !== 'active' || sort !== 'auto');
+      var loading = LS.stage === 'loading';
+      var txReady = TX.stage === 'ready' && TX.data && TX.id === selectedId;
+      var txDraft = txReady ? TX.data.draft : null;
+      var editedNow = !!(txDraft && txDraft.hasText);
+      var archivedNow = !!(txDraft && txDraft.archivedAt);
+
+      var onQuery = function (ev) { setQuery(String((ev && ev.target && ev.target.value) || '')); setPage(0); setPicked(''); };
+      var quickSearch = function (term) { setQuery(term); setDq(term); setPage(0); setPicked(''); };
+      var makeSelect = function (setter) { return function (ev) { setter(String((ev && ev.target && ev.target.value) || '')); setPage(0); setPicked(''); }; };
+      var onVol = makeSelect(setVol);
+      var onLayer = makeSelect(setLayer);
+      var onDomain = makeSelect(setDomain);
+      var onKind = makeSelect(setKind);
+      var onForce = makeSelect(setForce);
+      var onSort = makeSelect(setSort);
+      var onStatus = function (st) { setStatus(st); setPage(0); setPicked(''); };
+      var resetAll = function () {
+        setQuery(''); setDq(''); setVol(''); setLayer(''); setDomain(''); setKind(''); setForce('');
+        setStatus('active'); setSort('auto'); setPage(0); setPicked('');
+      };
+      var turnPage = function (next) { setPage(Math.max(0, Math.min(pageCount - 1, next))); setPicked(''); };
+      var pickCard = function (id) { setPicked(String(id)); setED({ on: false, text: '', title: '', dirty: false }); };
+
+      var startEdit = function () {
+        if (!txReady) return;
+        setFlash(null);
+        setED({ on: true, text: String(TX.data.text || ''), title: String(TX.data.title || ''), dirty: false });
+      };
+      var cancelEdit = function () { setED({ on: false, text: '', title: '', dirty: false }); };
+      var saveEdit = function () {
+        if (saving || !txReady || !ED.on) return;
+        if (ED.text.length > 200000) { showFlash('bad', '文字过长（上限 200000 字符）'); return; }
+        setSaving(true);
+        engCardsPost({ action: 'save', id: selectedId, text: ED.text, title: ED.title, baseUpdatedAt: txDraft ? (txDraft.updatedAt || null) : null }).then(function (j) {
+          if (!aliveRef.current) return;
+          setSaving(false);
+          if (!j || j.ok !== true) {
+            if (j && j.code === 'VERSION_CONFLICT') showFlash('bad', '这张卡已被另一个窗口或上一次保存更新：请复制你的文字，取消后重新编辑再保存。');
+            else showFlash('bad', '保存失败：' + ((j && j.error) || '未知原因'));
+            return;
+          }
+          setED({ on: false, text: '', title: '', dirty: false });
+          showFlash('ok', '已保存到草稿（原始索引与原文没有改动）');
+          bumpReload();
+        });
+      };
+      var cardAction = function (action, okText) {
+        if (saving) return;
+        setSaving(true);
+        engCardsPost({ action: action, id: selectedId }).then(function (j) {
+          if (!aliveRef.current) return;
+          setSaving(false);
+          if (!j || j.ok !== true) { showFlash('bad', '操作失败：' + ((j && j.error) || '未知原因')); return; }
+          setED({ on: false, text: '', title: '', dirty: false });
+          showFlash('ok', okText);
+          bumpReload();
+        });
+      };
+      var doCopy = function (text) {
+        if (!text) return;
+        engCatalogCopy(text).then(function (ok) {
+          if (!ok || !aliveRef.current) return;
+          setCopied('src');
+          if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = setTimeout(function () { if (aliveRef.current) setCopied(''); }, 1500);
+        });
+      };
+
+      var selectHtml = function (label, value, onChange, options, numeric, withAll) {
+        var opts = (options || []).map(function (f) {
+          return [String(f.value), f.label ? String(f.label) : (numeric ? '第 ' + f.value + ' 卷' : String(f.value)) + '（' + f.count + '）'];
+        });
+        if (withAll !== false) opts = [['', '全部']].concat(opts);
+        return h('label', { className: 'eng-cards-select' },
+          h('span', null, label),
+          h('select', { value: value, 'aria-label': '按' + label + '筛选', onChange: onChange },
+            opts.map(function (o) { return h('option', { key: label + '-' + o[0], value: o[0] }, o[1]); })));
+      };
+
+      // ── 头部：面包屑 + 标题 + 说明 + KPI + 刷新 ──
+      var header = h('div', { className: 'eng-cards-head' },
+        h('div', { className: 'eng-cards-head-main' },
+          h('div', { className: 'eng-cards-crumb' }, h('span', null, '工程设计分析'), h('i', { 'aria-hidden': true }, '/'), h('b', null, '专家卡子目录')),
+          h('h3', { className: 'eng-cards-h' }, '专家卡'),
+          h('p', { className: 'eng-cards-sub' }, '直接读卡投屏；文字可改、可归档、可恢复。原始索引与原文只读。'),
+          listData
+            ? h('div', { className: 'eng-cards-kpis', 'aria-label': '专家卡概览' },
+                h('span', { className: 'eng-cards-kpi' }, '共 ', h('b', null, Number(meta.cards || total).toLocaleString('en-US')), ' 张'),
+                h('span', { className: 'eng-cards-kpi' }, '当前列表 ', h('b', null, Number(total).toLocaleString('en-US')), ' 张'),
+                meta.catalogSource === 'xlsx'
+                  ? h('span', { className: 'eng-cards-kpi src' }, '分类：七卷分类总表')
+                  : h('span', { className: 'eng-cards-kpi warn', title: meta.catalogError || '已回退到索引同名字段' }, '分类：索引字段（未用总表）'),
+                Number(meta.archived) > 0
+                  ? h('span', { className: 'eng-cards-kpi arch' }, '已归档 ', h('b', null, String(meta.archived)), ' 张')
+                  : null)
+            : null),
+        h('div', { className: 'eng-cards-head-actions' },
+          h('button', {
+            type: 'button', className: 'eng-cards-btn', disabled: loading,
+            'aria-label': loading ? '正在刷新专家卡' : '刷新专家卡', title: '重新读取列表与当前卡',
+            onClick: bumpReload,
+          }, h(EngCatalogIcon, { name: 'refresh', size: 13 }), loading ? '读取中…' : '刷新')));
+
+      var body = null;
+      if (loading && !listData) {
+        body = h('div', { className: 'eng-cards-empty' },
+          h('div', { className: 'eng-cat-state eng-cards-state', role: 'status', 'aria-live': 'polite' },
+            h('span', { className: 'eng-cat-state-ico' }, h('span', { className: 'eng-cat-spinner', 'aria-hidden': true })),
+            h('p', { className: 'eng-cat-state-title' }, '正在读取专家卡索引…')));
+      } else if (LS.stage === 'failed' && !listData) {
+        body = h('div', { className: 'eng-cards-empty' },
+          h('div', { className: 'eng-cat-state eng-cards-state eng-cat-state-error', role: 'alert' },
+            h('span', { className: 'eng-cat-state-ico' }, h(EngCatalogIcon, { name: 'layers', size: 22 })),
+            h('p', { className: 'eng-cat-state-title' }, '专家卡索引读取失败'),
+            h('p', { className: 'eng-cat-state-text' },
+              LS.code === 'HOST_NOT_RELOADED'
+                ? '专家卡目录暂时读不到：宿主还没有加载 /expert-cards 端点。请完全退出并重开 DSH 后再试。'
+                : (LS.err || '未知原因') + (LS.hint ? ' ' + LS.hint : '')),
+            h('button', { type: 'button', className: 'eng-cards-btn primary', onClick: bumpReload }, h(EngCatalogIcon, { name: 'refresh', size: 13 }), '重新读取')));
+      } else if (listData) {
+        var toolbar = h('div', { className: 'eng-cards-toolbar' },
+          h('label', { className: 'eng-cards-search' },
+            h('span', { className: 'eng-cat-search-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'search', size: 14 })),
+            h('input', {
+              type: 'text', role: 'searchbox', value: query,
+              'aria-label': '搜索专家卡：关键词、卡号、标题', placeholder: '搜关键词、卡号或标题…',
+              autoComplete: 'off', spellCheck: false, onChange: onQuery,
+            }),
+            query ? h('button', { type: 'button', className: 'eng-cat-search-x', 'aria-label': '清空搜索', title: '清空搜索', onClick: function () { setQuery(''); setDq(''); setPage(0); setPicked(''); } }, '×') : null),
+          selectHtml('卷别', vol, onVol, facets.vols, true),
+          selectHtml('层级', layer, onLayer, facets.layers, false),
+          selectHtml('领域', domain, onDomain, facets.domains, false),
+          selectHtml('性质', kind, onKind, facets.kinds, false),
+          selectHtml('约束', force, onForce, facets.forces, false),
+          selectHtml('排序', sort, onSort, [
+            { value: 'auto', label: '自动（有关键词按召回）' },
+            { value: 'recall', label: '召回相关度优先' },
+            { value: 'index', label: '索引原顺序' },
+          ], false, false),
+          h('div', { className: 'eng-cards-status', role: 'group', 'aria-label': '按归档状态筛选' },
+            h('button', { type: 'button', 'aria-pressed': status === 'active' ? 'true' : 'false', onClick: function () { onStatus('active'); } }, '在库 ', h('span', { className: 'n' }, String(meta.active == null ? meta.cards || 0 : meta.active))),
+            h('button', { type: 'button', 'aria-pressed': status === 'archived' ? 'true' : 'false', onClick: function () { onStatus('archived'); } }, '已归档 ', h('span', { className: 'n' }, String(meta.archived || 0))),
+            h('button', { type: 'button', 'aria-pressed': status === 'all' ? 'true' : 'false', onClick: function () { onStatus('all'); } }, '全部')),
+          hasFilter ? h('button', { type: 'button', className: 'eng-cards-btn ghost', onClick: resetAll }, '重置') : null);
+
+        var quick = h('div', { className: 'eng-cards-quick', 'aria-label': '快捷检索词' },
+          h('span', null, '流程试查'),
+          ['齿轮怎么放', '轴毂连接', '外啮合', '硬度换算', '密封', '轴承 寿命'].map(function (term) {
+            return h('button', { key: 'qk-' + term, type: 'button', onClick: function () { quickSearch(term); } }, term);
+          }),
+          h('span', { style: { opacity: .75 } }, '· 关键词召回候选，不替代签发/放行'));
+
+        // ── 左列：卡片目录 ──
+        var listInner;
+        if (!items.length) {
+          listInner = h('div', { className: 'eng-cards-noresult' },
+            h('span', { className: 'eng-cat-noresult-ico' }, h(EngCatalogIcon, { name: 'search', size: 18 })),
+            h('span', { className: 'eng-cards-noresult-t' }, status === 'archived' ? '还没有归档的卡片' : '没有匹配的专家卡'),
+            h('span', { className: 'eng-cards-noresult-s' }, status === 'archived' ? '在库卡片点「归档」后会出现在这里' : '换个关键词，或清空筛选再试'),
+            hasFilter ? h('button', { type: 'button', className: 'eng-cat-linkbtn', onClick: resetAll }, '重置筛选') : null);
+        } else {
+          listInner = items.map(function (it) {
+            var on = String(it.id) === selectedId;
+            return h('button', {
+              key: 'card-' + it.id, type: 'button', className: 'eng-cards-item' + (on ? ' on' : '') + (it.archived ? ' arch' : ''),
+              'aria-pressed': on ? 'true' : 'false', 'aria-current': on ? 'true' : undefined, 'data-id': String(it.id),
+              onClick: function () { pickCard(it.id); },
+            },
+              h('span', { className: 'eng-cards-item-top' },
+                h('span', { className: 'eng-cards-item-id' }, String(it.id)),
+                it.vol ? h('span', { className: 'eng-cards-item-vol' }, '第' + String(it.vol) + '卷') : null,
+                it.edited ? h('span', { className: 'eng-cards-tag edited' }, '已改') : null,
+                it.archived ? h('span', { className: 'eng-cards-tag archived' }, '已归档') : null,
+                (dq && it.recall) ? h('span', { className: 'eng-cards-tag recall', title: '关键词召回命中：' + it.recall.matches.join('、') + '（' + it.recall.reason + '）' }, '召回 ' + it.recall.score) : null),
+              h('span', { className: 'eng-cards-item-title' }, String(it.title || it.id)),
+              h('span', { className: 'eng-cards-item-sub' },
+                it.layer ? h('span', null, String(it.layer)) : null,
+                it.layer && it.domain ? h('i', { 'aria-hidden': true }) : null,
+                it.domain ? h('span', null, String(it.domain)) : null,
+                it.mtime ? h('span', { className: 't', title: '原文修改时间 ' + engCardFmtTime(it.mtime) }, engCardFmtShort(it.mtime) || engCardFmtTime(it.mtime)) : null));
+          });
+        }
+        var listMetaText = total
+          ? '共 ' + Number(total).toLocaleString('en-US') + ' 张' + (dq && meta.recallCount ? ' · 召回 ' + meta.recallCount : '') + ' · ' + Math.min(page + 1, pageCount) + '/' + pageCount + ' 页'
+          : '0 张';
+        var listPanel = h('div', { className: 'eng-cards-list-panel' },
+          h('div', { className: 'eng-cards-list-head' },
+            h('span', { className: 'eng-cards-list-title' }, status === 'archived' ? '已归档卡片' : (hasFilter ? '检索结果' : '卡片目录')),
+            h('span', { className: 'eng-cards-list-meta', 'aria-live': 'polite' }, listMetaText)),
+          h('div', { className: 'eng-cards-list', role: 'group', 'aria-label': '专家卡目录' }, listInner),
+          h('div', { className: 'eng-cards-pager' },
+            h('button', { type: 'button', className: 'eng-cards-pager-btn', disabled: page <= 0, 'aria-label': '上一页专家卡', onClick: function () { turnPage(page - 1); } },
+              h(EngCatalogIcon, { name: 'left', size: 13 }), '上一页'),
+            h('span', { className: 'eng-cards-pager-info' }, h('b', null, String(Math.min(page + 1, pageCount))), ' / ' + pageCount),
+            h('button', { type: 'button', className: 'eng-cards-pager-btn', disabled: page >= pageCount - 1 || !items.length, 'aria-label': '下一页专家卡', onClick: function () { turnPage(page + 1); } },
+              '下一页', h(EngCatalogIcon, { name: 'right', size: 13 }))));
+
+        // ── 右列：文字展示屏 / 编辑器 ──
+        var screenBody = null;
+        if (!items.length) {
+          screenBody = h('div', { className: 'eng-cards-detail-state' },
+            h('p', { className: 'eng-cards-detail-state-title' }, status === 'archived' && !hasFilter ? '还没有归档的卡片' : '没有可显示的卡片'),
+            h('p', { className: 'eng-cards-detail-state-text' }, status === 'archived' && !hasFilter ? '选中一张在库卡片，点「归档」后可以在「已归档」里恢复。' : '调整搜索词或筛选条件后再试。'));
+        } else if (TX.stage === 'failed' && TX.id === selectedId) {
+          screenBody = h('div', { className: 'eng-cards-detail-state', role: 'alert' },
+            h('p', { className: 'eng-cards-detail-state-title' }, '这张卡的原文暂时读不到'),
+            h('p', { className: 'eng-cards-detail-state-text' }, TX.err || '未知原因'),
+            h('button', { type: 'button', className: 'eng-cards-btn primary', onClick: bumpReload }, '重试'));
+        } else if (!txReady) {
+          screenBody = h('div', { className: 'eng-cards-detail-state', role: 'status', 'aria-live': 'polite' },
+            h('span', { className: 'eng-cat-spinner', 'aria-hidden': true }),
+            h('p', { className: 'eng-cards-detail-state-title' }, '正在读取原文…'));
+        } else if (ED.on) {
+          screenBody = [
+            h('div', { key: 'bar', className: 'eng-cards-screenbar' },
+              h('span', { className: 'eng-cards-screenid' }, String(TX.data.id)),
+              h('input', {
+                type: 'text', className: 'eng-cards-title-in', value: ED.title, maxLength: 300,
+                'aria-label': '卡片标题', placeholder: '卡片标题',
+                onChange: function (ev) { setED(function (prev) { return Object.assign({}, prev, { title: String((ev && ev.target && ev.target.value) || ''), dirty: true }); }); },
+              }),
+              h('span', { className: 'eng-cards-screentime' }, '编辑草稿')),
+            h('textarea', {
+              key: 'edit', className: 'eng-cards-editor', value: ED.text, spellCheck: false,
+              'aria-label': '编辑专家卡文字', placeholder: '在这里修改卡片文字…',
+              onChange: function (ev) { setED(function (prev) { return Object.assign({}, prev, { text: String((ev && ev.target && ev.target.value) || ''), dirty: true }); }); },
+            }),
+            h('div', { key: 'bar2', className: 'eng-cards-editbar' },
+              h('span', null, '编辑中 · ' + ED.text.length.toLocaleString('en-US') + ' / 200,000 字符'),
+              ED.dirty ? h('span', { className: 'dirty' }, '● 有未保存的修改') : h('span', null, '尚未修改'),
+              h('span', { style: { flex: '1 1 auto' } }),
+              h('button', { type: 'button', className: 'eng-cards-btn', disabled: saving, onClick: cancelEdit }, '取消'),
+              h('button', { type: 'button', className: 'eng-cards-btn primary', disabled: saving || !ED.dirty, onClick: saveEdit }, h(EngCatalogIcon, { name: 'check', size: 13 }), saving ? '保存中…' : '保存修改')),
+          ];
+        } else {
+          var sd = TX.data;
+          var isDraftText = sd.format === 'draft';
+          // 展示文字：Markdown（原文或用户草稿）走排版渲染；JSON/纯文本保持等宽预排版。
+          // ⚠️ 必须在这里（展示分支）计算 docNode；编辑分支不渲染它。
+          var docText = String(sd.text || '');
+          var docMarkup = sd.format === 'markdown' || sd.format === 'draft';
+          var docNode = !docText
+            ? h('p', { key: 'empty', className: 'eng-cards-detail-state-text' }, '（原文为空）')
+            : docMarkup
+              ? h('div', { key: 'txt', className: 'eng-carddoc', tabIndex: 0, role: 'article', 'aria-label': isDraftText ? '专家卡草稿文字' : '专家卡原文排版' }, engRenderCardDoc(docText, 'card-' + sd.id))
+              : h('pre', { key: 'txt', className: 'eng-carddoc-json', tabIndex: 0, 'aria-label': '专家卡原文' }, docText);
+          var timeText = isDraftText ? '保存于 ' + engCardFmtTime(sd.source.mtimeMs) : '原文修改 ' + engCardFmtTime(sd.source.mtimeMs);
+          var fileText = isDraftText
+            ? '你的草稿' + (sd.source.fileName ? ' · 原位置 ' + sd.source.fileName + (sd.source.line ? ' L' + sd.source.line : '') : '')
+            : sd.source.fileName + ' · L' + sd.startLine + (sd.endLine !== sd.startLine ? '–' + sd.endLine : '');
+          screenBody = [
+            h('div', { key: 'bar', className: 'eng-cards-screenbar' },
+              h('span', { className: 'eng-cards-screenid' }, String(sd.id)),
+              h('span', { className: 'eng-cards-screenfile', title: sd.source.relPath ? sd.source.relPath + (sd.source.line ? ' #L' + sd.source.line : '') : '' }, fileText),
+              h('span', { className: 'eng-cards-screentime', title: isDraftText ? '草稿保存时间' : '原文文件修改时间' }, timeText),
+              editedNow ? h('span', { className: 'eng-cards-tag edited' }, '已改') : null,
+              archivedNow ? h('span', { className: 'eng-cards-tag archived' }, '已归档') : null,
+              h('span', { className: 'grow' }),
+              h('button', { type: 'button', className: 'eng-cards-btn primary', disabled: saving, onClick: startEdit, title: '修改这张卡的文字（保存到草稿层，不改原始文件）' }, h(EngCatalogIcon, { name: 'copy', size: 12 }), '编辑'),
+              h('button', { type: 'button', className: 'eng-cards-btn', onClick: function () { doCopy(sd.text); } }, h(EngCatalogIcon, { name: copied === 'src' ? 'check' : 'copy', size: 12 }), copied === 'src' ? '已复制' : '复制全文'),
+              archivedNow
+                ? h('button', { type: 'button', className: 'eng-cards-btn good', disabled: saving, onClick: function () { cardAction('restore', '已恢复到在库卡片'); } }, h(EngCatalogIcon, { name: 'refresh', size: 12 }), '恢复')
+                : h('button', { type: 'button', className: 'eng-cards-btn warn', disabled: saving, onClick: function () { cardAction('archive', '已归档，可在「已归档」里恢复'); } }, h(EngCatalogIcon, { name: 'inbox', size: 12 }), '归档'),
+              editedNow
+                ? h('button', { type: 'button', className: 'eng-cards-btn ghost', disabled: saving, title: '丢弃草稿里的修改，恢复为索引原文', onClick: function () { cardAction('reset', '已还原为索引原文'); } }, '还原原文')
+                : null),
+            docNode,
+            isDraftText
+              ? h('p', { key: 'draftnote', className: 'eng-cards-srcnote' }, '这是你修改后的草稿文字（' + engCardFmtTime(sd.source.mtimeMs) + ' 保存）；原始索引与原文未改动，可随时「还原原文」。')
+              : (sd.truncated ? h('p', { key: 'trunc', className: 'eng-cards-srcnote' }, '内容较长，已截取到显示上限；完整内容请查看原文件。') : null),
+          ];
+        }
+
+        body = [
+          toolbar,
+          h('div', { key: 'quick', style: { display: 'contents' } }, quick),
+          h('div', { key: 'main', className: 'eng-cards-main' },
+            listPanel,
+            h('div', { className: 'eng-cards-screen-panel', 'aria-label': '专家卡文字展示屏' }, screenBody)),
+        ];
+      }
+
+      return h('div', { className: 'eng-cards-root', 'data-cards-stage': LS.stage }, header,
+        flash ? h('div', { className: 'eng-cards-flash ' + flash.tone, role: 'status', 'aria-live': 'polite' }, h(EngCatalogIcon, { name: flash.tone === 'ok' ? 'check' : 'gate', size: 12 }), h('span', null, flash.text)) : null,
+        body);
     }
 
     function EngineeringSettingsSection(props) {
@@ -9003,6 +10913,14 @@ window.__ModuleLoader__.load({
     //   避免外部/测试还在按老名字取；真正的渲染入口只认 EngCompactPage。
     // 【工程模型插件】左栏目录页（导出便于单测直接渲染 / 外部复用）
     exports.EngPluginCatalog = EngPluginCatalog;
+    exports.EngExpertCards = EngExpertCards;
+    exports.EngCatalogIcon = EngCatalogIcon;
+    exports.ENG_CARDS_URL = ENG_CARDS_URL;
+    // 纯函数导出：仅用于无浏览器环境的排版自测（专家卡展示层，不依赖 React 运行时）。
+    exports._engRenderCardDoc = engRenderCardDoc;
+    exports._engCardTex = engCardTex;
+    exports._engCardInline = engCardInline;
+    exports._engCardSplitRow = engCardSplitRow;
     exports.EngCatalogDetail = EngCatalogDetail;
     exports.EngCatalogPanelIcon = EngCatalogPanelIcon;
     exports.ENG_CATALOG_URL = ENG_CATALOG_URL;

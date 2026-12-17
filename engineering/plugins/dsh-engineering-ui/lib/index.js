@@ -100,6 +100,11 @@ import { childRunMonitor, monitorService } from './run-log/child-monitor.mjs';
 //   目录数据在 lib/engineering-catalog.mjs，宿主只负责注入"包根 / DSH_HOME / profile"。
 import { createEngineeringCatalogHandler } from './run-log/engineering-catalog-route.mjs';
 import * as engineeringCatalog from './engineering-catalog.mjs';
+// 【专家卡图鉴 · 宿主侧】GET /dsh-engineering-ui/expert-cards（只读）。
+//   给「工程模型插件」页的专家卡视图提供 7781 张卡的索引分页 / 搜索 / 关系 / 原文摘录。
+//   唯一权威数据：桌面「机械设计专家卡_7781张_分类与依赖/数据与核对」的 全卡.jsonl / 关系.jsonl，
+//   原文只读 Z:/可；不写回、不修改原卡、不参与签发。只读端点不进 SENSITIVE_ROUTES。
+import { createExpertCardsHandler } from './run-log/expert-cards-route.mjs';
 import { installMemoryTrace, memoryPageRoute } from './memory-contract.js';
 import { createRunControl, isReviewSignature } from './run-control.js';
 // 【A4】错误码归一 + 退避（纯函数模块，可脱离宿主单测）
@@ -7678,6 +7683,33 @@ export function apply(ctx) {
         } catch (e) { return null; }
       },
       send,
+    }),
+  })));
+
+  // ══ 【专家卡】/dsh-engineering-ui/expert-cards —— 「工程设计分析」的子目录 ══
+  //   GET  action=list   分页 / 关键词召回 / 按七卷分类总表筛选（卷·层级·领域·性质·约束）
+  //   GET  action=source 单卡原文（索引原文或用户草稿；源文件路径限制在原文根内）
+  //   POST action=save|archive|restore|reset —— 只写用户草稿层（DSH_CARD_STORE_DIR，缺省 ~/.dsh/engineering-ui/expert-cards）
+  //   原始索引（全卡.jsonl / 关系.jsonl / 总表 xlsx）与原文（Z:/可）一律只读；异常返回 ok:false 并附原因。
+  disposers.push(ctx.webServer.register(guardRoute({
+    kind: 'exact',
+    path: PREFIX + '/expert-cards',
+    handler: createExpertCardsHandler({
+      send,
+      queryOf,
+      indexDir: () => {
+        const explicit = String(process.env.DSH_CARD_INDEX_DIR || '').trim();
+        if (explicit) return explicit;
+        const home = process.env.USERPROFILE || process.env.HOME || '';
+        return home ? path.join(home, 'Desktop', '机械设计专家卡_7781张_分类与依赖', '数据与核对') : '';
+      },
+      sourceRoot: () => String(process.env.DSH_CARD_SOURCE_DIR || '').trim() || 'Z:/可',
+      storeDir: () => {
+        const explicit = String(process.env.DSH_CARD_STORE_DIR || '').trim();
+        if (explicit) return explicit;
+        const home = process.env.USERPROFILE || process.env.HOME || '';
+        return home ? path.join(home, '.dsh', 'engineering-ui', 'expert-cards') : '';
+      },
     }),
   })));
 
