@@ -31,7 +31,7 @@
 # =============================================================================
 param(
     [switch]$DryRun,
-    [string[]]$Profile = @()
+    [string[]]$Profile = @('desktop')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -206,6 +206,6 @@ Say "    2. Settings -> Agent Preset -> pick 'Engineering Mode'." Gray
 Say "    3. On first run .agent-presets\engineering\tools\.defense\runtime.json" Gray
 Say "       is generated and the defense endpoints become available." Gray
 Say ""
-Say "  Desktop and Web profiles are both supported." Gray
+Say "  Desktop profile selected by default." Gray
 Say "================================================================" Cyan
 if ($bad -gt 0) { exit 1 }

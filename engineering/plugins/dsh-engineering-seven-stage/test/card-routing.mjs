@@ -21,7 +21,7 @@ const fixture=(patch={})=>{
   return {requirement,inputs,profile:baselineProfile({...sample,profile},{requirement,inputs},'1')};
 };
 const has=(plan,id)=>plan.selected.some(c=>c.id===id);
-assert.deepEqual(Object.values(db.stats),[7781,2221,5560,19095,5015,73,28,255]);
+assert.deepEqual(Object.values(db.stats),[7781,2221,5560,19097,5017,99,28,255]);
 assert.equal(recall(['齿轮怎么放'])[1].examples[0].id,'V3-L01-003');
 assert.ok(recall(['圆柱齿轮','模数']).every(layer=>layer.count>0));
 for (const id of db.paused) assert.throws(()=>fullCard(id),/PAUSED/);

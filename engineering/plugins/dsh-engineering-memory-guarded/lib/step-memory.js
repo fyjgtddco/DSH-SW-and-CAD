@@ -9,6 +9,29 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const equal = (a, b) => FIELDS.every(key => a?.[key] === b?.[key]);
 const copy = value => JSON.parse(JSON.stringify(value));
 const allowed = (step, name) => (step.tools ?? [TOOL, 'ask_user_question']).includes(name);
+// ══ 【2026-12-18 · BUG-002 修复】退化重复输出不得进入步骤记忆指纹与回放 ══
+// 现场：worker 第 5 回合把同一句「请回答 3 道题」复述到 102091 字符（仅 222 个不同字符），
+//   随后以 EMPTY_RESPONSE 崩掉。旧 stream() 把该回合的 text 块照常写入 outputs 指纹，
+//   之后每次 project() 都把这 10 万字符回放给模型（单次请求 6.7 万输入 token），
+//   继续诱发重复退化。
+// 判据：长文本 + 8-gram 采样多样性极低（固定步长取 8 字符片段，去重后占比 < 8%）。
+//   实测：真实崩溃输出(102091字) 采样多样性 0.04；正常技术长文/中英混排 0.8~0.95；
+//   反复粘贴同一段的退化文本 < 0.02。用 8-gram 而非“不同字符数”：中文正常长文
+//   字符去重率本来就只有 ~0.5%，按字符判会把正常长回复误杀。
+const DEGENERATE_MIN_CHARS = 6000;
+const DEGENERATE_SAMPLE_GRAMS = 2000;
+const DEGENERATE_MAX_SAMPLE_RATIO = 0.08;
+function degenerateText(text) {
+  if (typeof text !== 'string' || text.length < DEGENERATE_MIN_CHARS) return false;
+  const step = Math.max(1, Math.floor(text.length / DEGENERATE_SAMPLE_GRAMS));
+  const seen = new Set();
+  let count = 0;
+  for (let i = 0; i + 8 <= text.length; i += step) { seen.add(text.slice(i, i + 8)); count++; }
+  return count >= 1000 && seen.size / count < DEGENERATE_MAX_SAMPLE_RATIO;
+}
+function degenerateBlocks(blocks) {
+  return Array.isArray(blocks) && blocks.some(block => block?.type === 'text' && degenerateText(block.text));
+}
 const callOptions = options => Object.fromEntries(
   ['provider','model','temperature','maxTokens','stop','reasoningEffort','signal']
     .filter(key=>options[key] !== undefined).map(key=>[key,options[key]]));
@@ -101,7 +124,25 @@ export function createStepMemory(ctx) {
       if (step.inFlight) throw new Error('STEP_REQUEST_IN_FLIGHT');
       const merged = new Map(step.dependencies.map(value => [value.name, value]));
       for (const value of dependencies(values, step.identity)) merged.set(value.name, value);
-      save(item, { ...step, dependencies: [...merged.values()] });
+      const mergedDeps = [...merged.values()];
+      // ══ 【2026-12-18 · BUG-01 修复】supply 后让任务包里的 confirmedInputs 同步更新 ══
+      // 现场：capture 已把真人答案写入 dependencies（journal 可查），但 worker 冷恢复后
+      //   packet.confirmedInputs 仍是 {}，模型据此以为"回执还没到"，反复结束回合不 submit。
+      // 修法：把 human-confirmed 依赖同步写进 packet.confirmedInputs，并随任务包一起投影。
+      let packet = step.packet;
+      try {
+        const parsed = JSON.parse(packet);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const confirmed = (parsed.confirmedInputs && typeof parsed.confirmedInputs === 'object' && !Array.isArray(parsed.confirmedInputs))
+            ? { ...parsed.confirmedInputs } : {};
+          for (const dep of mergedDeps) {
+            if (dep.status === 'human-confirmed') confirmed[dep.name] = { value: dep.value, unit: dep.unit, status: dep.status };
+          }
+          parsed.confirmedInputs = confirmed;
+          packet = JSON.stringify(parsed);
+        }
+      } catch { /* 非 JSON 任务包保持原文，不阻断 supply */ }
+      save(item, { ...step, dependencies: mergedDeps, packet });
     },
     admit(agent, key, message) {
       const item = active(agent, key);
@@ -109,6 +150,28 @@ export function createStepMemory(ctx) {
           message.content?.some(block => block.type !== 'text')) throw new Error('STEP_MESSAGE_INVALID');
       const step = item.state.stepMemory;
       if (!step.admitted.includes(message.id)) save(item, { ...step, admitted: [...step.admitted, message.id] });
+    },
+    // ══ 【2026-12-18 · BUG-003 修复】宿主认领进模型请求的 user 消息必须自动准入 ══
+    // 现场（19:07 机械臂任务）：插件通过 subagents.prompt 冷恢复 / 根对话 send_message /
+    //   同一步唤醒文案投递给 worker 的用户消息，在 project() 里因 step.admitted 为空被【整条过滤掉】。
+    //   worker 模型始终只看到最初那份任务包和旧答复，收不到「请复用已确认输入并 submit」的新消息，
+    //   于是反复输出「请回答那 3 道题」，最终 64000 token 仍无有效内容 → EMPTY_RESPONSE。
+    // 修法：在宿主 agent/pre-step 认领消息（先于本次模型请求）时，把发给当前 active worker 的
+    //   有效输入（真人 user 消息、父代理 agent-message、插件自己的唤醒文案）写入 admitted。
+    //   只放行这三类来源；UI 守卫催办（plugin:dsh-engineering-ui）与系统提醒（ptc-mode /
+    //   runtime-context / skill-catalog）不进入投影，避免模型上下文被无关消息污染。
+    admitPending(agent, message) {
+      if (!agent?.session?.id) return false;
+      let item;
+      try { item = entry(agent); } catch { return false; }
+      const step = item.state?.stepMemory;
+      if (item.state?.pending || !step || step.phase !== 'active') return false;
+      if (!message?.id || message.role !== 'user' || !Array.isArray(message.content) ||
+          !message.content.length || message.content.some(block => block?.type !== 'text')) return false;
+      const kind = message.source?.kind;
+      if (!['user', 'agent-message', 'plugin:dsh-engineering-seven-stage'].includes(kind)) return false;
+      if (!step.admitted.includes(message.id)) save(item, { ...step, admitted: [...step.admitted, message.id] });
+      return true;
     },
     usedTool(agent, key, name) {
       const item = active(agent, key);
@@ -146,11 +209,25 @@ export function createStepMemory(ctx) {
       if (!item?.state.stepMemory) return null;
       const step = item.state.stepMemory;
       if (item.state.pending || step.phase !== 'active' || step.inFlight) throw new Error('STEP_CONTEXT_UNAVAILABLE');
+      // ══ 【2026-12-18 · BUG-01 修复】把真人已确认输入作为显式提示块随任务包投影 ══
+      // 现场：worker 冷恢复后只看到首条任务包里的 dependencies 数组（且 packet.confirmedInputs 为空），
+      //   模型仍按旧认知回复"等待真人回执"，不消费已回填答案 → 活锁。
+      // 现在：只要有 status=human-confirmed 的依赖，就在同一条 user 消息里追加一个明确的
+      //   文本块，逐项列出已确认答案并指示直接复用、不要重复 request、完成后 submit。
+      const confirmedDeps = step.dependencies.filter(dep => dep.status === 'human-confirmed');
+      const confirmedNote = confirmedDeps.length ? {
+        type: 'text',
+        text: '【真人已确认的输入（dependencies 中 status=human-confirmed）】\n'
+          + confirmedDeps.map(dep => '- ' + dep.name + ' = ' + String(dep.value)
+            + (dep.unit && dep.unit !== 'text' ? ' ' + dep.unit : '')).join('\n')
+          + '\n以上是主对话经 ask_user_question 采集并 capture 回填的真人确认答案，已写入本步 dependencies 与 packet.confirmedInputs。'
+          + '请直接复用这些答案继续当前步骤：不要再次 request 已确认的字段；信息足够时按 base/packet 要求调用 engineering_analysis_step action=submit 提交本步结果。',
+      } : null;
       const messages = [
         { role: 'system', content: [{ type: 'text', text: step.base }] },
         { role: 'user', content: [{ type: 'text', text: JSON.stringify({
           ...step.identity, packet: step.packet, dependencies: step.dependencies,
-        }) }] },
+        }) }, ...(confirmedNote ? [confirmedNote] : [])] },
       ];
       const calls = new Set();
       for (const event of item.agent.session.snapshotEvents()) {
@@ -161,14 +238,45 @@ export function createStepMemory(ctx) {
         if (message.role === 'user' && !step.admitted.includes(message.id)) continue;
         if (message.role === 'tool' && !calls.has(message.toolCallId ?? message.source?.callId)) continue;
         if (!['user', 'assistant', 'tool'].includes(message.role)) continue;
+        // 内容投影与 stream() 记账保持同一白名单：只有 text / tool-call 进入投影与指纹。
+        // reasoning 是模型私有草稿：既不在 outputs 指纹里，也可能在签名、redacted 或
+        // 不透明 replayState.blocks 上与宿主不一致；一旦带回去，pi-ai replayedAssistant
+        // 会因 block 数量/类型不匹配整条降级或报错。所以只搬运已记账的 text/tool-call。
         const content = message.content.filter(block => block.type === 'text' || block.type === 'tool-call');
+        // 【2026-12-18 · BUG-002】历史日志里已经记账的退化重复输出同样不得回放。
+        if (message.role === 'assistant' && degenerateBlocks(content)) continue;
         if (message.role === 'assistant' && !step.outputs.includes(sha(JSON.stringify(content)))) continue;
         for (const block of content) {
           if (block.type !== 'tool-call') continue;
           if (!allowed(step, block.name)) throw new Error('STEP_TOOL_FORBIDDEN');
           calls.add(block.id);
         }
+        // ══ 【2026-12-18 · 修复 replayState 崩溃】assistant 消息必须保留 source ══════════
+        // 宿主 dsh-llm.adapterStream → forAdapter() 和 pi-ai 的 toPiAssistant() 都会读
+        //   message.source.replayState；旧投影只留下 role/content/toolCallId，source 丢失，
+        //   工具调用后的下一轮模型请求必然抛
+        //   Cannot read properties of undefined (reading 'replayState')。
+        // source 属于本轮模型输出的宿主元数据（provider/model/replayState），只读复制，
+        // 不改变投影白名单与内容指纹。
+        // source 与 content 必须成对保留：宿主对 assistant 消息的 source 只认 replayState 的
+        // 原始形状。若投影裁掉了 reasoning 等块，而 source.replayState 仍按完整原内容记录，
+        // 两者就不一致了。这里按 source 与投影后的 content 是否匹配来决定：匹配则原样保留
+        // replayState（同模型同适配器可原生重放），不匹配则只保留 provider/model 元数据
+        // （宿主 forAdapter/pi-ai 会安全降级为 provider-neutral 历史）。
+        let source;
+        if (message.role === 'assistant' && message.source && typeof message.source === 'object') {
+          source = copy(message.source);
+          const replay = source.replayState;
+          const blocks = replay && typeof replay === 'object' ? (Array.isArray(replay.blocks) ? replay.blocks : null) : null;
+          if (replay !== undefined && (!blocks || blocks.length !== content.length ||
+              blocks.some((block, index) => block?.type !== content[index]?.type))) {
+            delete source.replayState;
+          }
+        } else if (message.role === 'tool' && message.source && typeof message.source === 'object') {
+          source = copy(message.source);
+        }
         if (content.length) messages.push({ role: message.role, content: copy(content),
+          ...(source ? { source } : {}),
           ...(message.role === 'tool' ? { toolCallId: message.toolCallId, isError: message.isError } : {}) });
       }
       const result = callOptions(options);
@@ -228,7 +336,8 @@ export function createStepMemory(ctx) {
             catch { /* Invalid arguments never acquire a tool execution permit. */ }
           }
           save(item, { ...latest, inFlight: false, calls,
-            outputs: blocks.length ? [...latest.outputs, sha(JSON.stringify(blocks))] : latest.outputs });
+            outputs: blocks.length && !degenerateBlocks(blocks)
+              ? [...latest.outputs, sha(JSON.stringify(blocks))] : latest.outputs });
         }
       })();
     },
@@ -300,5 +409,15 @@ export function apply(ctx) {
   llm.stream = options => api.stream(options, clean => stream.call(llm, clean));
   llm.prepareCall = async (...args) => wrap(await prepare.apply(llm, args));
   ctx.tools.guard(exec => api.guard(exec));
+  if (typeof ctx.on === 'function') {
+    ctx.on('agent/pre-step', (payload, next) => {
+      try {
+        const agent = payload?.agent;
+        const claimed = Array.isArray(payload?.messages) ? payload.messages : [];
+        if (agent && claimed.length) for (const message of claimed) api.admitPending(agent, message);
+      } catch { /* 准入失败不阻断宿主推进；未准入消息只会被投影过滤，模型不会越权 */ }
+      return next();
+    });
+  }
   ctx.effect(() => () => { llm.stream = stream; llm.prepareCall = prepare; });
 }

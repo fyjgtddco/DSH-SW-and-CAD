@@ -48,6 +48,7 @@ Python 侧（门禁 / 建模 / 交付）要判断「这次设计能不能开工�
 from __future__ import annotations
 
 import hashlib
+from datetime import date
 import json
 import math
 import os
@@ -173,6 +174,29 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
             records.append((state["route"], "route", "2.1", owner))
             if state.get("libraryVersion"):
                 selection = state["route"]["parameters"]
+                store = Path(os.environ.get("DSH_CARD_STORE_DIR") or Path.home() / ".dsh" / "engineering-ui" / "expert-cards")
+                for task in state["cards"]:
+                    if not task.get("expertCard"):
+                        continue
+                    card_id = task["id"]
+                    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", card_id):
+                        return denied("企业卡号不合法。", code="ENTERPRISE_CARD_INVALID")
+                    file = store / "enterprise" / (card_id + ".json")
+                    raw = file.read_bytes() if file.is_file() else None
+                    current = hashlib.sha256(raw).hexdigest() if raw is not None else None
+                    if task["expertCard"].get("enterpriseRevision") != current:
+                        return denied(card_id + " 企业版已变更，需重新核对受影响步骤。", code="ENTERPRISE_REVISION_STALE")
+                    if raw is None:
+                        continue
+                    card = json.loads(raw)["card"]
+                    if card is None:
+                        continue
+                    proof = handoff.get("enterpriseChecks", {}).get(card_id, {})
+                    if (proof.get("revision") != current or proof.get("actor") != root_session_id
+                            or not proof.get("messageId") or not proof.get("question") or proof.get("card") != card
+                            or proof.get("choice") not in ("采用企业卡", "沿用原卡")
+                            or date.fromisoformat(card["until"]) < date.today()):
+                        return denied(card_id + " 缺有效的项目适用性回执。", code="ENTERPRISE_RECEIPT_REQUIRED")
                 if (state.get("waitingForBranch") or selection["pending"]
                         or selection["selected"] != state["chosenCards"]
                         or frozen.get("profile") != initial["parameters"].get("profile")

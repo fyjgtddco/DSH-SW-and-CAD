@@ -167,7 +167,7 @@ def _find_tools_dir():
         script_abs = parent
     home = os.path.expanduser("~")
     for rel in [".dsh/.agent-presets/engineering/tools",
-                ".dsh/profiles/web/node_modules/dsh-tool-workflow-gate/tools",
+                ".dsh/profiles/desktop/node_modules/dsh-tool-workflow-gate/tools",
                 ".dsh/engineering/tools"]:
         candidates.append(os.path.join(home, rel))
     for c in candidates:

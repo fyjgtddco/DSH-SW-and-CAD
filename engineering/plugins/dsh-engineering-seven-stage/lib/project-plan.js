@@ -13,6 +13,33 @@ const scales = [
 export const reviewAreas = ['function', 'performance', 'risk', 'interfaces'];
 export const conditionGroups = ['functions','operatingConditions','boundaries','acceptance'];
 
+// ══ 【2026-12-19 · BUG-007 修复】选项上限从 8 收紧到 4 ══════════════════════
+// 现场（机械臂任务「主用途」题）：插件给了 6 个选项，DSH 宿主的 ask_user_question
+//   弹窗在选项数 ≥5 时会把最下方那个「自定义填空」输入区顶出可视范围/压在选项行下面，
+//   用户既看不到也点不到，只能被迫选预设项。
+// 结论：宿主弹窗的选项区高度是按 ≤4 行设计的；选项 ≥5 就吃掉自定义输入区。
+// 处理：插件侧统一限制 2–4 个选项。需要第 5 种可能时，靠宿主自带的「自定义」填空表达，
+//   不再由插件枚举——这样既不丢表达能力，也不会把填空区挤掉。
+// 是非题固定使用 是/否/未知（未知可在基线阶段延后，不能自拟同义词）。
+export const MAX_OPTIONS = 4;
+export function fieldOptions(options, unit, name = '') {
+  if (unit === 'yes-no') return ['是','否','未知'];
+  need(Array.isArray(options) && options.length >= 2,
+    'PROJECT_FIELD_OPTIONS_REQUIRED: ' + name);
+  need(options.length <= MAX_OPTIONS,
+    'PROJECT_FIELD_OPTIONS_TOO_MANY: ' + name + '（最多 ' + MAX_OPTIONS + ' 个，多余候选留给宿主「自定义」填空）');
+  const labels = options.map(option => typeof option === 'string' ? option : option?.label);
+  need(labels.every(clean) && distinct(labels.map(label => label.trim())),
+    'PROJECT_FIELD_OPTIONS_INVALID: ' + name);
+  const cleanLabels = labels.map(label => label.trim());
+  // 数值题的可选项必须是可直接换算的数值（可带单位），不能是“待核实”这类非数值标签；
+  // 否则真人选了也过不了 measured()/userValue() 的数值校验。
+  if (!['text','yes-no'].includes(unit)) need(cleanLabels.every(label =>
+    /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:\s*\S+)?$/i.test(label)),
+    'PROJECT_FIELD_OPTIONS_NUMERIC_REQUIRED: ' + name);
+  return cleanLabels;
+}
+
 export function field(spec, input = false) {
   need(key(spec?.key) && clean(spec.unit) && (!input || clean(spec.question)) &&
     (spec.min === undefined || Number.isFinite(spec.min)) &&
@@ -21,7 +48,8 @@ export function field(spec, input = false) {
     (spec.unit !== 'text' || (spec.min === undefined && spec.max === undefined)),
   'PROJECT_FIELD_INVALID: ' + spec?.key);
   const {key: name, unit, min, max, question} = spec;
-  return {key:name, unit, min, max, ...(input ? {question, required:true} : {})};
+  const options = input ? fieldOptions(spec.options, unit, name) : undefined;
+  return {key:name, unit, min, max, ...(input ? {question, options, required:true} : {})};
 }
 
 export function measured(value, unit, spec) {
@@ -47,7 +75,8 @@ export function userValue(answer, spec) {
   if (['text','yes-no'].includes(spec.unit)) return measured(answer, spec.unit, spec);
   const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(.*)$/i.exec(answer.trim());
   need(match, 'PROJECT_NUMBER_REQUIRED: ' + spec.key);
-  return measured(Number(match[1]), match[2] || (spec.unit === '1' ? '1' : ''), spec);
+  // 选择题的数值选项可以写带单位的 "28 cm"，也可以写纯数字 "28"；纯数字按字段声明的单位解释。
+  return measured(Number(match[1]), match[2] || spec.unit, spec);
 }
 
 function distinct(values) {

@@ -484,3 +484,36 @@ export function describePendingJobs(pending) {
   return '有 ' + list.length + ' 个后台 job 未完成：' + names.slice(0, 6).join('、')
     + (names.length > 6 ? ' 等' : '');
 }
+// ══════════════════════════════════════════════════════════════════════════
+//  D · 专家卡接管的会话判定（旧收尾守卫据此让位）
+// ══════════════════════════════════════════════════════════════════════════
+// 【2026-12-18 修复】现场：工程分析 worker（基线 1.1/planner）在 request 等待真人作答期间
+//   仍被旧收尾守卫当成「建模/专项子代理」反复 steer「你还没调工具，继续干活」，
+//   这些消息经 subagents.prompt 进入模型上下文，与步骤记忆的隔离投影互相冲突，
+//   最终模型只反复复述旧题并以 EMPTY_RESPONSE 失败。
+//   根因：状态目录里的专家卡侧车文件名为 <taskId>.expert.json，而旧判定的文件名
+//   正则只认 <taskId>.json → 专家卡接管判断永远为 false → 守卫从不让位。
+//   这里把「文件名 + 成员命中」抽成纯函数（不读盘、不写盘）以便单测。
+/** 专家卡侧车文件名：<taskId>.expert.json 或历史 <taskId>.json；禁止路径分隔符。 */
+export function isExpertStateFilename(name) {
+  return typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,150}\.json$/.test(name);
+}
+/**
+ * 会话 sid 是否正被某个未终结（phase !== approved）的专家卡任务接管。
+ * 参数是已经解析好的任务状态对象数组（调用方负责读盘容错）。
+ */
+export function expertCardsOwnSession(states, sid) {
+  const id = String(sid || '');
+  if (!id) return false;
+  for (const st of Array.isArray(states) ? states : []) {
+    if (!st || typeof st !== 'object' || Array.isArray(st)) continue;
+    if (st.schema !== 'dsh-expert-cards@1') continue;
+    // 人工批准 = 分析已终结 → 插件不再管这批会话
+    if (st.phase === 'approved') continue;
+    if (String(st.root || '') === id) return true;
+    if (st.active && String(st.active.worker || '') === id) return true;
+    const workers = st.workers && typeof st.workers === 'object' ? Object.values(st.workers) : [];
+    if (workers.some(v => String(v) === id)) return true;
+  }
+  return false;
+}

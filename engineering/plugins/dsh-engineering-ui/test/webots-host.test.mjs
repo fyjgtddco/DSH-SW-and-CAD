@@ -111,6 +111,12 @@ test('actual host apply keeps connection and read-only routes available without 
  const createEngineeringCatalogHandler=()=>async()=>{};
  // 目录数据也是被剥掉的 import（import * as engineeringCatalog），同样补桩。
  const engineeringCatalog={CATALOG:[],STAGES:[],resolveCatalog:()=>[],summarize:()=>({})};
+ // 【2026-12-18】专家卡路由的 import 同样被剥掉，补桩；其正确性由 expert-cards.test.mjs 覆盖。
+ const createExpertCardsHandler=()=>async()=>{};
+ // 【2026-12-19】首次启动弹窗控制器 import 被剥掉，补桩；其正确性由 first-run 测试覆盖。
+ const createFirstRunController=()=>({handle:async()=>{},status:()=>({}),startInstall:()=>{},publicJob:()=>({})});
+ const CARD_PACKAGE='dsh-sw-and-cad-card';
+ const CARD_REGISTRY='https://registry.npmmirror.com';
  const CONFIG_NAME='sw_monitor.json';
  const classifyModelError=e=>({kind:'unknown',message:String(e&&e.message||e)});
  const backoffMsOf=()=>0;
@@ -133,6 +139,7 @@ test('actual host apply keeps connection and read-only routes available without 
   memGuardEnabled,maxActiveSubagents,reclaimThresholdPct,reclaimIntervalMs,evaluateConcurrency,
   countOccupiedChildren,memorySnapshot,createReclaimer,createMonitorLogHandler,
   createRunLogHandler,createRunLogAssetHandler,createRunControl,createEngineeringCatalogHandler,engineeringCatalog,
+  createExpertCardsHandler,createFirstRunController,CARD_PACKAGE,CARD_REGISTRY,
   childRunMonitor:()=>({dispose(){}}),monitorService:()=>({}),
   DefenseSigner:class{writeRuntime(){}startGuard(){}stopGuard(){}},process:{env:{...env},platform:process.platform,cwd:()=>temp},console:{log(){},warn(){},error(){}},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},URL,URLSearchParams};
  vm.runInNewContext(source+'\nthis.boot=apply;',sandbox);const dispose=sandbox.boot(ctx2);

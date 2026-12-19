@@ -59,9 +59,6 @@ def find_preset(custom=None):
         os.path.join(os.path.expanduser('~'), '.dsh', 'profiles', 'desktop',
                      'node_modules', 'dsh-engineering-ui',
                      'preset-engineering.patch.yml'),
-        os.path.join(os.path.expanduser('~'), '.dsh', 'profiles', 'web',
-                     'node_modules', 'dsh-engineering-ui',
-                     'preset-engineering.patch.yml'),
     ]
     for p in cands:
         p = os.path.abspath(p)

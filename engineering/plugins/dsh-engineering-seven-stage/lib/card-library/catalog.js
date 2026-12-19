@@ -1,53 +1,112 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const here = dirname(fileURLToPath(import.meta.url));
 const json = name => JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const prompts = json('角色提示词.json');
 const pins = json('原卡边界.json');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const hashes = {
-  '全卡.jsonl':'D766AC7F80D424078E1E2EAFDA5A789D1AE7C40625F0F5F42D8EE19F0BEE92BC',
-  '关系.jsonl':'4DCC676987F7F50D98C832F0031F5B981863A2832807FE52E170A3AD1CB2F191',
-  '复核线索.json':'6B3A803FA0E1237F2C6E1068935CD382268DFFC9118809F6DBF7141A37BAB3D0',
-  '验证报告.json':'3DEF44A306C423F9B73CEAD2D0152684A33BD3E541FF45AEBEA3342665AD9E70'
+// ══ 【2026-12-18 · 专家卡库随插件分发 + 可读桌面重新分类版】══════════════════════════
+// 现场：任务 20261218_210316_956DF08B 在基线批准后进入 2.1，catalog() 读桌面旧目录
+//   Desktop\机械设计专家卡_7781张_分类与依赖\数据与核对\全卡.jsonl 报 ENOENT，status/capture 全部失败。
+// 两个问题一起修：
+//   ① 旧目录是作者本机手工放的，GitHub 分发给别人的机器上根本没有 → 把核对过的数据打进插件
+//      lib/card-library/data/，作为便携回退，别人 clone/安装即可用；
+//   ② ChatGPT 恢复/重新分类后的数据在桌面「机械设计专家卡_7781张_重新分类\数据与核对」，
+//      全卡 19799797 字节、关系 19097 条、暂停 99 张、前置关系 5017 条，哈希与旧锁定值不同。
+// 查找顺序：DSH_CARD_INDEX_DIR（显式指定优先）→ 桌面「重新分类」→ 桌面旧名「分类与依赖」→ 插件自带 data/。
+// 每个候选目录要么四份文件齐全且哈希命中其锁定值，要么整体跳过换下一个；错误信息列出所有找过的位置。
+const INDEX_FILES = ['全卡.jsonl','关系.jsonl','复核线索.json','验证报告.json'];
+const INDEX_SETS = {
+  // 重新分类版（ChatGPT 恢复，桌面「机械设计专家卡_7781张_重新分类\数据与核对」）
+  reclassified: {
+    dirs: ['机械设计专家卡_7781张_重新分类'],
+    hashes: {
+      '全卡.jsonl':'3175E2CD4F4BE121C1A6960C0B667791F452941E5CFCA6B6E0B6CB51D0DD4E31',
+      '关系.jsonl':'652B81F0E96AF661A62B52D67E016F5A6740A4F8131F3CB83ED79B5FA23EB4FB',
+      '复核线索.json':'6B3A803FA0E1237F2C6E1068935CD382268DFFC9118809F6DBF7141A37BAB3D0',
+      '验证报告.json':'1B9F9DAC24133B5ADB40DE5A6724ABC4113775509D75E503B94D9001AA66C205'
+    },
+    expect: { cards:7781, base:2221, need:5560, relations:19097, prerequisites:5017, paused:99, cycles:28, unresolved:255 }
+  },
+  // 旧分类版（作者原桌面目录，仍保留作兼容）
+  legacy: {
+    dirs: ['机械设计专家卡_7781张_分类与依赖'],
+    hashes: {
+      '全卡.jsonl':'D766AC7F80D424078E1E2EAFDA5A789D1AE7C40625F0F5F42D8EE19F0BEE92BC',
+      '关系.jsonl':'4DCC676987F7F50D98C832F0031F5B981863A2832807FE52E170A3AD1CB2F191',
+      '复核线索.json':'6B3A803FA0E1237F2C6E1068935CD382268DFFC9118809F6DBF7141A37BAB3D0',
+      '验证报告.json':'3DEF44A306C423F9B73CEAD2D0152684A33BD3E541FF45AEBEA3342665AD9E70'
+    },
+    expect: { cards:7781, base:2221, need:5560, relations:19095, prerequisites:5015, paused:73, cycles:28, unresolved:255 }
+  }
 };
 const layers = ['基础原则','按需设计'];
 const prerequisites = new Set(['前置字段','条件前置']);
 export function requireCard(ok,code) { if (!ok) throw Error(code); }
 
+/** 按优先级列出候选索引目录（导出供测试）。 */
+export function cardIndexCandidates() {
+  const out = [];
+  const explicit = String(process.env.DSH_CARD_INDEX_DIR || '').trim();
+  if (explicit) out.push(explicit);
+  const desktop = join(homedir(),'Desktop');
+  for (const set of Object.values(INDEX_SETS)) {
+    for (const dir of set.dirs) out.push(join(desktop,dir,'数据与核对'));
+  }
+  // 插件自带便携数据（随 GitHub 分发；任何机器都能用）。
+  out.push(join(here,'data'));
+  return [...new Set(out)];
+}
+
 let cached;
 export function catalog() {
   if (cached) return cached;
-  const folder = process.env.DSH_CARD_INDEX_DIR ||
-    join(homedir(),'Desktop','机械设计专家卡_7781张_分类与依赖','数据与核对');
-  function load(file) {
-    const data = readFileSync(join(folder,file));
-    requireCard(sha(data).toUpperCase()===hashes[file],'CARD_INDEX_VERSION_CHANGED: '+file);
-    const text=data.toString('utf8').replace(/^\uFEFF/,'');
-    return file.endsWith('.jsonl') ? text.trim().split(/\r?\n/).map(line=>JSON.parse(line)) : JSON.parse(text);
+  const tried = [];
+  for (const folder of cardIndexCandidates()) {
+    if (!INDEX_FILES.every(f=>existsSync(join(folder,f)))) { tried.push(folder+' (缺少索引文件)'); continue; }
+    let picked=null, loaded=null;
+    for (const [name,set] of Object.entries(INDEX_SETS)) {
+      try {
+        const data={};
+        for (const f of INDEX_FILES) {
+          const bytes=readFileSync(join(folder,f));
+          if (sha(bytes).toUpperCase()!==set.hashes[f]) throw Error('hash');
+          const text=bytes.toString('utf8').replace(/^\uFEFF/,'');
+          data[f]=f.endsWith('.jsonl') ? text.trim().split(/\r?\n/).map(line=>JSON.parse(line)) : JSON.parse(text);
+        }
+        picked=name; loaded=data; break;
+      } catch (e) { tried.push(folder+' ['+name+': '+(e.code||e.message)+']'); }
+    }
+    if (!loaded) continue;
+    const set=INDEX_SETS[picked];
+    const rows=loaded['全卡.jsonl'], relations=loaded['关系.jsonl'], audit=loaded['复核线索.json'], report=loaded['验证报告.json'];
+    const cards=new Map(rows.map(c=>[c.id,c]));
+    const paused=new Set(rows.filter(c=>typeof c.use==='string' && c.use.startsWith('暂停')).map(c=>c.id));
+    const unresolved=new Set(audit.编号未对齐.map(row=>row[0]));
+    const cycles=new Set(audit.前置循环.flat());
+    const edges=new Map();
+    for (const r of relations) {
+      if (!edges.has(r.owner)) edges.set(r.owner,[]);
+      edges.get(r.owner).push(r);
+    }
+    const stats={cards:cards.size, ...Object.fromEntries(layers.map(layer=>[layer,rows.filter(c=>c.layer===layer).length])),
+      relations:relations.length, prerequisites:relations.filter(r=>prerequisites.has(r.type)).length,
+      paused:paused.size,cycles:audit.前置循环.length,unresolved:audit.编号未对齐.length};
+    const exp=set.expect;
+    requireCard(stats.cards===exp.cards && stats['基础原则']===exp.base && stats['按需设计']===exp.need &&
+      stats.relations===exp.relations && stats.prerequisites===exp.prerequisites &&
+      stats.paused===exp.paused && stats.cycles===exp.cycles && stats.unresolved===exp.unresolved &&
+      report.Excel回读.全卡分类===cards.size && report.来源均有对应编号的关系===relations.length,
+      'CARD_CATALOG_MISMATCH');
+    cached={cards,stats,paused,cycles,unresolved,edges,audit,folder,format:picked};
+    return cached;
   }
-  const rows=load('全卡.jsonl'), relations=load('关系.jsonl');
-  const audit=load('复核线索.json'), report=load('验证报告.json');
-  const cards=new Map(rows.map(c=>[c.id,c]));
-  const paused=new Set(rows.filter(c=>c.use.startsWith('暂停')).map(c=>c.id));
-  const unresolved=new Set(audit.编号未对齐.map(row=>row[0]));
-  const cycles=new Set(audit.前置循环.flat());
-  const edges=new Map();
-  for (const r of relations) {
-    if (!edges.has(r.owner)) edges.set(r.owner,[]);
-    edges.get(r.owner).push(r);
-  }
-  const stats={cards:cards.size, ...Object.fromEntries(layers.map(layer=>[layer,rows.filter(c=>c.layer===layer).length])),
-    relations:relations.length, prerequisites:relations.filter(r=>prerequisites.has(r.type)).length,
-    paused:paused.size,cycles:audit.前置循环.length,unresolved:audit.编号未对齐.length};
-  requireCard(report.Excel回读.全卡分类===cards.size && report.来源均有对应编号的关系===relations.length &&
-    stats.paused===73 && stats.prerequisites===5015,'CARD_CATALOG_MISMATCH');
-  cached={cards,stats,paused,cycles,unresolved,edges,audit};
-  return cached;
+  throw Error('CARD_INDEX_NOT_FOUND: 找不到可用的专家卡索引（全卡.jsonl/关系.jsonl/复核线索.json/验证报告.json）。已查找：'+tried.join('；')+'。可设置 DSH_CARD_INDEX_DIR 指向「数据与核对」目录，或确认插件 lib/card-library/data 完整。');
 }
-
 // 只有逐段定位且内容版本吻合的正文可以进入工作包。索引、勘误和相邻段落绝不拼接。
 export function fullCard(id) {
   const db=catalog(), pin=pins[id], row=db.cards.get(id);
@@ -113,13 +172,25 @@ export function baselineProfile(p,baseline,version) {
   requireCard(Array.isArray(rows) && rows.length<=48 &&
     ['object','function','action','conditions','limits','acceptance','keywords'].every(key=>rows.some(r=>r?.key===key)),
     'CARD_PROFILE_FIELDS_REQUIRED');
+  // ══ 【2026-12-18 · BUG-004 修复】origin=真人确认 的判定不能再让 worker 猜校验规则 ══════
+  // 现场（20:33 机械臂任务，worker 3a24bfc8）：1.1 的 profile 按设计本就是把多条已确认输入归纳成
+  //   function/action/conditions/limits/acceptance/keywords 等条目，worker 把这些归纳条目标成
+  //   origin=真人确认 后提交，被这里的“value 必须逐字出现在原文或等于某条已确认输入”整批拒绝
+  //   （CARD_BASELINE_SOURCE_REQUIRED: function → conditions → limits），12 次重试全部失败，
+  //   又没有可用的升级通道，直到用户手动中断。任务包 profileFormat 从未说明该逐字规则。
+  // 现在：origin 由插件按真人来源判定，不再信任模型自报，也不再拒绝合法归纳——
+  //   · value 逐字出现在原始需求原文，或与某条已确认输入完全相同 → 保留 真人确认；
+  //   · 其余自报 真人确认 的归纳/拼接/转述 → 保守降为 模型假设（decide() 不会把它当成真人事实），
+  //     提交照常通过，不再出现无法猜中的错误码。
+  //   · 其它三种 origin 原样保留；基本形状校验不变。
+  const requirement=typeof baseline?.requirement?.text==='string' ? baseline.requirement.text : '';
+  const confirmed=Object.values(baseline?.inputs ?? {}).filter(f=>f?.source?.messageId && typeof f.value==='string' && f.value.trim()).map(f=>f.value);
+  const literal=value=>requirement.includes(value) || confirmed.includes(value);
   return rows.map(({key,value,state,origin,evidence})=>{
     requireCard([key,value,evidence].every(t=>typeof t==='string' && t.trim() && t.length<=4000)
       && ['是','否','未知'].includes(state) && sources.has(origin),'CARD_PROFILE_INVALID: '+key);
-    if (origin==='真人确认') requireCard(baseline.requirement.text.includes(value) ||
-      Object.values(baseline.inputs).some(f=>f.source?.messageId && String(f.value)===value),
-      'CARD_BASELINE_SOURCE_REQUIRED: '+key);
-    return {key,value,state,origin,evidence,version};
+    const verified=origin==='真人确认' && !literal(value) ? '模型假设' : origin;
+    return {key,value,state,origin:verified,evidence,version};
   });
 }
 

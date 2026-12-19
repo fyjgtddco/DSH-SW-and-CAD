@@ -35,7 +35,7 @@ param(
     #   APIs that no longer exist. -Prune removes install-side files that do not
     #   exist in the repo source tree (runtime state is always protected).
     [switch]$Prune,
-    [string[]]$Profile = @()
+    [string[]]$Profile = @('desktop')
 )
 
 $ErrorActionPreference = 'Stop'

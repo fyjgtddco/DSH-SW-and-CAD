@@ -1,5 +1,5 @@
 # ============================================================================
-# DSH 0.2.0 · web profile 的用户补丁层（profile/cordis.patch.yml 的内容）
+# DSH 0.2.0 · desktop profile 的用户补丁层（profile/cordis.patch.yml 的内容）
 # ============================================================================
 # app-boot 的补丁层顺序：
 #   bundle 层（dsh-base → dsh-web-app → 我们的 bundle）→ 本文件（profile 层）

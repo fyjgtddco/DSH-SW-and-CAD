@@ -113,7 +113,7 @@ import { classifyModelError, backoffMsOf } from './model-errors.js';
 //   单独成文件是为了把与并行改动的冲突面从"几百行"压到"一条 import"：
 //   lib/index.js 曾被另一路 agent 整份 write 覆盖过两次，判定逻辑放外面才保得住。
 //   ⚠️ 必须写成【单行 import】：多处测试用 /^import .*$/gm 剥 import 头。
-import { hasStandaloneMarker, collectWaitingEvidence, isAnalystAgent as turnGuardIsAnalystAgent, readAnalystSessionId, latestContextWindow, resolveCompactionThreshold, explainCompactionLimit, describePendingJobs, COMPACTION_THRESHOLD_RATIO, ENG_COMPACTION_CONFIG } from './turn-guard.js';
+import { hasStandaloneMarker, collectWaitingEvidence, isAnalystAgent as turnGuardIsAnalystAgent, readAnalystSessionId, latestContextWindow, resolveCompactionThreshold, explainCompactionLimit, describePendingJobs, isExpertStateFilename, expertCardsOwnSession, COMPACTION_THRESHOLD_RATIO, ENG_COMPACTION_CONFIG } from './turn-guard.js';
 // 【Webots 仿真 · 只读宿主门】配置阶段接入；MCP 行默认禁用，见 preset-engineering.patch.yml。
 //   只做「上下文归属校验 + 报告/证据只读路由」，不启动 Webots、不碰 SolidWorks。
 import { installWebots } from './webots.js';
@@ -124,6 +124,10 @@ import { installWebots } from './webots.js';
 //   ⚠️ 必须写成【单行 import】：多处测试用 /^import .*$/gm 剥掉 import 头，
 //      多行写法会留下残缺的收尾行，导致 vm 里 SyntaxError。
 import { memGuardEnabled, maxActiveSubagents, reclaimThresholdPct, reclaimIntervalMs, evaluateConcurrency, countOccupiedChildren, memorySnapshot, createReclaimer, setMemGuardOverrides, memGuardOverrides } from './mem-guard.js';
+// 【首次启动弹窗】两页向导的后端：环境修复提示词复用 /env-check 与 /env-prompt；
+//   第二页专家卡下载/解压到插件目录 + 首次流程完成状态，见 lib/first-run.mjs。
+//   ⚠️ 保持单行 import：测试会剥掉 import 头后在 vm 里求值。
+import { createFirstRunController, CARD_PACKAGE, CARD_REGISTRY, resolvePackageRoot } from './first-run.mjs';
 
 // 纯本地兜底：最后一次 agent-preset/selected，否则 header.agentPreset。
 function resolvePresetFallback(header, events) {
@@ -174,6 +178,10 @@ export const name = 'dsh-engineering-ui';
 //   因此旧宿主/测试桩没有 tools 也不会让插件装配失败。
 export const inject = ['webServer', 'subagents', 'sessionPersistence', 'sessions', 'agents', 'userQuestions', 'tools'];
 const PREFIX = '/dsh-engineering-ui';
+// 【重复路由根因修复】每个 webServer 上由本插件登记的路由表：key = kind + '\0' + path。
+// 挂在模块级 WeakMap 上，跨多次 apply 共享：重复 apply 时先释放上一轮再登记，
+// 彻底消除 "webserver: duplicate exact route ..." 导致整个工程模式装配失败的问题。
+const _routeRegistry = new WeakMap();
 // 本文件所在目录（<pkg>/lib）。用于在"安装副本"布局下定位同目录树里的兄弟插件。
 // ⚠️ 同样不能用 import.meta（测试会把本文件剥掉 import 后丢进 node:vm 求值，
 //    import.meta 在那里是语法错误）；退化为空串时相关候选整体跳过，不影响主流程。
@@ -774,6 +782,49 @@ async function parentOf(ctx, childId) {
 
 export function apply(ctx) {
   const disposers = [];
+  // ── 【重复路由根因修复】安全注册器：同一 (kind,path) 已在本插件内注册过时
+  //   先释放旧 disposer 再登记新的，不向宿主重复 register。
+  //   现场报错：webserver: duplicate exact route "/dsh-engineering-ui/agents"
+  //   成因：宿主重建组合时会对同一实例再次 apply（或旧实例的 disposer 尚未执行），
+  //   而 ctx.webServer.register 对重复 (kind,path) 直接 throw，导致整个工程模式
+  //   装配失败、界面整块消失。这里把"先卸后装"收口到一处，既幂等又不会
+  //   把错误抛给宿主。登记表挂在模块级 WeakMap<webServer, Map<key,disposer>>，
+  //   跨多次 apply 共享，因此第二次 apply 能精确替换掉上一轮的 handler。
+  const _routeMap = (() => {
+    let m = _routeRegistry.get(ctx.webServer);
+    if (!m) { m = new Map(); _routeRegistry.set(ctx.webServer, m); }
+    return m;
+  })();
+  const _registerRoute = (route) => {
+    const kind = (route && route.kind) || 'exact';
+    const key = kind + '\u0000' + ((route && route.path) || '');
+    const prev = _routeMap.get(key);
+    if (prev) {
+      // 上一轮已注册：先释放旧 disposer 再登记新的（若旧 disposer 已执行，delete 是幂等的）。
+      try { prev(); } catch (e) {}
+      _routeMap.delete(key);
+    }
+    try {
+      const d = ctx.webServer.register(route);
+      const wrapped = () => {
+        // 只有"当前这一轮登记"的 disposer 才有权释放路由；上一轮遗留的 disposer
+        // 在第二次 apply 之后被宿主延迟调用时不得误删新路由。
+        if (_routeMap.get(key) !== wrapped) return;
+        _routeMap.delete(key);
+        try { d(); } catch (e) {}
+      };
+      _routeMap.set(key, wrapped);
+      return wrapped;
+    } catch (e) {
+      // 宿主侧已存在同名路由（极少数情况下由外部注册）：返回 noop，绝不 throw。
+      const msg = String((e && e.message) || e);
+      if (/duplicate/i.test(msg)) {
+        try { console.warn('[dsh-engineering-ui] 跳过重复路由 ' + key.replace('\u0000', ' ') + '：' + msg); } catch (e2) {}
+        return () => {};
+      }
+      throw e;
+    }
+  };
   const runControl = createRunControl(ctx, {
     isEngineering: isGuardSession,
     makeMessage: text => createUserMessage({
@@ -2522,22 +2573,12 @@ export function apply(ctx) {
       if (!dir) return false;
       let names = [];
       try { names = fs.readdirSync(dir); } catch (e) { return false; }
+      const states = [];
       for (const name of names) {
-        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}\.json$/.test(name)) continue;
-        let st = null;
-        try { st = readJsonSafe(path.join(dir, name)); } catch (e) { st = null; }
-        if (!st || typeof st !== 'object') continue;
-        // 【2026-12-10】只认专家卡侧车。七阶段状态（<taskId>.json）已随引擎下线，
-        //   它的 schema 不再匹配，于是旧的七阶段任务不会把守卫一直挡在外面。
-        if (st.schema !== 'dsh-expert-cards@1') continue;
-        // 人工批准 = 分析已终结 → 插件不再管这批会话
-        if (st.phase === 'approved') continue;
-        const ids = new Set();
-        if (st.root) ids.add(String(st.root));
-        for (const v of Object.values(st.workers || {})) ids.add(String(v));
-        if (st.active && st.active.worker) ids.add(String(st.active.worker));
-        if (ids.has(sid)) return true;
+        if (!isExpertStateFilename(name)) continue;
+        try { states.push(readJsonSafe(path.join(dir, name))); } catch (e) {}
       }
+      return expertCardsOwnSession(states, sid);
     } catch (e) {}
     return false;
   }
@@ -2729,7 +2770,7 @@ export function apply(ctx) {
 
 
   // ── 子代理树 ──────────────────────────────────────────────────────────────
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/agents',
     handler: async (req, res) => {
@@ -3175,7 +3216,7 @@ export function apply(ctx) {
     };
   }
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/compaction-history',
     handler: async (req, res) => {
@@ -3275,7 +3316,7 @@ export function apply(ctx) {
   const monitorPermits = new Map();   // command id -> {room, session, startedAt}
   const monitorWaits = new Map();     // room -> jobId（同一房间只挂一个等待 job）
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/sw-monitor-permit',
     handler: async (req, res) => {
@@ -3361,7 +3402,7 @@ export function apply(ctx) {
   //   · 命令返回但后台 job 尚未 settled、spawn 失败后子进程存活情况不明、
   //     超时、服务掉线时，留在隔离/在途状态，禁止用 finally 无条件 end/release。
   // 因此本端点【要求调用方显式声明 drained】，并拒绝未知 command。
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/sw-monitor-done',
     handler: async (req, res) => {
@@ -3430,7 +3471,7 @@ export function apply(ctx) {
     swMonitorBridge = null;
   }
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/sw-monitor-op',
     handler: async (req, res) => {
@@ -3670,7 +3711,7 @@ export function apply(ctx) {
   // ══ 【第4项】SW 健康看护（ctx.jobs 版）路由 ═══════════════════════════════
   // POST /dsh-engineering-ui/sw-guard-job  启动（幂等）
   // GET  /dsh-engineering-ui/sw-guard-job  查状态（不含 job id 时只读状态）
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/sw-guard-job',
     handler: async (req, res) => {
@@ -3701,7 +3742,7 @@ export function apply(ctx) {
   //   · expected：主对话期望出现的房间名/标签
   //   · 在子代理树里查找匹配项，返回 found / id / status / activity
   //   · 未找到时给出"重试 subagent_fork"的明确指引
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/verify-subagent',
     handler: async (req, res) => {
@@ -3757,7 +3798,7 @@ export function apply(ctx) {
   // 修复：提供 /notify-room 只读端点，把通知写入房间的 reports/ 目录下的
   //   notify 文件（与 mode_gate 的 reports 同构），小屋在【自愿的检查点】
   //   读取即可，不强制打断。纯通知类消息不再走对话通道。
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/notify-room',
     handler: async (req, res) => {
@@ -3841,7 +3882,7 @@ export function apply(ctx) {
   })));
 
   // ── 原始事件流（不做字段映射，client 半负责解析）──────────────────────────
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/log',
     handler: async (req, res) => {
@@ -3973,7 +4014,7 @@ export function apply(ctx) {
   // DSH 的 userQuestions.ask 会校验 agent 是否为运行时根代理：
   //   子代理 → DELEGATED_CALLER（平台设计如此，无法绕过）
   //   主代理 → 通过，且 ask() 返回的 Promise 直到用户作答才 resolve
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/ask',
     handler: async (req, res) => {
@@ -4147,7 +4188,7 @@ export function apply(ctx) {
     return qs.map((q) => ({ id: q.id, selected: [] }));
   }
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/ask-child',
     handler: async (req, res) => {
@@ -4448,7 +4489,7 @@ export function apply(ctx) {
   })));
 
   // 子代理面板查询：当前有哪些属于该子代理的待答问题
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/pending-child',
     handler: async (req, res) => {
@@ -4499,7 +4540,7 @@ export function apply(ctx) {
   // 子代理 CLI（ask_user.py）靠它把答案读回来当作"工具返回值"。
   // 保留 10 分钟，够一次阻塞等待读取；过期自动清理。
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/result-child',
     handler: async (req, res) => {
@@ -4524,7 +4565,7 @@ export function apply(ctx) {
   if (_resultSweeper && typeof _resultSweeper.unref === 'function') _resultSweeper.unref();
   disposers.push(() => clearInterval(_resultSweeper));
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/answer',
     handler: async (req, res) => {
@@ -4672,7 +4713,7 @@ export function apply(ctx) {
     return agent;
   }
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/run-control',
     handler: async (req, res) => {
@@ -4748,6 +4789,86 @@ export function apply(ctx) {
     },
   })));
 
+  // ══ 【2026-12-18 · 子代理面板控制】停止单个子代理 / 直接向子代理发消息 ════════
+  // 用户要求：右侧工程模式自带的子代理显示页里加「停止对应子代理」的按钮，
+  //   以及一个能把文字直接输入给该子代理的口子。
+  // 实现边界（严格最小权限）：
+  //   · 只能作用于【当前工程会话（rootSessionId）这棵子代理树】里的子代理：
+  //     目标 id 必须出现在 ctx.subagents.listDescendants(rootSessionId) 中；
+  //   · 不碰主对话、不碰其他会话、不碰兄弟树；
+  //   · 与 /run-control 同款来源校验：必须来自当前 DSH 页面（自定义请求头 + 同源 Origin）；
+  //   · 停止走宿主 ctx.subagents.interrupt(childId, { kind: 'user' })（只取消该子代理当前回合）；
+  //   · 发消息走宿主 ctx.subagents.prompt({ requestId, childSessionId, delivery, content }, signal)，
+  //     以「用户」身份投递，子代理会把它当真人输入处理。
+  disposers.push(_registerRoute(guardRoute({
+    kind: 'exact',
+    path: PREFIX + '/subagent-control',
+    handler: async (req, res) => {
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'POST only' });
+      const origin = headerOf(req, 'origin');
+      if (headerOf(req, 'x-dsh-subagent-control') !== '1'
+        || (origin && !['http://', 'https://'].some(scheme => origin === scheme + headerOf(req, 'host')))) {
+        return send(res, 403, { ok: false, error: '子代理控制请求必须来自当前 DSH 页面' });
+      }
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object') return send(res, 400, { ok: false, error: '请求体不是有效 JSON' });
+      const action = String(body.action || '').trim();
+      const rootId = String(body.rootSessionId || '').trim();
+      const childId = String(body.childSessionId || '').trim();
+      if (!ID_RE.test(rootId) || !ID_RE.test(childId)) {
+        return send(res, 400, { ok: false, error: 'rootSessionId / childSessionId 不合法' });
+      }
+      if (!['stop', 'send'].includes(action)) return send(res, 400, { ok: false, error: '未知的子代理控制操作' });
+      try {
+        const subs = ctx.subagents;
+        if (!subs || typeof subs.listDescendants !== 'function') {
+          return send(res, 200, { ok: false, error: '宿主未提供子代理服务' });
+        }
+        // 归属校验：只允许当前工程会话树里的子代理。
+        let list = [];
+        try { list = await subs.listDescendants(rootId); } catch (e) { list = []; }
+        const rows = Array.isArray(list) ? list : (list && list.agents) || [];
+        // 只认真正登记在当前 root 目录里的 child 行（kind==='child'）；diagnostic 行不可控制。
+        const target = rows.find(row => row && row.kind === 'child' && String(row.id || row.sessionId || '') === childId);
+        if (!target) return send(res, 403, { ok: false, error: '目标不是当前会话的子代理，已拒绝' });
+        // 一次性（one-shot）子代理不能续跑：只能停止，不能发消息。
+        if (action === 'send' && target.mode === 'one-shot') {
+          return send(res, 200, { ok: false, error: '该子代理是一次性的（one-shot），不能继续接收消息' });
+        }
+        if (action === 'stop') {
+          if (typeof subs.interrupt !== 'function') {
+            return send(res, 200, { ok: false, error: '宿主未提供子代理停止接口' });
+          }
+          subs.interrupt(childId, { kind: 'user' });
+          return send(res, 200, { ok: true, action: 'stop', childSessionId: childId });
+        }
+        // action === 'send'
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!text) return send(res, 400, { ok: false, error: '消息内容不能为空' });
+        if (text.length > 8000) return send(res, 400, { ok: false, error: '消息过长（最多 8000 字符）' });
+        const delivery = body.delivery === 'queue' ? 'queue' : 'steer';
+        if (typeof subs.prompt !== 'function') {
+          return send(res, 200, { ok: false, error: '宿主未提供子代理消息接口' });
+        }
+        const receipt = await subs.prompt({
+          requestId: 'eng-ui-' + crypto.randomUUID(),
+          childSessionId: childId,
+          delivery,
+          content: [{ type: 'text', text }],
+        }, AbortSignal.timeout(20_000));
+        return send(res, 200, { ok: true, action: 'send', childSessionId: childId, delivery,
+          messageId: receipt && receipt.messageId ? String(receipt.messageId) : undefined });
+      } catch (error) {
+        const raw = String((error && error.message) || error);
+        let message = raw;
+        if (/delivery-unavailable|ACTIVATION_LIMIT_REACHED|DRAINING/i.test(raw)) message = '子代理当前无法接收消息（可能已关闭或达到并发上限）';
+        else if (/not-resumable|NOT_RESUMABLE/i.test(raw)) message = '该子代理是一次性的，无法继续接收消息';
+        else if (/unauthorized|UNAUTHORIZED/i.test(raw)) message = '没有权限操作该子代理';
+        return send(res, 200, { ok: false, error: message, detail: raw.slice(0, 300) });
+      }
+    },
+  })));
+
   // ══ 【FL-04 修复】请求体【长度 + 嵌套深度】上限 ══════════════════════════
   // 实测：5000 字符字符串、50 层深嵌套 JSON 都能 200 且签名成功 ——
   //   虽未触发异常，但缺少输入边界意味着超长/超深 payload 理论上可撑内存，
@@ -4814,7 +4935,7 @@ export function apply(ctx) {
     } catch (e) { return false; }
   }
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: "exact",
     path: PREFIX + "/defense/sign",
     handler: async (req, res) => {
@@ -5041,7 +5162,7 @@ export function apply(ctx) {
     }
   })));
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: "exact",
     path: PREFIX + "/defense/verify",
     handler: async (req, res) => {
@@ -5073,7 +5194,7 @@ export function apply(ctx) {
   })));
 
   // ── 门禁内部验签端点（不消费 nonce，允许同一凭据多阶段重复校验）────────
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: "exact",
     path: PREFIX + "/defense/verify-gate",
     handler: async (req, res) => {
@@ -5096,7 +5217,7 @@ export function apply(ctx) {
     }
   })));
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: "exact",
     path: PREFIX + "/defense/info",
     handler: async (req, res) => {
@@ -5110,7 +5231,7 @@ export function apply(ctx) {
   //   由宿主读凭据、验签、判定并返回结论。这样 AI 在 Python 侧没有可冒充
   //   的判定点（它若伪造判定结果，等于篡改 defense_gate 本身，属另一类攻击，
   //   且守约会记录凭据异常）。
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: "exact",
     path: PREFIX + "/defense/judge",
     handler: async (req, res) => {
@@ -5593,7 +5714,7 @@ export function apply(ctx) {
   }
 
   // GET：跑一次完整自检（只读，不装任何东西）
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/env-check',
     handler: async (req, res) => {
@@ -5606,7 +5727,7 @@ export function apply(ctx) {
   })));
 
   // GET：生成【可发给新对话】的修复提示词（--json 便于前端原样展示）
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/env-prompt',
     handler: async (req, res) => {
@@ -5659,7 +5780,7 @@ export function apply(ctx) {
   }
 
   // GET/POST：本机设置（交付目录、SW/CAD/python 路径）
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/settings',
     handler: async (req, res) => {
@@ -5704,7 +5825,7 @@ export function apply(ctx) {
   }));
 
   // GET：只读状态（零副作用）—— 设置页打开时轮询用
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/conn-state',
     handler: async (req, res) => {
@@ -5717,7 +5838,7 @@ export function apply(ctx) {
   })));
 
   // POST：触发探测（点「连接」按钮时才走这里）
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/conn-probe',
     handler: async (req, res) => {
@@ -5755,7 +5876,7 @@ export function apply(ctx) {
   //   · 本路由只跑 Python 的 probe_process_only（纯 tasklist），
   //     进程没了 → connected=False（灯熄灭），进程换实例（PID 变化）→
   //     旧会话已死也置 False。用户想重连时自己点「连接」。
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/conn-probe-process-only',
     handler: async (req, res) => {
@@ -5803,7 +5924,7 @@ export function apply(ctx) {
   // 与 /conn-probe 的区别：这个真的会拉起进程。因此【只由用户点击触发】，
   //   不做任何自动调用；且耗时较长（SW 冷启动可达数十秒），
   //   故给足超时（默认 120s + 余量）。
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/conn-launch',
     handler: async (req, res) => {
@@ -5861,7 +5982,7 @@ export function apply(ctx) {
   //   然后 DSH 就可以根据错误日志去找到底是啥情况。"
   // 实现：包装成一条 user 消息并用 agent.steer() 投递（与收尾守卫同一机制），
   //   模型收到后会带着日志内容与工具能力去排查根因。
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/conn-diagnose',
     handler: async (req, res) => {
@@ -6156,7 +6277,7 @@ export function apply(ctx) {
     if (!dir) return null;
     return path.join(dir, MODEL_CHAIN_FILE);
   }
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/model-catalog',
     handler: async (req, res) => {
@@ -6187,7 +6308,7 @@ export function apply(ctx) {
     }
   })));
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/model-chain',
     handler: async (req, res) => {
@@ -6269,7 +6390,7 @@ export function apply(ctx) {
     }
   })));
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/persona',
     handler: async (req, res) => {
@@ -6316,7 +6437,7 @@ export function apply(ctx) {
     if (!tools || !python) throw new Error('PAGE_TOOLS_UNAVAILABLE');
     return { tools, python, stateDir: process.env.DSH_STATE_DIR || tools };
   };
-  disposers.push(ctx.webServer.register(memoryPageRoute(guardRoute, send, memoryConfig)));
+  disposers.push(_registerRoute(memoryPageRoute(guardRoute, send, memoryConfig)));
   disposers.push(installMemoryTrace(ctx, (exec) => {
     const agent = exec?.agent;
     if (!isEngineeringAgent(agent)) return null;
@@ -7298,7 +7419,7 @@ export function apply(ctx) {
 
   // 装配时把磁盘配置注入运行期覆盖（文件不存在 = 全用默认值，不写盘）。
   try { setMemGuardOverrides(readMemGuardSettings()); } catch (e) {}
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/mem-guard',
     handler: async (req, res) => {
@@ -7383,7 +7504,7 @@ export function apply(ctx) {
   //   结论（历史教训：UI 自己猜状态，和门禁打架）。
   //   监控器不可达时 Python 返回 degraded=true，前端据此显示「不可用」，
   //   绝不回退成「零件列表是空的」（那会让人以为任务还没开始）。
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/parts-board',
     handler: async (req, res) => {
@@ -7472,7 +7593,7 @@ export function apply(ctx) {
     return board?.task === task && bridge.currentTask() === task ? board : null;
   }
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/monitor-log',
     handler: createMonitorLogHandler({
@@ -7599,7 +7720,7 @@ export function apply(ctx) {
     }
   } catch (error) { runLogWarn('CHILD_RUN_DISCOVERY_FAILED · ' + (error.code || error.name)); }
 
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/run-log',
     handler: createRunLogHandler({
@@ -7628,7 +7749,7 @@ export function apply(ctx) {
   //   为什么不用宿主的插件资源入口：那套按包路径做白名单，
   //   而文件本身是纯 ESM 源码，直接按固定地址发布最省事、也最好排查。
   for (const asset of ['view.mjs', 'view.css']) {
-    disposers.push(ctx.webServer.register(guardRoute({
+    disposers.push(_registerRoute(guardRoute({
       kind: 'exact',
       path: PREFIX + '/run-log/' + asset,
       handler: createRunLogAssetHandler(asset),
@@ -7649,7 +7770,7 @@ export function apply(ctx) {
   //
   // ⚠️ 不进 SENSITIVE_ROUTES：面板一打开就要数据；加令牌则环境里通常没配
   //    → 一进页面就 403。loopback / 跨站 / 限流仍由外层 guardRoute 负责。
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/engineering-plugins',
     handler: createEngineeringCatalogHandler({
@@ -7691,7 +7812,7 @@ export function apply(ctx) {
   //   GET  action=source 单卡原文（索引原文或用户草稿；源文件路径限制在原文根内）
   //   POST action=save|archive|restore|reset —— 只写用户草稿层（DSH_CARD_STORE_DIR，缺省 ~/.dsh/engineering-ui/expert-cards）
   //   原始索引（全卡.jsonl / 关系.jsonl / 总表 xlsx）与原文（Z:/可）一律只读；异常返回 ok:false 并附原因。
-  disposers.push(ctx.webServer.register(guardRoute({
+  disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/expert-cards',
     handler: createExpertCardsHandler({
@@ -7701,7 +7822,24 @@ export function apply(ctx) {
         const explicit = String(process.env.DSH_CARD_INDEX_DIR || '').trim();
         if (explicit) return explicit;
         const home = process.env.USERPROFILE || process.env.HOME || '';
-        return home ? path.join(home, 'Desktop', '机械设计专家卡_7781张_分类与依赖', '数据与核对') : '';
+        // 【2026-12-18】优先桌面「重新分类」版（ChatGPT 恢复的新索引），旧名兼容，最后回退到安装副本自带 data。
+        if (home) {
+          for (const parts of [['Desktop','机械设计专家卡_7781张_重新分类','数据与核对'],['Desktop','机械设计专家卡_7781张_分类与依赖','数据与核对']]) {
+            const dir = path.join(home, ...parts);
+            try { if (fs.existsSync(path.join(dir, '全卡.jsonl'))) return dir; } catch {}
+          }
+        }
+        // 插件包内随附的只读索引副本（GitHub 分发到别人机器也能用）。
+        // ⚠️ 不得写 import.meta：p0-gate-contract 测试会剥掉注释/字符串后断言其不存在
+        //    （vm/CJS 上下文里是语法错误）。用 first-run.mjs 的 resolvePackageRoot() 回退。
+        try {
+          const _root = resolvePackageRoot() || (HERE_LIB_DIR ? path.join(HERE_LIB_DIR, '..') : null);
+          if (_root) {
+            const bundled = path.join(_root, '..', 'dsh-engineering-seven-stage', 'lib', 'card-library', 'data');
+            if (fs.existsSync(path.join(bundled, '全卡.jsonl'))) return bundled;
+          }
+        } catch {}
+        return home ? path.join(home, 'Desktop', '机械设计专家卡_7781张_重新分类', '数据与核对') : '';
       },
       sourceRoot: () => String(process.env.DSH_CARD_SOURCE_DIR || '').trim() || 'Z:/可',
       storeDir: () => {
@@ -7712,6 +7850,47 @@ export function apply(ctx) {
       },
     }),
   })));
+
+  // ══ 【首次启动弹窗 · 第二页】专家卡下载 / 首次流程状态 ═════════════════════
+  //   GET  /first-run                  → { completed, cardInstalled, cardVersion, cardDir, job }
+  //   POST /first-run {action:'install-card'} → 后台从 npmmirror 下载并解压到插件目录
+  //   POST /first-run {action:'complete'}     → 仅在专家卡已安装后写入 completedAt
+  //   第一页环境检查/修复提示词复用既有 /env-check 与 /env-prompt，不另造判定。
+  const _firstRunController = createFirstRunController({
+    readBody,
+    send,
+    log: (m) => { try { console.warn('[dsh-engineering-ui][first-run] ' + m); } catch (e) {} },
+    // 当前 profile 目录（.engineering-first-run.json 的落点）。
+    profileDir: () => {
+      const explicit = String(process.env.DSH_PROFILE_DIR || '').trim();
+      if (explicit && fs.existsSync(explicit)) return explicit;
+      const home = process.env.USERPROFILE || process.env.HOME || '';
+      const dshHome = process.env.DSH_HOME || (home ? path.join(home, '.dsh') : '');
+      if (!dshHome) return null;
+      const profiles = path.join(dshHome, 'profiles');
+      try {
+        const names = fs.readdirSync(profiles).filter((n) => {
+          try { return fs.statSync(path.join(profiles, n)).isDirectory(); } catch (e) { return false; }
+        });
+        if (!names.length) return null;
+        const preferred = names.includes('desktop') ? 'desktop' : names[0];
+        return path.join(profiles, preferred);
+      } catch (e) { return null; }
+    },
+    // 本插件包根（lib/ 的上一级）：专家卡解压到 <包根>/dsh-sw-and-cad-card。
+    // ⚠️ HERE_LIB_DIR 在 ESM 下恒为 null（__dirname 不存在）；改用 first-run.mjs
+    //    通过 import.meta.url 解析出的 resolvePackageRoot()，避免 packageRoot 为空。
+    packageRoot: () => resolvePackageRoot() || (HERE_LIB_DIR ? path.join(HERE_LIB_DIR, '..') : null),
+  });
+  disposers.push(_registerRoute(guardRoute({
+    kind: 'exact',
+    path: PREFIX + '/first-run',
+    handler: (req, res) => _firstRunController.handle(req, res),
+  })));
+  // 仅暴露给回归测试与外部诊断（不进任何对外接口）。
+  try {
+    globalThis.__dshEngFirstRun = { cardPackage: CARD_PACKAGE, cardRegistry: CARD_REGISTRY };
+  } catch (e) {}
 
   return () => {
     for (const st of modelChainState.values()) {

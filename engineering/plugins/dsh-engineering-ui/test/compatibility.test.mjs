@@ -277,7 +277,10 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
     //   /expert-cards 是「工程模型插件 → 专家卡图鉴」的只读数据源
     //   （lib/run-log/expert-cards-route.mjs，读桌面 7781 张专家卡索引与原文）。
     //   只读端点，同样不进 SENSITIVE_ROUTES。
-    assert.equal(h.routes.size, 44, '路由数量应为 44，包含工程插件目录与专家卡图鉴端点');
+    // ── 【2026-12-18 子代理面板控制】+1(subagent-control) = 45 ────────────
+    //   /subagent-control 是右侧工程模式子代理面板的「停止当前子代理 / 直接发消息」控制口，
+    //   与 /run-control 同级：POST + 同源 Origin + 自定义请求头校验。
+    assert.equal(h.routes.size, 46, '路由数量应为 46，包含首次启动弹窗端点');
     // ── 清单必须与 lib/index.js 的 ctx.webServer.register 一一对应 ──────
     // 漏写一条 → 路由存在但没被这条断言保护；多写一条 → 直接失败。
     for (const p of [
@@ -299,7 +302,7 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
       '/dsh-engineering-ui/conn-state', '/dsh-engineering-ui/conn-probe',
       '/dsh-engineering-ui/conn-probe-process-only',
       '/dsh-engineering-ui/conn-launch', '/dsh-engineering-ui/conn-diagnose',
-      '/dsh-engineering-ui/env-check', '/dsh-engineering-ui/env-prompt',
+      '/dsh-engineering-ui/first-run', '/dsh-engineering-ui/env-check', '/dsh-engineering-ui/env-prompt',
       '/dsh-engineering-ui/settings',
       '/dsh-engineering-ui/model-catalog', '/dsh-engineering-ui/model-chain',
       '/dsh-engineering-ui/persona',
@@ -317,6 +320,8 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
       '/dsh-engineering-ui/engineering-plugins',
       // 【2026-12-17】专家卡图鉴（只读专家卡索引与原文摘录）
       '/dsh-engineering-ui/expert-cards',
+      // 【2026-12-18】子代理面板控制（停止单个子代理 / 直接发消息）
+      '/dsh-engineering-ui/subagent-control',
     ]) {
       assert.ok(h.routes.has(p), 'missing route ' + p);
     }
@@ -339,7 +344,7 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
       '/dsh-engineering-ui/conn-state', '/dsh-engineering-ui/conn-probe',
       '/dsh-engineering-ui/conn-probe-process-only',
       '/dsh-engineering-ui/conn-launch', '/dsh-engineering-ui/conn-diagnose',
-      '/dsh-engineering-ui/env-check', '/dsh-engineering-ui/env-prompt',
+      '/dsh-engineering-ui/first-run', '/dsh-engineering-ui/env-check', '/dsh-engineering-ui/env-prompt',
       '/dsh-engineering-ui/settings',
       '/dsh-engineering-ui/model-catalog', '/dsh-engineering-ui/model-chain',
       '/dsh-engineering-ui/persona',
@@ -353,6 +358,7 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
       '/dsh-engineering-ui/run-control',
       '/dsh-engineering-ui/engineering-plugins',
       '/dsh-engineering-ui/expert-cards',
+      '/dsh-engineering-ui/subagent-control',
     ]).size, h.routes.size, '路由清单与注册数必须一致（清单有重复或漏项）');
     assert.equal(h.hooks.has('agent/turn-stopping'), true);
   } finally { h.dispose(); }

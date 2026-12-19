@@ -29,12 +29,12 @@
 #
 # NOTE: keep this file ASCII-only. PowerShell 5.1 reads .ps1 as ANSI unless a
 # UTF-8 BOM is present; Chinese literals here would be corrupted. All Chinese
-# text lives in data files (profiles/web-0.2.0/*.yml, the plugin sources).
+# text lives in data files (profiles/desktop-0.2.0/*.yml, the plugin sources).
 # =============================================================================
 
 param(
     # One or more profile names. Empty = every directory under <DSH_HOME>/profiles.
-    [string[]]$Profile = @()
+    [string[]]$Profile = @('desktop')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,7 +44,7 @@ $DshHome     = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPR
 $ProfilesDir = Join-Path $DshHome 'profiles'
 $DataDir     = Join-Path $DshHome '.agent-presets\engineering'
 $UserSkills  = Join-Path $DshHome 'skills'
-$PatchSrc    = Join-Path $Root 'profiles\web-0.2.0\cordis.patch.yml'
+$PatchSrc    = Join-Path $Root 'profiles\desktop-0.2.0\cordis.patch.yml'
 $LogPath     = Join-Path $Root 'install-0.2.0.log'
 
 $UI_NAME   = 'dsh-engineering-ui'

@@ -1,6 +1,8 @@
 {
   "name": "dsh-engineering-seven-stage",
   "version": "0.1.0",
+  "description": "DSH 工程模式的专家卡设计分析引擎（dsh-sw-and-cad 的组合包依赖）。",
+  "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",
   "exports": { ".": "./lib/index.js", "./package.json": "./package.json" },

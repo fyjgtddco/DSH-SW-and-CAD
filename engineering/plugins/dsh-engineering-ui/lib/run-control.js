@@ -83,6 +83,7 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
   const safeStops = new WeakSet();
   const signals = new WeakMap();
   const externalRuns = new Set();
+  const externalTargets = new Map();
   let stopping;
 
   function open(agent, phase = 'ready') {
@@ -188,8 +189,18 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
   }
 
   /**
-   * 强制停止：只取消【本会话树内】的会话，只 drain【本会话自己的子树】。
+   * 强制停止：只取消【本会话树内】的会话，绝不关闭整棵子代理树的派生准入。
    * 【BUG 修复 2026-12-01】旧实现动的是全进程，等于停掉整个 DSH。
+   * 【BUG 修复 2026-12-18】旧实现还在取消前调用 ctx.subagents.drainDescendants([root])。
+   *   宿主 drainDescendants 会把 root 放进 SubagentManager.closingRoots，而 closingRoots
+   *   只在【root agent 自己被 disposed】时才删除。强行终止并不会销毁 root 会话，于是
+   *   root 还活着、整棵树的派生准入却被永久关闭：之后 startActivation / prompt 冷恢复
+   *   一律抛 `subagent tree "<root>" is draining; the operation was not admitted`，
+   *   工程分析插件每次 dispatch 都失败（现场 2026-12-18 机械臂任务 15:29 被强行终止，
+   *   15:50 点「继续」后连续 6 次 dispatch_failed，只能重启 DSH）。
+   *   停止只需要取消树内每个正在运行的会话（下方 cancel 循环，含所有子代理）；
+   *   子代理回合结束由宿主自行结算回收，外部 provider 的运行用 interrupt 停止。
+   *   ★ 不调用 drainDescendants：它唯一多做的事就是把 root 永久关闸。
    */
   async function stopAll(rootId) {
     const all = ctx.agents.list();
@@ -197,16 +208,14 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
     if (!tree) return { active: 0, failed: 0, scope: 'none', error: '缺少根会话 ID' };
     for (const id of [...pauses.keys()]) if (tree.has(String(id))) dismiss(id);
     const scoped = all.filter(agent => tree.has(String(agent?.id ?? agent?.session?.id ?? '')));
-    // 只把"本树的根会话"交给 drainDescendants —— 传别的根会话等于替别人关闸。
     const roots = scoped.filter(agent => String(agent?.id) === String(rootId));
     const rootIds = new Set(roots.map(agent => agent.id));
     const active = scoped.filter(agent => agent.status === 'running').length + externalRuns.size;
-    // Close descendant admission before cancelling the root turns. The host drains
-    // every managed activation by tree root, including external providers.
-    // ★ 只 drain 本会话树：别的会话的子代理派生通道不受影响。
-    const drain = roots.length
-      ? (async () => ctx.subagents.drainDescendants(roots))()
-      : Promise.resolve();
+    // 外部 provider 的激活不在 agents.list() 里：按 childId 逐个 interrupt，只停这一个运行，
+    // 不走 drainDescendants（后者会顺带把 root 记入 closingRoots）。
+    for (const [runId, childId] of [...externalTargets]) {
+      try { ctx.subagents?.interrupt?.(childId ?? runId, { kind: 'user' }); } catch { /* 已结束或已回收 */ }
+    }
     let failed = 0;
     function cancel(agent) {
       try {
@@ -232,7 +241,7 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
     }
 
     const results = await Promise.allSettled([
-      drain, cancelReactivatedRoots(), ...scoped.map(async agent => agent.whenIdle()),
+      cancelReactivatedRoots(), ...scoped.map(async agent => agent.whenIdle()),
     ]);
     failed += results.filter(result => result.status === 'rejected').length;
     return { active, failed, scope: 'session-tree', rootSessionId: String(rootId),
@@ -267,13 +276,19 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
         if (pause?.agent === agent && pause.view.phase === 'requested') pause.view.phase = 'ready';
       }
     },
-    recordExternalStart: info => { if (info.local === false) externalRuns.add(info.runId); },
-    recordExternalEnd: info => externalRuns.delete(info.runId),
+    recordExternalStart: info => {
+      if (info.local === false) {
+        externalRuns.add(info.runId);
+        if (info.id) externalTargets.set(info.runId, info.id);
+      }
+    },
+    recordExternalEnd: info => { externalRuns.delete(info.runId); externalTargets.delete(info.runId); },
     dispose() {
       // Hot reload resumes the original question when the agent is still live.
       for (const pause of pauses.values()) pause.resolve();
       pauses.clear();
       externalRuns.clear();
+      externalTargets.clear();
     },
   };
 }

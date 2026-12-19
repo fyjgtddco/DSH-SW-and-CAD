@@ -80,7 +80,8 @@ try {
       {env:{...process.env,DSH_SEVEN_STAGE_STATE_DIR:dir,PYTHONIOENCODING:'utf8'},encoding:'utf8'});
     assert.equal(run.status,0,run.error?.message || run.stdout+run.stderr);
   };
-  const width={key:'maxWidth',unit:'mm',question:'What maximum installation width was measured?',min:1,max:400};
+  const width={key:'maxWidth',unit:'mm',question:'What maximum installation width was measured?',min:1,max:400,
+    options:['50 cm','28 cm','30 cm']};
   const fit={id:'fit',problem:'Size the fixture to the mounting width',method:'Compare against available space',
     inputs:[width],outputs:[{key:'width',unit:'mm',min:1,max:400}],dependencies:[],
     checks:[{id:'fit',criterion:'The fixture fits the mounting envelope'}]};
@@ -118,8 +119,10 @@ try {
   assert.equal((await call(planner,'request',{group:'boundaries',fields:[width]},status.active)).phase,'blocked');
   status=await call(root,'status');
   assert.equal((await call(root,'capture',{messageId:'raw'})).error,'EXPERT_HOST_ANSWER_REQUIRED');
-  assert.match((await reply(status.question.items[0],'50 cm')).error,/OUT_OF_RANGE/);
-  status=await reply(status.question.items[0],'28 cm');
+  assert.ok(status.question.items.every(item=>Array.isArray(item.options)&&item.options.length>=2),'每个输入题都必须是选择题');
+  assert.deepEqual(status.question.items[0].options.map(o=>o.label),['50 cm','28 cm','30 cm']);
+  assert.match((await reply(status.question.items[0],'50 cm',true)).error,/OUT_OF_RANGE/);
+  status=await reply(status.question.items[0],'28 cm',true);
   assert.equal(state().baseline.inputs.maxWidth.value,280);
   assert.equal(JSON.parse(projected(planner).messages[1].content[0].text).dependencies.find(dep=>dep.name==='maxWidth').value,280);
   const baseline={functions:['Locate a hub on a civilian shaft'],boundaries:['Mounting envelope'],
@@ -138,7 +141,7 @@ try {
   const extended=process.argv.includes('--support');
   const jobs=[fit];
   if (extended) {
-    const gap={key:'gap',unit:'mm',question:'What is the observed gap?'};
+    const gap={key:'gap',unit:'mm',question:'What is the observed gap?',options:['25 mm','30 mm','35 mm']};
     const left={...fit,id:'first',role:'programmer',rule:'convert',inputs:[width]};
     const right={...fit,id:'second',role:'programmer',rule:'difference',inputs:[width,gap]};
     const compare={...fit,id:'comparison',role:'analyst',inputs:[],
@@ -156,7 +159,8 @@ try {
     assert.equal((await submit(programmer,{width:{value:280,unit:'mm'}})).phase,'closing');
     status=await turn(programmer);
     assert.equal(status.phase,'blocked');
-    status=await reply(status.question.items[0],'30 mm');
+    assert.ok(status.question.items.every(item=>Array.isArray(item.options)&&item.options.length>=2));
+    status=await reply(status.question.items[0],'30 mm',true);
     assert.equal((await submit(programmer,{width:{value:250,unit:'mm'}})).phase,'closing');
     status=await turn(programmer);
     assert.equal(state().active.worker,'analyst');
@@ -250,7 +254,8 @@ try {
     assert.equal(state().results.fit,undefined);
     assert.equal(state().results.comparison,undefined);
     assert.equal(state().approval,undefined);
-    assert.equal((await reply(revision.question.items[0],'25 mm')).active.cardId,'second');
+    assert.ok(revision.question.items.every(item=>Array.isArray(item.options)&&item.options.length>=2),'修订重问也必须是选择题');
+    assert.equal((await reply(revision.question.items[0],'25 mm',true)).active.cardId,'second');
     writeFileSync(statePath,JSON.stringify(approved));
   }
   const forged=state();

@@ -121,12 +121,28 @@ test('⑥ /settings 只允许白名单键（防止被用来改别的状态文件
   assert.ok(!seg.includes("'workflow_state"), '白名单不得包含状态文件名');
 });
 
-test('⑦ 客户端：环境检查栏目必须注册在「连接区」之前', () => {
-  const iConn = CLIENT_SRC.indexOf("h(EngGroup, { title: '连接区' }");
-  const iEnv = CLIENT_SRC.indexOf("h(EngGroup, { title: '工程环境检查' }");
-  assert.ok(iEnv > 0, '缺少「工程环境检查」栏目');
-  assert.ok(iConn > 0, '找不到「连接区」栏目');
-  assert.ok(iEnv < iConn, '「工程环境检查」必须排在「连接区」之前（用户指定位置）');
+test('⑦ 客户端：设置页红框内容已移除，环境检查改由首次启动弹窗第一页自动执行', () => {
+  // 2026-12-19 用户要求：设置页去掉「打开首次启动弹窗」按钮与「工程环境检查」栏目，
+  // 环境自检挪进首次启动弹窗第一页自动执行。
+  const iSettings = CLIENT_SRC.indexOf('function EngineeringSettingsSection');
+  const iSettingsEnd = CLIENT_SRC.indexOf('function EngPersonaEditor', iSettings);
+  assert.ok(iSettings > 0 && iSettingsEnd > iSettings, '找不到 EngineeringSettingsSection 边界');
+  const settingsSeg = CLIENT_SRC.slice(iSettings, iSettingsEnd);
+  // 只看设置页组件源码（剥掉注释行），避免注释里提到旧按钮名被误判。
+  const settingsCode = settingsSeg.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+  assert.ok(!settingsCode.includes('打开首次启动弹窗'), '设置页不应再有「打开首次启动弹窗」按钮');
+  assert.ok(!settingsCode.includes("h(EngEnvPanel"), '设置页不应再直接挂 EngEnvPanel 栏目');
+  assert.ok(settingsSeg.includes("h(EngGroup, { title: '连接区' }"), '设置页仍应有连接区');
+  // 首次启动弹窗第一页必须自动调用 /env-check 与 /env-prompt
+  const iDlg = CLIENT_SRC.indexOf('function EngFirstRunDialog');
+  const iDlgEnd = CLIENT_SRC.indexOf('function EngModeMarker', iDlg);
+  assert.ok(iDlg > 0 && iDlgEnd > iDlg, '找不到 EngFirstRunDialog 边界');
+  const dlgSeg = CLIENT_SRC.slice(iDlg, iDlgEnd);
+  assert.ok(dlgSeg.includes("fetch('/dsh-engineering-ui/env-check')"), '第一页必须自动调用 /env-check');
+  assert.ok(dlgSeg.includes("fetch('/dsh-engineering-ui/env-prompt')"), '缺少项时必须调用 /env-prompt 生成修复提示词');
+  assert.ok(dlgSeg.includes("fetch(ENG_FR_URL"), '第二页必须调用 /first-run 下载专家卡');
+  assert.ok(dlgSeg.includes('engSendToWorkSession'), '流程结束后必须复用 engSendToWorkSession 发给新对话');
+  assert.ok(!dlgSeg.includes('eng-guide-x'), '首次启动弹窗不得有可关闭按钮（流程未走完不能关）');
 });
 
 test('⑧ 客户端：必须能把提示词交给新对话（复用既有发送通道）', () => {

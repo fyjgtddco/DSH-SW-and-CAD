@@ -37,6 +37,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 
 const MAX_LIMIT = 100;
@@ -49,7 +50,12 @@ const MAX_BODY_BYTES = 2_000_000;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const INDEX_FILE = '全卡.jsonl';
 const RELATIONS_FILE = '关系.jsonl';
-const DEFAULT_INDEX_DIRNAME = ['Desktop', '机械设计专家卡_7781张_分类与依赖', '数据与核对'];
+// ══ 【2026-12-18】桌面恢复的重新分类版在「机械设计专家卡_7781张_重新分类\数据与核对」；
+// 旧名「机械设计专家卡_7781张_分类与依赖」仍作兼容；再回退到本插件包内随附的只读索引副本。
+const DEFAULT_INDEX_DIRNAMES = [
+  ['Desktop', '机械设计专家卡_7781张_重新分类', '数据与核对'],
+  ['Desktop', '机械设计专家卡_7781张_分类与依赖', '数据与核对'],
+];
 const WORKBOOK_FILE = '01_七卷专家卡分类总表.xlsx';
 const EXCERPT_MAX_LINES = 400;
 const EXCERPT_MAX_CHARS = 48000;
@@ -60,7 +66,26 @@ export function defaultExpertCardIndexDir() {
   if (env) return env;
   let home = '';
   try { home = os.homedir(); } catch (e) { home = ''; }
-  return home ? path.join(home, ...DEFAULT_INDEX_DIRNAME) : '';
+  if (home) {
+    for (const parts of DEFAULT_INDEX_DIRNAMES) {
+      const dir = path.join(home, ...parts);
+      if (fs.existsSync(path.join(dir, INDEX_FILE))) return dir;
+    }
+  }
+  // 插件包内随附的只读索引副本（GitHub 分发到别人机器也能用）。
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const bundled = path.join(here, '..', '..', '..', 'dsh-engineering-seven-stage', 'lib', 'card-library', 'data');
+    if (fs.existsSync(path.join(bundled, INDEX_FILE))) return bundled;
+  } catch (e) {}
+  // 最后兜底：旧名桌面目录（可能缺文件），由调用方如实报错。
+  if (home) {
+    for (const parts of DEFAULT_INDEX_DIRNAMES) {
+      const dir = path.join(home, ...parts);
+      if (fs.existsSync(dir)) return dir;
+    }
+  }
+  return home ? path.join(home, ...DEFAULT_INDEX_DIRNAMES[0]) : '';
 }
 
 /** 缺省原文根。 */
@@ -588,16 +613,31 @@ export function createExpertCardsHandler(deps = {}) {
     return { id: card.id, title, vol: card.vol, layer: card.layer, domain: card.domain, kind: card.kind, force: card.force, use: card.use, topic: card.topic, draft };
   }
 
-  function handleGet(q, idx) {
+  const enterprise=()=>import('../../../dsh-engineering-seven-stage/lib/card-library/enterprise.js');
+  async function handleGet(q, idx) {
     const view = String(q.get('action') || q.get('view') || 'list');
     const statOf = makeStatCache(rootOf());
     const store = storeOf();
     const drafts = listDraftSummaries(store);
 
-    if (view === 'list') {
+    if (view === 'list' || view === 'enterprise-map') {
+      let rules,standardError='';
+      try { rules=(await enterprise()).enterpriseRules(); }
+      catch(e) { standardError='企标分类不可用，请核对分类文件。'+e.message; }
+      if(view==='enterprise-map'){
+        if(!rules)return {ok:false,error:standardError};
+        return {ok:true,items:idx.order.map(id=>{
+          const r=rules.get(id);
+          return {id,title:idx.cards.get(id).title,field:r?.candidate,decision:r?.decision,routed:r?.routed,
+            lock:drafts.get(id)?.archivedAt?'已归档，请先恢复':r?r.lock:'缺少企标分类'};
+        })};
+      }
       const volRaw = cleanText(q.get('vol'));
       const vol = /^[0-9]+$/.test(volRaw) ? Number(volRaw) : null;
       const layer = cleanText(q.get('layer'));
+      const company=layer==='enterprise';
+      const scope=company?cleanText(q.get('scope')):'';
+      const groups=new Map();
       const domain = cleanText(q.get('domain'));
       const kind = cleanText(q.get('kind'));
       const force = cleanText(q.get('force'));
@@ -614,26 +654,40 @@ export function createExpertCardsHandler(deps = {}) {
         const c = idx.cards.get(id);
         const d = drafts.get(id);
         const archived = !!(d && d.archivedAt);
+        const policy=rules?.get(id);
+        const allowed=policy && !policy.lock && !archived;
+        if(company && !allowed)continue;
         if (wantStatus === 'active' && archived) continue;
         if (wantStatus === 'archived' && !archived) continue;
         if (vol !== null && Number(c.vol) !== vol) continue;
-        if (layer && String(c.layer || '') !== layer) continue;
+        if (!company && layer && String(c.layer || '') !== layer) continue;
         if (domain && String(c.domain || '') !== domain) continue;
         if (kind && String(c.kind || '') !== kind) continue;
         if (force && String(c.force || '') !== force) continue;
         if (use && String(c.use || '') !== use) continue;
         if (terms.length) {
           let hay = idx.hay.get(id) || '';
+          if(policy)hay+='\n'+[policy.decision,policy.candidate,...policy.codes].join(' ').toLowerCase();
           if (d && typeof d.title === 'string' && d.title.trim()) hay += '\n' + d.title.toLowerCase();
           let ok = true;
           for (const t of terms) if (hay.indexOf(t) < 0) { ok = false; break; }
           if (!ok) continue;
         }
+        if(allowed)groups.set(policy.decision,(groups.get(policy.decision)||0)+1);
+        if(scope && policy.decision!==scope)continue;
         matched.push(id);
       }
       // 排序：recall（流程召回相关度：分数降序，同分保持索引顺序）或 index（索引原顺序）。
       if (sort === 'recall' && recall.size) {
         matched.sort((a, b) => (recall.get(b)?.score || 0) - (recall.get(a)?.score || 0));
+      }
+      if(company && q.get('template')==='1'){
+        if(!rules)return {ok:false,error:standardError};
+        return {ok:true,cards:matched.map(id=>{
+          const r=rules.get(id);
+          return {id,title:idx.cards.get(id).title,field:r.candidate,decision:r.decision,
+            retain:r.retain,codes:r.codes,change:'',text:''};
+        })};
       }
       let recallCount = 0;
       for (const id of matched) if (recall.has(id)) recallCount++;
@@ -641,7 +695,10 @@ export function createExpertCardsHandler(deps = {}) {
         const c = idx.cards.get(id);
         const d = drafts.get(id);
         const eff = effective(c, d);
+        const rule=rules?.get(id);
         return {
+          standard:rule && !rule.lock && !d?.archivedAt ?
+            {decision:rule.decision,candidate:rule.candidate,codes:rule.codes,routed:rule.routed}:null,
           id: c.id, title: eff.title, vol: c.vol, layer: c.layer, domain: c.domain, kind: c.kind, force: c.force, use: c.use, topic: c.topic,
           mtime: sourceMtimeOf(c, statOf) || null,
           archived: !!(d && d.archivedAt), edited: !!(d && d.edited), updatedAt: d && d.updatedAt || null,
@@ -653,10 +710,11 @@ export function createExpertCardsHandler(deps = {}) {
       const facets = { vols: [], layers: [], domains: [], kinds: [], forces: [], uses: [] };
       const counters = { vols: new Map(), layers: new Map(), domains: new Map(), kinds: new Map(), forces: new Map(), uses: new Map() };
       const bump = (m, v) => { if (v === null || v === undefined || v === '') return; m.set(String(v), (m.get(String(v)) || 0) + 1); };
-      let totalAll = 0; let archivedCount = 0;
+      let totalAll = 0; let archivedCount = 0; let eligible=0;
       for (const id of idx.order) {
         const c = idx.cards.get(id); const d = drafts.get(id); const archived = !!(d && d.archivedAt);
         if (archived) archivedCount++;
+        if(!archived && rules?.get(id)?.lock==='')eligible++;
         if (wantStatus === 'active' && archived) continue;
         if (wantStatus === 'archived' && !archived) continue;
         totalAll++;
@@ -673,7 +731,7 @@ export function createExpertCardsHandler(deps = {}) {
           cards: idx.cards.size, indexMtime: idx.indexMtime, relations: idx.relations.length,
           archived: archivedCount, active: idx.cards.size - archivedCount,
           catalogSource: idx.catalogSource || 'jsonl', catalogError: idx.catalogError || '',
-          status: wantStatus, sort, recallCount,
+          status: wantStatus, sort, recallCount,eligible,standardError,groups:Object.fromEntries(groups),
         },
       };
     }
@@ -706,8 +764,11 @@ export function createExpertCardsHandler(deps = {}) {
         }
         srcMeta = { relPath: loc.relPath, fileName: loc.fileName, line: loc.line, mtimeMs: sd.mtimeMs, size: sd.size };
       }
+      let standard;
+      try { standard=(await enterprise()).enterpriseInfo(id,store); }
+      catch(e) { standard={lock:'无法核对企标分类，请检查分类文件。'+e.message}; }
       return {
-        ok: true, view: 'source', id: card.id, title: eff.title, originalTitle: String(card.title || card.id),
+        ok: true, view: 'source', standard, id: card.id, title: eff.title, originalTitle: String(card.title || card.id),
         source: srcMeta, format: sd.format, text: sd.text, startLine: sd.startLine, endLine: sd.endLine, totalLines: sd.totalLines, truncated: sd.truncated,
         draft: draft ? { updatedAt: draft.updatedAt || null, archivedAt: draft.archivedAt || null, title: draft.title || null, hasText: typeof draft.text === 'string' } : null,
         originalText: draft && typeof draft.text === 'string' ? undefined : undefined,
@@ -740,6 +801,32 @@ export function createExpertCardsHandler(deps = {}) {
   }
 
   async function handlePost(req, body) {
+    if(body.action==='enterprise-preview'||body.action==='enterprise-batch'){
+      const applying=body.action==='enterprise-batch';
+      const items=body.items;
+      if(!Array.isArray(items)||!items.length||items.length>100 || (applying&&body.confirmed!==true))
+        return {ok:false,error:'每次传输 1 至 100 项，写入前须确认本批采用范围。'};
+      const idx=loadExpertCardIndex(dirOf()), store=storeOf();
+      if(!store)return {ok:false,error:'未配置用户草稿目录'};
+      const api=await enterprise();
+      const counts=new Map();
+      for(const item of items){
+        const id=item?.card?.id;
+        if(typeof id==='string')counts.set(id,(counts.get(id)||0)+1);
+      }
+      const results=items.map(item=>{
+        const id=item?.card?.id;
+        if(typeof id!=='string'||!ID_RE.test(id)||!idx.cards.has(id))return {ok:false,error:'卡号未收录'};
+        if(counts.get(id)>1)return {ok:false,id,error:'同批卡号重复，未采用'};
+        try {
+          const archived=readDraft(store,id)?.archivedAt;
+          if(!applying)return {ok:true,id,...api.previewEnterprise(id,store,item.card,archived)};
+          return api.changeEnterprise(id,store,{action:'enterprise-apply',baseRevision:item.baseRevision,
+            card:item.card,confirmed:true},archived);
+        }catch(e){return {ok:false,id,error:e.message};}
+      });
+      return {ok:true,results};
+    }
     const id = cleanText(body.id);
     if (!id || id.length > 64 || !ID_RE.test(id)) return { ok: false, code: 'INVALID_CARD_ID', error: '卡号格式不合法' };
     const idx = loadExpertCardIndex(dirOf());
@@ -749,6 +836,13 @@ export function createExpertCardsHandler(deps = {}) {
     if (!store) return { ok: false, code: 'STORE_UNAVAILABLE', error: '未配置用户草稿目录（DSH_CARD_STORE_DIR）' };
     const action = String(body.action || '').toLowerCase();
     const prev = readDraft(store, id);
+    if(action==='enterprise-apply'||action==='enterprise-reset'){
+      try {return (await enterprise()).changeEnterprise(id,store,body,prev?.archivedAt);}
+      catch(e){return {ok:false,code:'ENTERPRISE_CARD_REJECTED',error:e.message};}
+    }
+    if(action==='archive' && fs.existsSync(path.join(store,'enterprise',id+'.json')) &&
+        (await enterprise()).enterpriseInfo(id,store).card)
+      return {ok:false,code:'ENTERPRISE_CARD_ACTIVE',error:'请先撤销企业卡，再归档原卡。'};
 
     if (action === 'save') {
       if (typeof body.text !== 'string') return { ok: false, code: 'TEXT_REQUIRED', error: '要保存的文字必须是字符串' };
@@ -820,7 +914,7 @@ export function createExpertCardsHandler(deps = {}) {
       if (method === 'GET') {
         const q = getQuery(req);
         const idx = loadExpertCardIndex(dirOf());
-        return send(res, 200, handleGet(q, idx));
+        return send(res, 200, await handleGet(q, idx));
       }
       const parsed = await readJsonBody(req);
       if (!parsed.ok) return send(res, 400, { ok: false, code: 'BAD_REQUEST', error: parsed.error });

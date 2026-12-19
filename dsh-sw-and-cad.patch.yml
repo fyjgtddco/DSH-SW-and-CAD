@@ -1,0 +1,6 @@
+# dsh-sw-and-cad bundle entry.
+# The npm package is itself the UI plugin, so the row resolves back to this
+# package instead of a separately published dsh-engineering-ui package.
+- insert:
+    - id: dsh-engineering-ui
+      name: dsh-sw-and-cad

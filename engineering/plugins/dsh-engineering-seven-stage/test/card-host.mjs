@@ -17,6 +17,11 @@ const tools=process.argv.includes('--installed') ? join(homedir(),'.dsh','.agent
 const trace=[];
 async function run(sliding) {
   const dir=mkdtempSync(join(tmpdir(),'DSH-CARD-TEST-'));
+  const store=join(dir,'isolated-cards');
+  const prevStore=process.env.DSH_CARD_STORE_DIR;
+  process.env.DSH_CARD_STORE_DIR=store;
+  const enterprise=process.argv.includes('--enterprise');
+  const {changeEnterprise,enterpriseInfo}=await import(pathToFileURL(join(pkg,'lib','card-library','enterprise.js')));
   const taskId='TEST-CARD-HOST';
   const path=join(dir,taskId+'.expert.json');
   const read=()=>JSON.parse(readFileSync(path,'utf8'));
@@ -79,8 +84,14 @@ async function run(sliding) {
     return next;
   }
   const trialSource='FIXTURE-01 轴系试验图第 2 页 R3';
-  const input={key:'document',unit:'text',question:'装配图编号、页码与版次？'};
+  // 所有面向用户的输入题都是选择题：document 给出候选证据编号，trialSource 必须是其中一个选项。
+  const input={key:'document',unit:'text',question:'装配图编号、页码与版次？',options:['FIXTURE-01 轴系试验图第 2 页 R3','FIXTURE-02 轴系试验图第 1 页 R1']};
   const layout='V3-L01-003',hub='V3-L01-006';
+  const methodId=sliding==='是'?'V2-E05-005':'V2-E07-001';
+  const replace=version=>changeEnterprise(methodId,store,{action:'enterprise-apply',confirmed:true,
+    baseRevision:enterpriseInfo(methodId,store).revision,card:{id:methodId,text:'临时夹具 · 数据版本 '+version,
+    field:enterpriseInfo(methodId,store).candidate,title:'临时夹具',issuer:'本企业',version,doc:'FIXTURE-Q',
+    clause:'4.1',scope:'回放夹具',until:'2099-01-01',evidence:'FIXTURE-01',change:'夹具工艺方案复核'}});
   function task(id,dep) {
     return {id,role:'design',problem:'核实 '+id,method:'按整卡逐项审查结构与约束',inputs:[input],
       outputs:[{key:id===layout?'position':id===hub?'travel':'faceWidth',unit:'mm'}],
@@ -91,6 +102,7 @@ async function run(sliding) {
   const bindings={position:{part:'gear',location:'齿宽中面',datum:'左轴承中心平面',meaning:'沿轴安装坐标',
     condition:'空载定位',source:trialSource,sourceVersion:'R3',evidenceKey:'document'}};
   try {
+    if(enterprise)replace('R1');
     const start=await call(root,'start',{workers:{planner:'planner',design:'design',review:'review'}});
     assert.equal(start.active.stepId,'1.1');
     assert.ok(!read().cardPlan);
@@ -104,6 +116,7 @@ async function run(sliding) {
     assert.match((await submit({problems:[task('V2-J06-005')]})).error,/CARD_NOT_AUTHORIZED/);
     const a=await finish({problems:[task(layout)]});
     assert.equal(a.question.items[0].key,'document');
+    assert.ok(a.question.items.every(item=>Array.isArray(item.options)&&item.options.length>=2),'输入题必须带选项');
     assert.equal((await reply(trialSource)).active.cardId,layout);
     const material=read().active.packet.expertMaterial;
     assert.equal(material.id,layout);
@@ -124,6 +137,7 @@ async function run(sliding) {
     assert.equal((await call(design,'capture',{messageId:'TEST-source'})).ok,false);
     assert.equal((await reply(sliding,'options')).error,'EXPERT_ANSWER_INCOMPLETE');
     const original=read().results[layout].receipt.result.sha256;
+    assert.ok(paused.question.items.every(item=>Array.isArray(item.options)&&item.options.length>=2),'重问也必须是选择题');
     let route=await reply(sliding);
     assert.equal(route.baselineVersion,'2');
     let choice;
@@ -143,8 +157,16 @@ async function run(sliding) {
     assert.equal(step.active.cardId,hub);
     assert.equal(read().results[layout].receipt.result.sha256,original);
     const travel=sliding==='是'?4:0;
-    assert.equal((await finish({travel:{value:travel,unit:'mm'}},{bindings:{travel:{...bindings.position,
-      location:'轮毂定位端面',meaning:'工作时轴向行程',datum:'行程起点',condition:'试验件工作位'}}})).active.cardId,method);
+    let travelStep=await finish({travel:{value:travel,unit:'mm'}},{bindings:{travel:{...bindings.position,
+      location:'轮毂定位端面',meaning:'工作时轴向行程',datum:'行程起点',condition:'试验件工作位'}}});
+    if(enterprise){
+      assert.equal(travelStep.question.kind,'enterprise');
+      assert.equal((await reply('暂停核对')).question.kind,'enterprise');
+      assert.ok(read().question.items.every(item=>Array.isArray(item.options)&&item.options.length>=2),'企业卡确认题必须是选择题');
+      travelStep=await reply(sliding==='是'?'采用企业卡':'沿用原卡');
+      assert.equal(read().active.packet.enterpriseMaterial?.card.version,sliding==='是'?'R1':undefined);
+    }
+    assert.equal(travelStep.active.cardId,method);
     assert.equal(read().active.dependencies[0].name,hub+'.travel');
     assert.equal(read().active.dependencies[0].value,travel);
     assert.equal((await finish({faceWidth:{value:12,unit:'mm'}},{bindings:{faceWidth:{...bindings.position,
@@ -169,6 +191,25 @@ async function run(sliding) {
       tools,taskId],{env:{...process.env,DSH_SEVEN_STAGE_STATE_DIR:dir},encoding:'utf8'});
     assert.equal(gate.status,0,gate.stderr);
     assert.equal(read().approval,undefined);
+    if(enterprise){
+      assert.equal(read().handoff.enterpriseChecks[method].card.version,'R1');
+      // 仅在临时夹具内测试版本失效，不生成建模文件。
+      assert.equal((await reply('批准')).phase,'approved');
+      const verify=expected=>{
+        const run=spawnSync('python',['-B','-c',
+          'import sys;sys.path.insert(0,sys.argv[1]);from expert_stage_gate import read_design; r=read_design(sys.argv[2],"root");assert r.get("code","OK")==sys.argv[3],r',
+          tools,taskId,expected],{env:{...process.env,DSH_SEVEN_STAGE_STATE_DIR:dir},encoding:'utf8'});
+        assert.equal(run.status,0,run.stderr);
+      };
+      verify('OK');
+      replace('R2');
+      verify('ENTERPRISE_REVISION_STALE');
+      assert.equal((await call(root,'status')).active.cardId,sliding==='是'?'route':'route-options');
+      const reloaded=read();
+      assert.ok(!reloaded.approval && !reloaded.results[method] && reloaded.results[hub] && reloaded.results[layout]);
+      console.log('TEST 临时企业卡：'+sliding+'，项目采用、暂停、原卡回退、旧签核阻断与局部失效通过');
+      return;
+    }
     const revised=await call(root,'revise',{keys:['axialSlide']});
     assert.equal(revised.baselineVersion,'3');
     assert.equal(read().results[layout].receipt.result.sha256,original);
@@ -178,6 +219,8 @@ async function run(sliding) {
     console.log('TEST 临时宿主：滑动='+sliding+'，独立支路复用、工单直达、双档、整卡、签核拦截与局部失效通过');
   } finally {
     dispose();
+    if(prevStore===undefined)delete process.env.DSH_CARD_STORE_DIR;
+    else process.env.DSH_CARD_STORE_DIR=prevStore;
     rmSync(dir,{recursive:true,force:true});
   }
 }

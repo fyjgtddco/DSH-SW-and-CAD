@@ -1,0 +1,71 @@
+{
+  "name": "dsh-sw-and-cad",
+  "version": "0.4.5",
+  "description": "面向 CAD / SolidWorks 机械设计的 DeepSeek Harness 工程模式：从需求访谈、三维建模、有限元校核到工程图交付的完整 Agent 预设。",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "engineering",
+    "solidworks",
+    "cad",
+    "finite-element-analysis",
+    "agent"
+  ],
+  "homepage": "https://github.com/fyjgtddco/DSH-SW-and-CAD#readme",
+  "bugs": {
+    "url": "https://github.com/fyjgtddco/DSH-SW-and-CAD/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fyjgtddco/DSH-SW-and-CAD.git"
+  },
+  "license": "MIT",
+  "author": "fyjgtddco",
+  "type": "module",
+  "main": "engineering/plugins/dsh-engineering-ui/lib/index.js",
+  "exports": {
+    ".": "./engineering/plugins/dsh-engineering-ui/lib/index.js",
+    "./client": "./engineering/plugins/dsh-engineering-ui/lib/client.js",
+    "./memory-guarded": "./engineering/plugins/dsh-engineering-memory-guarded/lib/guarded.js",
+    "./seven-stage": "./engineering/plugins/dsh-engineering-seven-stage/lib/index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./engineering/plugins/dsh-engineering-ui/locale/*.json",
+    "./icon": "./engineering/plugins/dsh-engineering-ui/icon.svg"
+  },
+  "icon": "./engineering/plugins/dsh-engineering-ui/icon.svg",
+  "dsh": {
+    "manifestVersion": 1,
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    },
+    "bundle": {
+      "patch": [
+        "./dsh-sw-and-cad.patch.yml",
+        "./dsh-sw-and-cad.preset-engineering.patch.yml"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "react": ">=18 <19"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.2.0-rc.1 <0.4.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

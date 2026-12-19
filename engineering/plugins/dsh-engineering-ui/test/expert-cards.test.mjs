@@ -305,8 +305,14 @@ test('降级：非 GET/POST → 405；索引缺失 → ok:false 且不返回假�
 
 test('真实索引与总表（若本机存在）：7781 张、分类来自 xlsx、召回口径与工作流一致、不写原始数据', async () => {
   const os = await import('node:os');
-  const realIdx = process.env.DSH_CARD_INDEX_DIR || path.join(os.homedir(), 'Desktop', '机械设计专家卡_7781张_分类与依赖', '数据与核对');
-  if (!existsSync(path.join(realIdx, '全卡.jsonl'))) return;
+  // 桌面恢复的重新分类版（ChatGPT）优先；旧名兼容；都没有则跳过。
+  const candidates = [
+    process.env.DSH_CARD_INDEX_DIR,
+    path.join(os.homedir(), 'Desktop', '机械设计专家卡_7781张_重新分类', '数据与核对'),
+    path.join(os.homedir(), 'Desktop', '机械设计专家卡_7781张_分类与依赖', '数据与核对'),
+  ].filter(Boolean);
+  const realIdx = candidates.find((d) => existsSync(path.join(d, '全卡.jsonl')));
+  if (!realIdx) return;
   const store = mkdtempSync(path.join(tmpdir(), 'dsh-expert-real-'));
   try {
     const h = withRecorder({ indexDir: realIdx, sourceRoot: process.env.DSH_CARD_SOURCE_DIR || 'Z:/可', storeDir: store });
@@ -324,7 +330,8 @@ test('真实索引与总表（若本机存在）：7781 张、分类来自 xlsx�
     assert.equal(h.out.body.facets.kinds.length, 12);
     assert.equal(h.out.body.facets.domains.length, 54);
     assert.equal(h.out.body.facets.forces.length, 5);
-    assert.equal(h.out.body.meta.relations, 19095);
+    // 重新分类版 19097 条关系，旧版 19095 条。
+    assert.ok([19095, 19097].includes(h.out.body.meta.relations), '关系条数应为已知版本之一: ' + h.out.body.meta.relations);
 
     // 工作流 recall() 口径：与 dsh-engineering-seven-stage/lib/card-library/catalog.js 同分同样例
     await call(h, 'GET', '/?action=list&limit=3&q=' + encodeURIComponent('齿轮怎么放'));
@@ -356,4 +363,43 @@ test('真实索引与总表（若本机存在）：7781 张、分类来自 xlsx�
     assert.ok(!/writeDraft\([^)]*idx|writeFileSync\((cardsFile|relFile|wbFile|abs)/.test(srcCode), '不得写原始索引或原文');
     assert.ok(srcCode.includes('writeDraft(store'), '草稿只写 store 目录');
   } finally { rmSync(store, { recursive: true, force: true }); }
+});
+
+test('企业可改清单与批量替换，使用临时工作副本', async t => {
+  const store=mkdtempSync(path.join(tmpdir(),'dsh-company-batch-'));
+  try {
+    const h=withRecorder({storeDir:store});
+    const get=async q=>(await call(h,'GET','/?action=list&layer=enterprise&'+q)).body;
+    const post=async (items,apply=false,confirmed=apply)=>(await call(h,'POST',{
+      action:apply?'enterprise-batch':'enterprise-preview',items,confirmed
+    })).body;
+    const list=await get('limit=1');
+    if(list.code==='EXPERT_CARDS_MISSING'||list.meta?.standardError?.includes('ENOENT'))return t.skip('缺少本机卡库');
+    assert.equal(list.total,2595);
+    assert.equal(list.items.length,1);
+    assert.ok(list.items[0].standard.candidate);
+    const template=await get('scope='+encodeURIComponent('可对标替换')+'&template=1&limit=1');
+    assert.equal(template.cards.length,393);
+    assert.ok(template.cards.every(c=>c.decision==='可对标替换'&&c.field&&c.retain));
+    const id='A01-C02', card={id,title:'单位显示',text:'标注使用 mm',change:'尺寸用 mm',issuer:'本企业',
+      field:(await get('q='+id)).items.find(c=>c.id===id).standard.candidate,
+      doc:'FIXTURE-A',version:'R1',scope:'图纸',clause:'1',until:'2099-12-31',evidence:'FIXTURE-01'};
+    const item={card,baseRevision:null};
+    assert.ok((await post([item,item],true)).results.every(r=>!r.ok));
+    assert.equal((await post([item],true,false)).ok,false);
+    assert.equal((await post([item])).results[0].ok,true);
+    assert.equal((await post([{card:{...card,until:'2000-01-01'}}])).results[0].ok,false);
+    assert.ok(!existsSync(path.join(store,'enterprise',id+'.json')));
+    const result=await post([item,{card:{...card,id:'V2-H01-004'},baseRevision:null}],true);
+    assert.deepEqual(result.results.map(r=>r.ok),[true,false]);
+    assert.match((await post([item],true)).results[0].error,/版本/);
+    const preview=(await post([item])).results[0];
+    assert.equal(preview.unchanged,true);
+    assert.equal((await call(h,'POST',{action:'archive',id})).body.code,'ENTERPRISE_CARD_ACTIVE');
+    assert.ok((await call(h,'POST',{action:'enterprise-reset',id,baseRevision:preview.baseRevision})).body.ok);
+    const reset=(await post([item])).results[0];
+    assert.ok((await call(h,'POST',{action:'archive',id})).body.ok);
+    assert.equal((await get('')).total,2594);
+    assert.match((await post([{card,baseRevision:reset.baseRevision}],true)).results[0].error,/归档/);
+  } finally { rmSync(store,{recursive:true,force:true}); }
 });

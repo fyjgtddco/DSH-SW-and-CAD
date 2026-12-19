@@ -234,8 +234,8 @@ check('★ 关闭时隐藏面板（!engSettings.useOwnSubagentPane → return nu
 check('设置持久化到 localStorage', src.includes('localStorage.setItem'));
 check('★ 第三个主栏目名为「美化工程模式」', src.includes('美化工程模式'));
 check('★ 第一个主栏目名为「连接区」', src.includes("'连接区'"));
-check('★ 第四个主栏目名为「工程人设」', src.includes('工程人设'));
-check('★ 第二个主栏目名为「设计过程优化」', src.includes('设计过程优化'));
+// 【2026-12-19 迁移】「设计过程优化」与「工程人设」已移到左栏「工程模型插件」页
+//   的「引擎与工具链」最上面（可更改）；设置页不再包含这两块。
 // ── 【2026-11-07 删除】用户要求：「那个『开启单独的聊天而非 Agent』也有一个是
 //   『问问AI』那个，如图也是要删的」⇒ 整条功能（划词浮层 + 侧边面板 + /side-chat
 //   + 设置开关）已全部移除。这里改为【反向断言】，防止它被无意中加回来。
@@ -407,10 +407,18 @@ const settingsOut = { text: '' };
 try { renderDeep(client.EngineeringSettingsSection({ close: () => {} }), settingsOut); }
 catch (e) { settingsOut.text = 'ERR:' + e.message; }
 const settingsHtml = settingsOut.text;
-check('★ 设置分区可渲染且含四个主栏目标题',
-  settingsHtml.includes('连接区') && settingsHtml.includes('设计过程优化') &&
-  settingsHtml.includes('美化工程模式') && settingsHtml.includes('工程人设'),
+// 【2026-12-19 迁移】设置页只剩：连接区 / 美化工程模式；
+//   「工程环境检查」栏目与「打开首次启动弹窗」按钮已按用户要求从设置页移除，
+//   环境自检改由首次启动弹窗第一页自动执行；「设计过程优化」「工程人设」
+//   已整体平移到「工程模型插件」页。
+check('★ 设置分区可渲染且含剩余主栏目标题',
+  settingsHtml.includes('连接区') &&
+  settingsHtml.includes('美化工程模式') &&
+  !settingsHtml.includes('打开首次启动弹窗'),
   settingsHtml.slice(0, 120));
+check('★ 设置页不再显示「设计过程优化」与「工程人设」主栏目',
+  !settingsHtml.includes('设计过程优化') && !settingsHtml.includes('工程人设'),
+  '这两块已平移到工程模型插件页');
 check('★ 渲染结果含新连接区文案（SOLIDWORKS / AutoCAD / Abaqus / Webots）',
   settingsHtml.includes('SOLIDWORKS连接') && settingsHtml.includes('AutoCAD 连接')
   && settingsHtml.includes('Abaqus连接') && settingsHtml.includes('Webots连接'));
@@ -420,18 +428,6 @@ check('★ 设置分区含子项行与右箭头',
   settingsHtml.includes('eng-row') && settingsHtml.includes('eng-row-chev'));
 check('★ 「美化工程模式」下第 1 行为开关行（eng-row sw）',
   settingsHtml.includes('eng-row sw'));
-
-// ── 【2026-11-06 结构调整】用户要求原文：
-//   「"内存与并发"和"模型自动接替"统一放在"设计过程优化"的子目录下面」。
-//   ⇒ 这两个名字不再出现在顶层主栏目里，而是作为「设计过程优化」下的子项行
-//     （默认收起，点开就地展开 embedded 版式）。
-check('★ 「设计过程优化」下含「模型自动接管」子项行',
-  settingsHtml.includes('模型自动接管'));
-check('★ 「设计过程优化」下含「内存与并发」子项行',
-  settingsHtml.includes('内存与并发'));
-check('★ 子项行默认收起（未点开时不渲染明细）',
-  !settingsHtml.includes('立刻回收内存') && !settingsHtml.includes('备用模型（按顺序兜底）'),
-  '未展开时不应该出现面板明细（只应有子项行本身）');
 check('★ EngGroup 支持 embedded（不再画第二层卡片标题）',
   src.includes('eng-grp-embedded') && src.includes('props.embedded === true'));
 check('★ 两个面板都接受 embedded 开关',

@@ -90,6 +90,57 @@ window.__ModuleLoader__.load({
           var ut = utexts.join('\n').trim();
           return ut ? [{ kind: 'user-message', text: ut.slice(0, 4000), seq: ev.seq }] : [];
         }
+        // ══ 【2026-12-18 · 子代理面板报错消息显示】════════════════════════════
+        // 用户要求：右侧子代理面板里要能像 DSH 主对话那样看到报错/重试消息。
+        // 旧实现只处理 assistant/message、user/message、tool/call、tool/result，下面这些
+        //   真实存在于子代理会话日志里的事件全被 default 丢弃：
+        //     · turn/end { reason: { kind: 'error', error: { message, code } } }
+        //     · llm/retry { retry, maxRetries, delayMs, failure: { message, code } }
+        //     · assistant/attempt（流 finish reason 为 error 的尝试）
+        //     · error（自定义错误事件）
+        //     · turn/end { reason: { kind: 'aborted' | 'interrupted' | 'max-tokens' } }
+        // 现在统一映射成 kind='error'（重试为 kind='retry'），由 formatMessage 渲染成醒目的报错卡。
+        case 'turn/end': {
+          var tr = d.reason || {};
+          var tkind = String(tr.kind || '');
+          if (tkind === 'error') {
+            var f = tr.error || {};
+            var emsg = String(f.message || '').trim() || '模型请求失败（未返回具体原因）';
+            return [{ kind: 'error', raw: true, text: '本轮运行失败：' + emsg + (f.code ? '（' + f.code + '）' : ''), code: f.code || '', seq: ev.seq, time: ev.time }];
+          }
+          if (tkind === 'max-tokens') return [{ kind: 'notice', text: '已达到输出 token 上限，回答被截断。', seq: ev.seq }];
+          if (tkind === 'aborted' || tkind === 'interrupted') {
+            var why = tr.reason && (tr.reason.kind || tr.reason.message);
+            return [{ kind: 'notice', text: '本轮已停止' + (why ? '（' + String(why) + '）' : '') + '。', seq: ev.seq }];
+          }
+          return [];
+        }
+        case 'llm/retry': {
+          var rf = d.failure || {};
+          var rmsg = String(rf.message || '').trim() || '未知原因';
+          var retryNo = d.retry !== undefined ? d.retry : '?';
+          var retryMax = d.maxRetries !== undefined ? d.maxRetries : '?';
+          var delay = Number(d.delayMs);
+          var delayTxt = isFinite(delay) && delay > 0 ? '，' + (delay >= 1000 ? (delay / 1000).toFixed(1) + ' 秒' : Math.round(delay) + ' 毫秒') + '后重试' : '';
+          return [{ kind: 'retry', text: '模型请求失败（' + retryNo + '/' + retryMax + '）' + delayTxt + '：' + rmsg + (rf.code ? '（' + rf.code + '）' : ''), seq: ev.seq, time: ev.time }];
+        }
+        case 'assistant/attempt': {
+          var stream = Array.isArray(d.stream) ? d.stream : [];
+          var failMsg = '';
+          for (var si = 0; si < stream.length; si++) {
+            var ch = stream[si] && stream[si].chunk;
+            if (ch && ch.type === 'finish' && ch.reason && ch.reason.kind === 'error') {
+              failMsg = String((ch.reason.failure && ch.reason.failure.message) || '').trim() || '模型请求失败';
+            }
+          }
+          return failMsg ? [{ kind: 'retry', text: '模型请求失败（将重试）：' + failMsg, seq: ev.seq, time: ev.time }] : [];
+        }
+        case 'error': {
+          var eobj = d.error && typeof d.error === 'object' ? d.error : d;
+          var em = String(eobj.message || d.message || '').trim();
+          if (!em) return [];
+          return [{ kind: 'error', raw: true, text: '错误：' + em + (eobj.code ? '（' + eobj.code + '）' : ''), seq: ev.seq, time: ev.time }];
+        }
         case 'tool/call': {
           var rawArgs = d.arguments !== undefined ? d.arguments : d.args;
           var argsText;
@@ -184,7 +235,8 @@ window.__ModuleLoader__.load({
       // grid-column:3 把面板钉进宿主 grid 的第三列，宽度由列宽（--eng-pane）
       // 决定 —— 列开则面板在，列合则面板随列宽 0 消失，物理上不可能覆盖中间列。
       '.eng-console{' +
-        'background:var(--dsw-alias-bg-layer-1,#fff);' +
+        // 背景交给 DSH：面板本身不再绘制底色，直接透出宿主主题 / 壁纸。
+        'background:transparent;' +
         'border-left:1px solid var(--dsw-alias-border-l2,#d8dee9);box-sizing:border-box;' +
         'color:var(--dsw-alias-label-primary,#0f172a);' +
         'display:flex;flex-direction:row;font-size:12px;' +
@@ -225,7 +277,7 @@ window.__ModuleLoader__.load({
         'min-width:0;' +
       '}',
       // ── 目录（次级导航）：浅底、窄、安静，不与正文抢视觉 ──────────────
-      '.eng-tree{background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.03));' +
+      '.eng-tree{background:transparent;' +
         'border-right:1px solid var(--dsw-alias-border-l2,#e5e7eb);box-sizing:border-box;' +
         // ── 【自适应】频道列宽度不再写死 168px ──────────────────────────
         //   现场：168px 里要塞「状态点 + 折叠箭头 + 层级徽标 + 标签 + 状态」，
@@ -308,7 +360,7 @@ window.__ModuleLoader__.load({
       '@container engtree (max-width:180px){' +
         '.eng-node-tw{width:10px;padding:0}' +
       '}',
-      '.eng-detail{background:#fff;box-sizing:border-box;display:flex;flex:1 1 0;flex-direction:column;' +
+      '.eng-detail{background:transparent;box-sizing:border-box;display:flex;flex:1 1 0;flex-direction:column;' +
         'height:100%;min-width:0;overflow:hidden}' +
       // ── 【右列页签】详情区 = 「实时流程」+「压缩历史」两页（布局 v12）─────
       // 用户要求：左列选中哪个子代理，右列就展示"那个子代理的流程"与
@@ -338,12 +390,13 @@ window.__ModuleLoader__.load({
       //   只保留"选中页签"的浅蓝底作为状态色。
       // ── 详情标题栏：两行结构（名称+状态 / 副标题摘要）───────────────
       '.eng-head{' +
-        'background:var(--dsw-alias-bg-layer-1,#fff);' +
+        'background:transparent;' +
         'border-bottom:1px solid var(--dsw-alias-border-l2,#e5e7eb);' +
         'display:flex;flex:none;flex-direction:column;gap:3px;' +
         'padding:11px 12px 10px;position:relative' +
       '}' +
-      '.eng-head-main{align-items:center;display:flex;gap:7px;min-width:0;padding-right:56px}' +
+      // 右侧新增「停止」按钮（约 56px）+ 折叠按钮，标题与标签给它们让出位置。
+      '.eng-head-main{align-items:center;display:flex;gap:7px;min-width:0;padding-right:128px}' +
       '.eng-name{' +
         'color:var(--dsw-alias-label-primary,#0f172a);flex:1;font-size:13.5px;' +
         'font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;' +
@@ -362,6 +415,43 @@ window.__ModuleLoader__.load({
       '.eng-tag.quiet{opacity:.72}' +
       '.eng-tag.run{background:#16a34a;color:#fff}' +
       '.eng-tag.done{background:#0ea5e9;color:#fff}',
+      // ══ 【2026-12-18】子代理面板新增：报错/重试/提示/用户消息 + 停止键 + 输入框 ══
+      // 报错与重试：红色左边条 + 淡红卡片（浅色主题），深色主题在下方 @media 里覆写。
+      '.eng-evt-retry{border-left-color:#f59e0b}' +
+      '.eng-evt-notice{border-left-color:#94a3b8}' +
+      '.eng-evt-user{border-left-color:#8b5cf6}' +
+      '.eng-notice-card{color:var(--dsw-alias-label-secondary,#475569);font-size:12px;' +
+        'line-height:1.6;padding:4px 0}' +
+      '.eng-user-msg{background:rgba(139,92,246,.10);border:1px solid rgba(139,92,246,.28);' +
+        'border-radius:10px;color:var(--dsw-alias-label-primary,#1e293b);font-size:12.5px;' +
+        'line-height:1.65;padding:7px 10px;white-space:pre-wrap;overflow-wrap:anywhere}' +
+      // 停止按钮：放在标题栏右侧（折叠按钮左边），只在有选中子代理时出现；运行中红色高亮。
+      '.eng-head-actions{align-items:center;display:flex;gap:6px;position:absolute;right:10px;top:10px}' +
+      '.eng-head-actions .eng-collapse{position:static}' +
+      '.eng-stop-btn{align-items:center;background:rgba(220,38,38,.10);border:1px solid rgba(220,38,38,.45);' +
+        'border-radius:6px;color:#b91c1c;cursor:pointer;display:inline-flex;flex:none;font-size:11.5px;' +
+        'font-weight:700;gap:3px;height:26px;padding:0 9px;white-space:nowrap}' +
+      '.eng-stop-btn:hover:not(:disabled){background:rgba(220,38,38,.20);border-color:#dc2626}' +
+      '.eng-stop-btn:disabled{opacity:.45;cursor:not-allowed}' +
+      '.eng-stop-btn.stopping{opacity:.7}' +
+      // 输入框区域：贴在右列底部，背景透明（沿用宿主背景）。
+      '.eng-compose{display:flex;flex:none;flex-wrap:wrap;gap:6px;padding:8px 12px 10px;' +
+        'border-top:1px solid var(--dsw-alias-border-l2,#e5e7eb);align-items:flex-end}' +
+      '.eng-compose-in{background:rgba(255,255,255,.72);border:1px solid var(--dsw-alias-border-l2,#cbd5e1);' +
+        'border-radius:8px;box-sizing:border-box;color:var(--dsw-alias-label-primary,#0f172a);' +
+        'flex:1 1 auto;font:inherit;font-size:12.5px;line-height:1.5;min-height:32px;max-height:120px;' +
+        'min-width:0;padding:6px 9px;resize:vertical}' +
+      '.eng-compose-in::placeholder{color:var(--dsw-alias-label-tertiary,#94a3b8)}' +
+      '.eng-compose-in:focus{outline:2px solid rgba(99,102,241,.45);border-color:#6366f1}' +
+      '.eng-compose-in:disabled{opacity:.55}' +
+      '.eng-compose-send{background:#4f46e5;border:1px solid #4f46e5;border-radius:8px;color:#fff;' +
+        'cursor:pointer;flex:none;font:inherit;font-size:12px;font-weight:700;height:32px;padding:0 12px;white-space:nowrap}' +
+      '.eng-compose-send:hover:not(:disabled){background:#4338ca}' +
+      '.eng-compose-send:disabled{background:#a5b4fc;border-color:#a5b4fc;cursor:default}' +
+      '.eng-compose-msg{flex:1 1 100%;font-size:11px;line-height:1.45;min-width:0;overflow-wrap:anywhere}' +
+      '.eng-compose-msg.ok{color:#15803d}' +
+      '.eng-compose-msg.err{color:#b91c1c}' +
+      '.eng-compose-msg.info{color:var(--dsw-alias-label-tertiary,#64748b)}' +
       '.eng-x{background:#fff;border:1px solid #cbd5e1;border-radius:6px;color:#475569;cursor:pointer;flex:none;font-size:13px;font-weight:700;height:24px;line-height:1;width:24px}',
       '.eng-x:hover{background:#e2e8f0}',
       // ── 【排版优化】日志区：舒适的行高/字号 + 强制换行，避免"堆砌代码块"感 ──
@@ -374,6 +464,16 @@ window.__ModuleLoader__.load({
         '.eng-tool-card-h{color:#7dd3fc}' +
         '.eng-tool-card-b{background:#1c2128;border-top-color:rgba(14,165,233,.3);color:#cbd5e1}' +
         '.eng-err-card{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.42);color:#fca5a5}' +
+        '.eng-notice-card{color:#94a3b8}' +
+        '.eng-user-msg{background:rgba(139,92,246,.16);border-color:rgba(139,92,246,.38);color:#e5e7eb}' +
+        '.eng-stop-btn{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.45);color:#fca5a5}' +
+        '.eng-stop-btn:hover:not(:disabled){background:rgba(239,68,68,.28);border-color:#ef4444}' +
+        '.eng-compose{border-top-color:#33383f}' +
+        '.eng-compose-in{background:rgba(17,24,39,.55);border-color:#3a4048;color:#e5e7eb}' +
+        '.eng-compose-in::placeholder{color:#8b95a3}' +
+        '.eng-compose-msg.ok{color:#4ade80}' +
+        '.eng-compose-msg.err{color:#fca5a5}' +
+        '.eng-compose-msg.info{color:#94a3b8}' +
         '.eng-md-pre{background:rgba(255,255,255,.07)}' +
         '.eng-md-code{background:rgba(37,99,235,.22)}' +
       '}',
@@ -635,6 +735,69 @@ window.__ModuleLoader__.load({
       '.eng-help-btn:hover{background:var(--dsw-alias-bg-hover,rgba(127,127,127,.12));'
         + 'color:var(--dsw-alias-label-primary,#1f2328)}',
       '.eng-help-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#3b82f6);outline-offset:1px}',
+      'dialog.eng-first-run{position:fixed;inset:0;margin:auto;padding:0;border:0;border-radius:14px;'
+        + 'width:min(820px,94vw);height:min(580px,88vh);pointer-events:auto;'
+        + 'background:var(--dsw-alias-bg-base,#fff);box-shadow:0 18px 64px rgba(0,0,0,.24);overflow:hidden}',
+      '.dark dialog.eng-first-run{background:#1c1f24}',
+      'dialog.eng-first-run::backdrop{background:rgba(15,23,42,.38)}',
+      'dialog.eng-first-run .eng-guide-x{position:absolute;top:12px;right:12px;width:32px;height:32px}',
+      // ── 【首次启动弹窗 · 两页向导】样式（沿用现有工程模式配色，深浅色均适配）──
+      '.eng-fr{display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:18px 22px 14px;gap:10px;color:var(--dsw-alias-label-primary,#1f2328)}',
+      '.eng-fr-hd{flex:none}',
+      '.eng-fr-step{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.04em;color:#2563eb;background:rgba(37,99,235,.1);border-radius:999px;padding:2px 10px;margin-bottom:6px}',
+      '.eng-fr-title{font-size:18px;font-weight:700;line-height:1.35}',
+      '.eng-fr-sub{font-size:12px;line-height:1.65;color:var(--dsw-alias-label-tertiary,#8b95a3);margin-top:4px}',
+      '.eng-fr-body{flex:1 1 auto;min-height:0;overflow-y:auto;background:var(--dsw-alias-bg-layer-2,#f6f7f9);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.65}',
+      '.eng-fr-list{display:flex;flex-direction:column;gap:4px}',
+      '.eng-fr-item{align-items:flex-start;display:flex;gap:8px;padding:5px 0;border-top:1px dashed var(--dsw-alias-border-tertiary,rgba(148,163,184,.35))}',
+      '.eng-fr-item:first-child{border-top:0;padding-top:0}',
+      '.eng-fr-wait{align-items:center;display:flex;gap:8px;color:var(--dsw-alias-label-secondary,#5b6472);font-size:12.5px;line-height:1.7;padding:6px 2px}',
+      '.eng-fr-err{color:#b91c1c;font-size:12.5px;line-height:1.7;padding:6px 2px;overflow-wrap:anywhere}',
+      '.eng-fr-ok{color:#15803d;font-size:12.5px;font-weight:600;line-height:1.7;padding:6px 2px}',
+      '.eng-fr-note{font-size:11.5px;line-height:1.65;color:#b45309;margin-top:8px}',
+      '.eng-fr-note.err{color:#b91c1c}',
+      '.eng-fr-spin{display:inline-block;width:14px;height:14px;flex:none;border-radius:50%;border:2px solid rgba(37,99,235,.25);border-top-color:#2563eb;animation:eng-fr-spin .8s linear infinite}',
+      '@keyframes eng-fr-spin{to{transform:rotate(360deg)}}',
+      '.eng-fr-card{display:flex;flex-direction:column;gap:4px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:8px;padding:10px 12px;margin-bottom:10px}',
+      '.eng-fr-card-name{font-size:13px;font-weight:700;margin-bottom:2px}',
+      '.eng-fr-card-row{display:flex;gap:8px;font-size:11.5px;line-height:1.65}',
+      '.eng-fr-card-row .k{flex:none;width:58px;color:var(--dsw-alias-label-tertiary,#8b95a3)}',
+      '.eng-fr-card-row .v{flex:1;min-width:0;word-break:break-all}',
+      '.eng-fr-ft{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:30px}',
+      '.eng-fr-sum{flex:1;min-width:0;font-size:11.5px;line-height:1.55;color:var(--dsw-alias-label-tertiary,#8b95a3)}',
+      '.eng-fr-acts{display:flex;gap:6px;flex:none;align-items:center}',
+      // 弹窗内自绘按钮：宿主皮肤/暗色主题会覆盖 .eng-conn-btn 的底色（实测暗色下变白底白字），
+      // 这里用独立类名 + 固定色 + !important，保证深浅色都清晰可读。
+      '.eng-fr-btn{background:#2563eb!important;border:0!important;border-radius:7px!important;color:#fff!important;cursor:pointer;flex:none;font-family:inherit;font-size:12.5px;font-weight:600;line-height:1.4;padding:6px 16px!important;box-shadow:none!important;transition:opacity .15s ease}',
+      '.eng-fr-btn:hover:not(:disabled){opacity:.88}',
+      '.eng-fr-btn:disabled{opacity:.55;cursor:default}',
+      '.eng-fr-btn.alt{background:#475569!important;color:#fff!important}',
+      '.eng-fr-btn:disabled{opacity:.55;cursor:default}',
+      // 失败详细诊断
+      '.eng-fr-diag{margin-top:10px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:8px;padding:9px 11px;font-size:11.5px;line-height:1.6}',
+      '.eng-fr-diag-title{font-weight:700;font-size:12px;margin-bottom:4px;color:#b91c1c}',
+      '.eng-fr-diag-detail{color:var(--dsw-alias-label-primary,#1f2328);word-break:break-word;white-space:pre-wrap;margin-bottom:6px}',
+      '.eng-fr-diag-rows{display:flex;flex-direction:column;gap:2px}',
+      '.eng-fr-diag-row{display:flex;gap:8px}',
+      '.eng-fr-diag-row .k{flex:none;width:64px;color:var(--dsw-alias-label-tertiary,#8b95a3)}',
+      '.eng-fr-diag-row .v{flex:1;min-width:0;word-break:break-all}',
+      '.eng-fr-log{background:rgba(15,23,42,.06);border-radius:6px;font-family:ui-monospace,Consolas,monospace;font-size:10.5px;line-height:1.55;margin:7px 0 0;max-height:150px;overflow:auto;padding:7px 9px;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-primary,#1f2328)}',
+      '.eng-fr-diag-tip{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;line-height:1.6;margin-top:6px}',
+      '.eng-fr-sendmsg{font-size:11.5px;line-height:1.6;margin-top:8px;color:#15803d}',
+      '.eng-fr-sendmsg.err{color:#b91c1c}',
+      '.dark .eng-fr-diag{background:#1c1f24;border-color:#33383f}',
+      '.dark .eng-fr-diag-detail,.dark .eng-fr-log{color:#e6e8eb}',
+      '.dark .eng-fr-log{background:rgba(255,255,255,.07)}',
+      '.dark .eng-fr-body{background:#24282e;border-color:#33383f}',
+      '.dark .eng-fr-card{background:#1c1f24;border-color:#33383f}',
+      '.dark .eng-fr-step{color:#93c5fd;background:rgba(59,130,246,.18)}',
+      '.dark .eng-fr-wait{color:#9aa4b2}',
+      '.eng-fr-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483001;max-width:min(560px,90vw);background:#1f2937;color:#fff;font-size:12.5px;line-height:1.6;border-radius:8px;padding:9px 14px;box-shadow:0 10px 30px rgba(0,0,0,.28);pointer-events:none}',
+      // 弹窗底部预览版小字 + Star 链接
+      '.eng-fr-preview{flex:none;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#8b95a3);text-align:center;padding-top:2px}',
+      '.eng-fr-star{color:#2563eb;text-decoration:underline;cursor:pointer}',
+      '.eng-fr-star:hover{color:#1d4ed8}',
+      '.dark .eng-fr-star{color:#93c5fd}',
       // ── 【需求1】说明弹窗（两 Tab，外观照抄官方 PresetGuideDialog）────────
       '.eng-guide-mask{background:rgba(0,0,0,.45);bottom:0;left:0;position:fixed;right:0;top:0;'
         + 'z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:24px}',
@@ -1511,7 +1674,9 @@ window.__ModuleLoader__.load({
         height:100%;
         overflow-x:hidden;
         overflow-y:auto;
-        padding:22px 26px 24px;
+        /* 顶部只留 6px：宿主标题栏（Windows 40px）已把主面板压到标题栏下方，原 22px 会让整页
+           （标题/工具栏/目录）偏下；底部与左右保持原值，只把整页整体上提。 */
+        padding:6px 26px 24px;
         scrollbar-color:var(--cat-scroll-thumb) transparent;
         scrollbar-width:thin;
         -webkit-font-smoothing:antialiased;
@@ -1577,16 +1742,17 @@ window.__ModuleLoader__.load({
       .eng-cat::-webkit-scrollbar,.eng-cat-list::-webkit-scrollbar,.eng-cat-detail::-webkit-scrollbar{width:10px;height:10px}
       .eng-cat::-webkit-scrollbar-thumb,.eng-cat-list::-webkit-scrollbar-thumb,.eng-cat-detail::-webkit-scrollbar-thumb{background:var(--cat-scroll-thumb);background-clip:padding-box;border:3px solid transparent;border-radius:999px}
       .eng-cat::-webkit-scrollbar-thumb:hover,.eng-cat-list::-webkit-scrollbar-thumb:hover,.eng-cat-detail::-webkit-scrollbar-thumb:hover{background:var(--cat-scroll-thumb-hover);background-clip:padding-box;border:3px solid transparent}
-      .eng-cat-shell{display:flex;flex-direction:column;gap:14px;height:100%;margin:0 auto;max-width:1360px;min-height:0;width:100%}
+      /* 页头 / 工具栏 / 主区三段间距 14→10：工具栏（类型页签 + 搜索框）与右栏专家卡/详情整体再上提一截。 */
+      .eng-cat-shell{display:flex;flex-direction:column;gap:10px;height:100%;margin:0 auto;max-width:1360px;min-height:0;width:100%}
 
       /* ── 页头 ─────────────────────────────────────────────────────────── */
       .eng-cat-top{align-items:flex-start;display:flex;flex:none;gap:18px;justify-content:space-between}
       .eng-cat-heading{min-width:0}
-      .eng-cat-eyebrow{align-items:center;color:var(--cat-accent-text);display:flex;font-size:11px;font-weight:650;gap:7px;letter-spacing:.14em;line-height:16px;margin:0 0 3px}
+      .eng-cat-eyebrow{align-items:center;color:var(--cat-accent-text);display:flex;font-size:11px;font-weight:650;gap:7px;letter-spacing:.14em;line-height:16px;margin:0}
       .eng-cat-eyebrow::before{background:var(--cat-accent);border-radius:999px;box-shadow:0 0 0 3px var(--cat-accent-soft);content:"";flex:none;height:6px;width:6px}
       .eng-cat-hd-t{color:var(--cat-text);font-size:26px;font-weight:650;letter-spacing:-.01em;line-height:36px;margin:0}
-      .eng-cat-hd-s{color:var(--cat-text-2);font-size:13.5px;line-height:21px;margin:5px 0 0;max-width:900px}
-      .eng-cat-hd-b{align-items:center;display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+      .eng-cat-hd-s{color:var(--cat-text-2);font-size:13.5px;line-height:21px;margin:2px 0 0;max-width:900px}
+      .eng-cat-hd-b{align-items:center;display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
       .eng-cat-kpi{align-items:center;border:1px solid transparent;border-radius:999px;color:var(--cat-text-2);display:inline-flex;font-size:11.5px;gap:6px;height:26px;line-height:1;padding:0 11px;white-space:nowrap}
       .eng-cat-kpi b{font-variant-numeric:tabular-nums;font-weight:700}
       .eng-cat-kpi.total{background:var(--cat-raised);border-color:var(--cat-border)}
@@ -1812,6 +1978,11 @@ window.__ModuleLoader__.load({
       .eng-cards-kpi.warn{background:var(--cat-amber-soft);border-color:var(--cat-amber-border);color:var(--cat-amber)}
       .eng-cards-kpi.warn b{color:var(--cat-amber)}
       .eng-cards-head-actions{align-items:center;display:flex;flex-wrap:wrap;gap:6px}
+      .eng-cards-select:has(select[aria-label="按层级筛选"]){max-width:260px}
+      .eng-cards-quick button[aria-pressed=true]{background:#285cb0;color:white;border-color:#719ee4}
+      .eng-cards-change{display:block;color:var(--cat-accent,var(--cat-text-2));font-size:12px;line-height:1.55;white-space:normal;overflow-wrap:anywhere}
+      .eng-standard .es-result{display:block;padding:10px 0;border-top:1px solid #354460;overflow-wrap:anywhere}
+      .eng-standard .es-result small{display:block;color:#aec2dc;font-size:12px;white-space:pre-wrap}
 
       .eng-cards-btn{align-items:center;background:var(--cat-raised);border:1px solid var(--cat-border);border-radius:8px;color:var(--cat-text-2);cursor:pointer;display:inline-flex;flex:none;font:inherit;font-size:12px;font-weight:550;gap:5px;height:30px;line-height:1;padding:0 10px;transition:background-color .12s ease,border-color .12s ease,color .12s ease;white-space:nowrap}
       .eng-cards-btn:hover:not(:disabled){background:var(--cat-raised-hover);color:var(--cat-text)}
@@ -1892,6 +2063,27 @@ window.__ModuleLoader__.load({
       .eng-cards-screenfile{color:var(--cat-text-3);font-size:11px;line-height:18px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .eng-cards-screentime{color:var(--cat-text-3);font-size:11px;font-variant-numeric:tabular-nums;line-height:18px;white-space:nowrap}
       .eng-cards-screenbar .grow{flex:1 1 auto;min-width:0}
+      .eng-cards-screenbar .eng-standard-help{border-radius:50%;height:25px;width:25px;min-width:25px;padding:0;justify-content:center;font-size:14px;font-weight:750}
+      dialog.eng-standard{color-scheme:dark;position:fixed;inset:0;margin:auto;background:#192134;color:#eaf1ff;border:1px solid #495975;border-radius:16px;box-shadow:0 24px 90px #060c1c99;padding:0;width:min(860px,94vw);max-width:94vw;max-height:91vh;font:13px/1.55 inherit;overflow:auto}
+      dialog.eng-standard::backdrop{background:#080e1c99;backdrop-filter:blur(4px)}
+      .eng-standard .es-body{padding:16px 22px;display:grid;gap:13px;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+      .eng-standard .es-row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+      .eng-standard .es-row b{font-size:17px;flex:1}
+      .eng-standard .es-bar{padding:14px 22px;background:#1c273d;position:sticky;z-index:1;top:0;border-bottom:1px solid #354460}
+      .eng-standard .es-actions{top:auto;bottom:0;border-top:1px solid #354460;border-bottom:none;justify-content:flex-end}
+      .eng-standard .es-note{padding:12px 14px;background:#23314b;border-radius:10px;display:grid;grid-template-columns:max-content 1fr;gap:6px 14px}
+      .eng-standard .es-key{color:#93c5fd;font-weight:600}
+      .eng-standard .es-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+      .eng-standard .es-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px}
+      .eng-standard input:not([type=checkbox]),.eng-standard textarea,.eng-standard pre{box-sizing:border-box;display:block;max-width:100%;width:100%;margin:4px 0 0;border:1px solid #485878;border-radius:7px;font:inherit;padding:8px 10px;background:#10192b;color:#edf3ff}
+      .eng-standard input:focus,.eng-standard textarea:focus{outline:2px solid #77b4ff}
+      .eng-standard textarea,.eng-standard pre{height:148px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+      .eng-standard pre{color:#b6c5dc;background:#151d30}
+      .eng-standard button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:6px 12px;font:inherit;font-size:13px;color:#dbeafe;background:#2c3a55;border:1px solid #475e83;border-radius:8px}
+      .eng-standard button.es-go{background:#2468d5;color:white;border-color:#518ff4;font-weight:600}
+      .eng-standard button:disabled{opacity:.5;cursor:not-allowed}
+      .eng-standard .es-warning{color:#ffce85}
+      .eng-standard small{font-size:12px;color:#a9bad5}
       .eng-cards-title-in{background:var(--cat-input-bg);border:1px solid var(--cat-accent-border);border-radius:7px;color:var(--cat-text);flex:1 1 200px;font:inherit;font-size:12.5px;font-weight:600;height:30px;min-width:120px;outline:0;padding:0 9px}
       .eng-cards-title-in:focus{border-color:var(--cat-accent);box-shadow:0 0 0 3px var(--cat-accent-soft)}
       .eng-cards-screen{color:var(--cat-text);flex:1 1 auto;font-family:inherit;font-size:13.5px;line-height:1.88;margin:0;min-height:0;overflow:auto;overflow-wrap:anywhere;padding:15px 20px 24px;scrollbar-color:var(--cat-scroll-thumb) transparent;scrollbar-width:thin;white-space:pre-wrap;word-break:break-word;tab-size:4}
@@ -1967,6 +2159,95 @@ window.__ModuleLoader__.load({
       .eng-cards-noresult-t{color:var(--cat-text);font-size:13px;font-weight:650;line-height:20px}
       .eng-cards-noresult-s{color:var(--cat-text-3);font-size:11.5px;line-height:18px}
 
+      /* ══ 【工程模型插件 · 可更改设置项】「设计过程优化」「工程人设」═══════════ */
+      /* 2026-12-19：按用户要求把这两项从「设置 → 工程模式」整体平移到本页的    */
+      /* 「引擎与工具链」最上面，名字后面带蓝色「可更改」标；右栏直接挂原设置    */
+      /* 组件。以下样式全部限定在 .eng-cat 作用域内，颜色只用 --cat-* 令牌，       */
+      /* 所以亮色 / 深色主题、壁纸背景都与目录其它部分一致。                     */
+      .eng-cat-edit-tag{align-items:center;background:var(--cat-accent-soft);border:1px solid var(--cat-accent-border);border-radius:6px;color:var(--cat-accent-text);display:inline-flex;flex:none;font-size:10.5px;font-weight:650;gap:4px;height:19px;letter-spacing:.02em;line-height:1;padding:0 7px;white-space:nowrap}
+      .eng-cat-edit-tag::before{background:var(--cat-accent);border-radius:999px;content:"";flex:none;height:5px;width:5px}
+      .eng-cat-badges .eng-cat-edit-tag{font-size:11px;height:22px;padding:0 8px}
+      .eng-cat-name-wrap{align-items:center;display:flex;gap:6px;min-width:0}
+      .eng-cat-name-wrap .eng-cat-name{flex:0 1 auto;min-width:0}
+      .eng-cat-item-end-edit{color:var(--cat-text-3)}
+      .eng-cat-item.on .eng-cat-item-end-edit{color:var(--cat-accent-text)}
+
+      /* 右栏外壳：沿用 .eng-cat-detail 的玻璃底 / 圆角 / 滚动，只加内部排版 */
+      .eng-cat-manage{gap:14px}
+      .eng-cat-manage-card{background:var(--cat-inset);border:1px solid var(--cat-border);border-radius:12px;min-width:0;padding:6px}
+      .eng-cat-manage-persona{padding:14px 16px}
+      .eng-cat-manage-sec + .eng-cat-manage-sec{border-top:1px solid var(--cat-divider);margin-top:2px;padding-top:2px}
+      .eng-cat-manage-toggle{align-items:center;background:transparent;border:1px solid transparent;border-radius:10px;color:inherit;cursor:pointer;display:flex;font:inherit;gap:10px;padding:10px 10px;text-align:left;transition:background-color .13s ease;width:100%}
+      .eng-cat-manage-toggle:hover{background:var(--cat-item-hover)}
+      .eng-cat-manage-toggle:focus-visible{outline:2px solid var(--cat-accent);outline-offset:-2px}
+      .eng-cat-manage-caret{align-items:center;color:var(--cat-text-3);display:inline-flex;flex:none;height:24px;justify-content:center;transition:transform .15s ease,color .13s ease;width:20px}
+      .eng-cat-manage-sec.open .eng-cat-manage-caret{color:var(--cat-accent-text);transform:rotate(90deg)}
+      .eng-cat-manage-txt{display:flex;flex:1;flex-direction:column;gap:2px;min-width:0}
+      .eng-cat-manage-t{color:var(--cat-text);font-size:14px;font-weight:650;line-height:21px}
+      .eng-cat-manage-s{color:var(--cat-text-2);font-size:12px;line-height:1.65}
+      .eng-cat-manage-body{border-top:1px solid var(--cat-divider);margin:2px 2px 4px 15px;min-width:0;padding:12px 8px 10px 10px}
+
+      /* 原设置面板（模型自动接管 / 内存与并发 / 工程人设）在本页里的主题化    */
+      .eng-cat-manage .eng-grp-embedded{border-top:0;margin:0;padding:0}
+      .eng-cat-manage .eng-row-hint{color:var(--cat-text-2);font-size:12px;line-height:1.7;margin-top:2px}
+      .eng-cat-manage .eng-row-txt{flex:1 1 auto;min-width:0}
+      .eng-cat-manage .eng-row-label{color:var(--cat-text);font-size:13px;font-weight:650;line-height:1.5}
+      .eng-cat-manage .eng-row.sw{align-items:flex-start;display:flex;gap:12px;min-height:0;padding:0 0 2px}
+      .eng-cat-manage .eng-chip{border:1px solid transparent;display:inline-flex;flex:none;font-size:11px;font-weight:600;gap:5px;line-height:1.5;padding:1px 9px;white-space:nowrap}
+      .eng-cat-manage .eng-chip.on{background:var(--cat-green-soft);border-color:var(--cat-green-border);color:var(--cat-green)}
+      .eng-cat-manage .eng-chip.on .eng-chip-dot{background:var(--cat-green-dot)}
+      .eng-cat-manage .eng-chip.off{background:var(--cat-gray-soft);border-color:var(--cat-gray-border);color:var(--cat-gray)}
+      .eng-cat-manage .eng-chip.off .eng-chip-dot{background:var(--cat-gray-dot)}
+      .eng-cat-manage .eng-chip.idle{background:var(--cat-gray-soft);border-color:var(--cat-gray-border);color:var(--cat-gray)}
+      .eng-cat-manage .eng-chip.idle .eng-chip-dot{background:var(--cat-gray-dot)}
+      /* 皮肤会对原生 button / 变量着色，这里在作用域内用固定色强制可读（蓝底白字/灰底白字）。 */
+      .eng-cat-manage .eng-conn-btn{background:#2563eb!important;border:0!important;border-radius:7px;box-shadow:none!important;color:#fff!important;cursor:pointer;display:inline-flex!important;align-items:center;font-family:inherit;font-size:11.5px;font-weight:600;justify-content:center;line-height:1.4;min-height:0!important;opacity:1;padding:5px 12px!important;text-shadow:none!important;transition:opacity .14s ease;white-space:nowrap}
+      .eng-cat-manage .eng-conn-btn:hover:not(:disabled){background:#1d4ed8!important;opacity:1}
+      .eng-cat-manage .eng-conn-btn.alt{background:#475569!important;color:#fff!important;margin-left:0}
+      .eng-cat-manage .eng-conn-btn.alt:hover:not(:disabled){background:#334155!important}
+      .eng-cat-manage .eng-conn-btn.tiny{font-size:11px!important;padding:3px 10px!important}
+      .eng-cat-manage .eng-conn-btn:disabled{background:#94a3b8!important;color:#fff!important;cursor:default;opacity:.75!important}
+      .eng-cat-manage .eng-mc-idx{font-size:11px!important;font-weight:500!important;line-height:29px!important}
+      .eng-cat-manage .eng-mc-effort,.eng-cat-manage .eng-mc-head .eng-mc-effort{flex:0 0 96px}
+      .eng-cat-manage .eng-mc-head .eng-mc-idx{line-height:17px!important}
+      .eng-cat-manage .eng-mc-ops .eng-conn-btn.tiny{font-size:10.5px!important;padding:2px 7px!important}      .eng-cat-manage .eng-mc-status{align-items:center;display:flex;flex-wrap:wrap;gap:6px 9px;margin:0 0 10px}
+      .eng-cat-manage .eng-mc-table{border-top-color:var(--cat-divider);margin-top:8px;padding-top:8px}
+      .eng-cat-manage .eng-mc-head{color:var(--cat-text-3);font-size:10.5px}
+      .eng-cat-manage .eng-mc-idx{color:var(--cat-text-3)}
+      .eng-cat-manage .eng-mc-settings{color:var(--cat-text-2);font-size:12px;gap:8px 16px}
+      .eng-cat-manage .eng-mc-settings input{accent-color:#2563eb}
+      .eng-cat-manage .eng-mc-in,.eng-cat-manage .eng-mc-sel,.eng-cat-manage .eng-mc-select{background:var(--cat-input-bg);border:1px solid var(--cat-border-strong);border-radius:6px;color:var(--cat-text);font-family:inherit;font-size:12px;height:29px;min-width:0;outline:none;padding:3px 7px;transition:border-color .13s ease,box-shadow .13s ease}
+      .eng-cat-manage .eng-mc-sel,.eng-cat-manage .eng-mc-select{cursor:pointer;padding-right:20px}
+      .eng-cat-manage .eng-mc-cw .eng-mc-sel{cursor:text;padding-right:7px}
+      .eng-cat-manage .eng-mc-in::placeholder{color:var(--cat-text-3);opacity:.9}
+      .eng-cat-manage .eng-mc-in:focus,.eng-cat-manage .eng-mc-sel:focus,.eng-cat-manage .eng-mc-select:focus{border-color:var(--cat-accent);box-shadow:0 0 0 3px var(--cat-accent-soft)}
+      .eng-cat-manage .eng-mc-selwrap::after{color:var(--cat-text-3)}
+      .eng-cat-manage .eng-mc-empty{background:var(--cat-accent-soft);border:1px dashed var(--cat-accent-border);border-radius:8px;color:var(--cat-text-2);font-size:11.5px;line-height:1.6;margin-top:8px;padding:7px 10px}
+      .eng-cat-manage .eng-mc-add{background:var(--cat-accent-soft);border:1px dashed var(--cat-accent-border);border-radius:7px;color:var(--cat-accent-text);cursor:pointer;font:inherit;font-size:12px;font-weight:550;padding:4px 14px;transition:background-color .13s ease}
+      .eng-cat-manage .eng-mc-add:hover:not(:disabled){background:var(--cat-accent-soft-strong)}
+      .eng-cat-manage .eng-mc-add:disabled{cursor:default;opacity:.55}
+      .eng-cat-manage .eng-mc-manual{color:var(--cat-accent-text)}
+      .eng-cat-manage .eng-mc-del{color:var(--cat-red)}
+      .eng-cat-manage .eng-mc-del:disabled{color:var(--cat-text-3);opacity:.45}
+      .eng-cat-manage .eng-mc-ft{gap:7px 9px;padding-top:9px}
+      .eng-cat-manage .eng-mc-ok{color:var(--cat-green);font-size:11.5px}
+      .eng-cat-manage .eng-mc-err{color:var(--cat-red);font-size:11.5px;overflow-wrap:anywhere}
+      .eng-cat-manage .eng-conn-btn.tiny{font-size:11px;padding:3px 10px}
+      .eng-cat-manage .eng-conn-btn.alt{background:#475569;color:#fff}
+      .eng-cat-manage .eng-persona{gap:10px;padding:0}
+      .eng-cat-manage .eng-persona .eng-row-hint{color:var(--cat-text-2);font-size:12.5px;line-height:1.75;margin:0}
+      .eng-cat-manage .eng-persona-in{background:var(--cat-input-bg);border:1px solid var(--cat-border-strong);border-radius:10px;box-sizing:border-box;color:var(--cat-text);font-family:inherit;font-size:13px;line-height:1.75;min-height:150px;outline:none;padding:11px 13px;resize:vertical;transition:border-color .14s ease,box-shadow .14s ease;width:100%}
+      .eng-cat-manage .eng-persona-in::placeholder{color:var(--cat-text-3);opacity:.9}
+      .eng-cat-manage .eng-persona-in:focus{border-color:var(--cat-accent);box-shadow:0 0 0 3px var(--cat-accent-soft)}
+      .eng-cat-manage .eng-persona-in:disabled{cursor:default;opacity:.65}
+      .eng-cat-manage .eng-persona-ft{align-items:center;display:flex;gap:10px;justify-content:space-between}
+      .eng-cat-manage .eng-persona-state{color:var(--cat-text-3);font-size:12px;min-width:0}
+      .eng-cat-manage .eng-persona-save{background:#2563eb;border:0;border-radius:8px;color:#fff;cursor:pointer;flex:none;font-family:inherit;font-size:12.5px;font-weight:600;line-height:1.4;padding:7px 18px;transition:opacity .14s ease}
+      .eng-cat-manage .eng-persona-save:hover:not(:disabled){opacity:.9}
+      .eng-cat-manage .eng-persona-save:disabled{background:var(--cat-gray-soft);border:1px solid var(--cat-border);color:var(--cat-text-3);cursor:default;opacity:.8}
+      body[data-ds-dark-theme] .eng-cat .eng-cat-manage select,
+      html[data-ds-dark-theme] .eng-cat .eng-cat-manage select{color-scheme:dark}
+
       @container engcat (max-width:900px){
         .eng-cards-main{display:flex;flex:0 0 auto;flex-direction:column}
         .eng-cards-list-panel{flex:none;max-height:270px}
@@ -1987,21 +2268,22 @@ window.__ModuleLoader__.load({
       ,
       '@media(prefers-color-scheme:dark){' +
         '.eng-mask{background:rgba(0,0,0,.45)}' +
-        '.eng-console{background:#16181d;border-left-color:#33383f;color:#e5e7eb}' +
-        '.eng-tree{background:#1c1f26;border-right-color:#33383f}' +
+        // 【背景 · 2026-12-18】深色模式同样不给面板铺底：只用宿主背景（主题 / 壁纸），
+        //   这里只调文字、边框与状态色，不再写 #16181d / #1c1f26 这类实色底。
+        '.eng-console{background:transparent;border-left-color:#33383f;color:#e5e7eb}' +
+        '.eng-tree{background:transparent;border-right-color:#33383f}' +
         '.eng-tree-cap{border-bottom-color:#33383f;color:#cbd5e1}' +
-        '.eng-node{background:#22262e;border-color:#3a4048;color:#cbd5e1}' +
-        '.eng-node:hover{background:#2c313a}' +
+        '.eng-node{background:transparent;border-color:#3a4048;color:#cbd5e1}' +
+        '.eng-node:hover{background:rgba(148,163,184,.16)}' +
         '.eng-node.on{background:#2563eb;border-color:#2563eb;color:#fff}' +
-        // 【背景 · 2026-11-07】.eng-detail 不再跟着变黑 —— 它是右列整块的底，
-        //   变黑会把「压缩历史」那一页也拖成黑底（用户明确要求白底）。
-        //   只保留 .eng-log（日志正文区）的深色，面板整体仍是宿主的浅色分层。
-        '.eng-log{background:#16181d}' +
-        '.eng-head{background:#1c1f26;border-bottom-color:#33383f}' +
+        // 【背景 · 2026-11-07 / 2026-12-18】.eng-detail、.eng-log、.eng-head 一律透明，
+        //   「实时流程」「压缩历史」两页都直接透出宿主背景；深色模式只换文字色。
+        '.eng-log{background:transparent}' +
+        '.eng-head{background:transparent;border-bottom-color:#33383f}' +
         '.eng-name{color:#e5e7eb}' +
         '.eng-tag{background:#2c313a;color:#cbd5e1}' +
         '.eng-x{background:#22262e;border-color:#3a4048;color:#cbd5e1}' +
-        '.eng-bubble{background:#1a2436;border-color:#2c4a75;color:#cbd5e1}' +
+        '.eng-bubble{background:transparent;border-color:#2c4a75;color:#cbd5e1}' +
         '.eng-bubble.sys{background:#22262e;border-color:#33383f;color:#94a3b8}' +
         '.eng-think{border-left-color:#3a4048;color:#8b95a3}' +
         '.eng-tool-card{background:#1a2436;border-color:#2c4a75}' +
@@ -2803,6 +3085,10 @@ window.__ModuleLoader__.load({
         h('span', { className: 'eng-err-ico' }, '⚠️'),
         h('span', null, props.text));
     }
+    // 灰色提示条：只用于「本轮已停止 / 达到 token 上限」这类中性状态，不冒充报错。
+    function NoticeCard(props) {
+      return h('div', { className: 'eng-notice-card' }, String(props.text || ''));
+    }
     function ToolCard(props) {
       var openSt = useState(false);
       var args = String(props.args || '');
@@ -3113,7 +3399,30 @@ window.__ModuleLoader__.load({
       }
       if (kind === 'error') {
         var etext = stripAnsi(ev.text || '').trim();
+        // 【2026-12-18】来自 turn/end / error 事件的真实失败原因（ev.raw=true）必须原样显示，
+        //   不能再走 friendlyError() 被折叠成"工具执行异常 —— 已隐藏原始错误详情。"。
+        if (ev.raw === true && etext) return { t: 'error', text: etext };
         return { t: 'error', text: etext ? friendlyError(etext) : '工具执行异常' };
+      }
+      // ══ 【2026-12-18】子代理面板报错消息：区分「重试/警告」与「停止/截断提示」══
+      // 旧 formatMessage 没有 retry / notice / user-message 分支 → 全部返回 null 被吞掉。
+      //   · retry（模型请求失败后重试）：红色警告样式，但标签写「重试」；
+      //   · notice（已停止 / 达到 token 上限）：灰色提示条，不抢报错视觉；
+      //   · user-message（真人或面板输入发给子代理的话）：紫色用户气泡，成对显示「你问 / 它答」。
+      if (kind === 'retry') {
+        var rtext = stripAnsi(ev.text || '').trim();
+        if (!rtext) return null;
+        return { t: 'retry', text: rtext };
+      }
+      if (kind === 'notice') {
+        var ntext = stripAnsi(ev.text || '').trim();
+        if (!ntext) return null;
+        return { t: 'notice', text: ntext };
+      }
+      if (kind === 'user-message') {
+        var utext = stripAnsi(ev.text || '').trim();
+        if (!utext) return null;
+        return { t: 'user-message', text: utext };
       }
       if (kind === 'ask') {
         var qs = Array.isArray(ev.questions) ? ev.questions : null;
@@ -3130,6 +3439,9 @@ window.__ModuleLoader__.load({
       result: { ico: '📄', label: '结果',  cls: 'result' },
       tool:   { ico: '⚙',  label: '命令',  cls: 'tool' },
       error:  { ico: '⚠',  label: '报错',  cls: 'error' },
+      retry:  { ico: '🔁', label: '重试',  cls: 'retry' },
+      notice: { ico: 'ℹ',  label: '提示',  cls: 'notice' },
+      'user-message': { ico: '🙋', label: '发给子代理', cls: 'user' },
       ask:    { ico: '❓', label: '需要你确认', cls: 'ask' }
     };
 
@@ -3221,6 +3533,9 @@ window.__ModuleLoader__.load({
       if (m.t === 'result') return engWrapEvent('result', key, h(Bubble, { sys: true, text: m.text }));
       if (m.t === 'tool') return engWrapEvent('tool', key, h(ToolCard, { name: m.name, args: m.args }));
       if (m.t === 'error') return engWrapEvent('error', key, h(ErrorCard, { text: m.text }));
+      if (m.t === 'retry') return engWrapEvent('retry', key, h(ErrorCard, { text: m.text }));
+      if (m.t === 'notice') return engWrapEvent('notice', key, h(NoticeCard, { text: m.text }), false);
+      if (m.t === 'user-message') return engWrapEvent('user-message', key, h('div', { className: 'eng-user-msg' }, m.text), false);
       if (m.t === 'ask') return h(AskCard, {
         key: key,
         questions: m.questions,
@@ -3234,8 +3549,524 @@ window.__ModuleLoader__.load({
       });
       return null;
     }
+    // ══ 【首次启动弹窗 · 两页向导】 ═══════════════════════════════════════════
+    // 第一页：工程环境自检（复用 /env-check、/env-prompt）——
+    //   · 发现缺少相关项：自动生成修复提示词；等整个弹窗流程（两页）走完后，
+    //     自动新开一个工程会话并把提示词作为首轮发出去，让新对话去安装缺失项；
+    //   · 环境完整：不生成任务，直接自动进入第二页。
+    // 第二页：从 https://registry.npmmirror.com 下载专家卡 npm 包 dsh-sw-and-cad-card，
+    //   直接解压到工程模式插件目录（<插件包根>/dsh-sw-and-cad-card）；删除
+    //   dsh-sw-and-cad / dsh-engineering-ui 插件时，专家卡随插件目录一并被删。
+    // 首次启动必须弹出；两页全部走完（专家卡安装成功并记录完成）前：
+    //   · 没有关闭按钮；Esc 的 cancel 事件被 preventDefault；点击遮罩不关闭；
+    //   · 完成状态写在 profile 的 .engineering-first-run.json，刷新/重启仍会再次弹出。
+    var ENG_FR_URL = '/dsh-engineering-ui/first-run';
+    function EngFirstRunDialog(props) {
+      var ref = useRef(null);
+      var mounted = useRef(true);
+      var pollTimer = useRef(null);
+      var advanceTimer = useRef(null);
+      var toastTimer = useRef(null);
+      var promptRef = useRef(null);
+      var cardStarted = useRef(false);
+      var pollFails = useRef(0);
+      var pollStartedAt = useRef(0);
+      var st = useState({
+        show: false,          // 服务端确认「未完成」后才打开
+        page: 1,              // 1 = 环境自检；2 = 下载专家卡
+        envPhase: 'busy',     // busy | done | err
+        envData: null,
+        envErr: null,
+        promptPhase: 'idle',  // idle | busy | done | err
+        promptErr: null,
+        cardPhase: 'idle',    // idle | busy | done | err
+        cardMsg: '',
+        cardVersion: null,
+        cardDir: '',
+        cardErr: null,
+        cardDetail: '',       // 失败详细原因（多行文本）
+        cardSteps: [],        // 后端记录的下载步骤日志
+        cardStage: '',        // 失败阶段（resolve-root / downloading / fetch-meta / extracting / installing）
+        cardDiag: null,       // 后端采集的环境诊断
+        cardSending: false,   // 正在发送专家卡修复提示词
+        cardSendMsg: '',
+        cardCompleted: false, // 后端已记录完成状态（可以点「完成」关闭）
+        cardCompleteErr: '',
+        showDetail: false,
+        toast: '',
+      });
+      var S = st[0];
+      function patch(o) {
+        if (!mounted.current) return;
+        st[1](function (prev) {
+          var n = {};
+          for (var k in prev) if (Object.prototype.hasOwnProperty.call(prev, k)) n[k] = prev[k];
+          for (var k2 in o) if (Object.prototype.hasOwnProperty.call(o, k2)) n[k2] = o[k2];
+          return n;
+        });
+      }
+      function showToast(text, ms) {
+        patch({ toast: text });
+        if (toastTimer.current) clearTimeout(toastTimer.current);
+        toastTimer.current = setTimeout(function () {
+          toastTimer.current = null;
+          if (mounted.current) patch({ toast: '' });
+        }, ms || 8000);
+      }
+      // ── 第一页：自动环境自检 ──────────────────────────────────────────
+      function startEnvCheck() {
+        patch({ envPhase: 'busy', envErr: null, envData: null, promptPhase: 'idle', promptErr: null });
+        fetch('/dsh-engineering-ui/env-check')
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!mounted.current) return;
+            if (!j || !j.items) {
+              patch({ envPhase: 'err', envErr: (j && (j.error || j.hint)) || '环境自检没有返回结果' });
+              return;
+            }
+            patch({ envPhase: 'done', envData: j });
+            if (j.status === 'ok') {
+              // 环境完整：不用做任何任务。停在本页，等用户点「下一步」才进入第二页。
+            } else {
+              // 发现缺少相关项：自动生成修复提示词，等弹窗流程结束后再发给新对话。
+              makeRepairPrompt();
+            }
+          })
+          .catch(function (e) {
+            if (!mounted.current) return;
+            patch({ envPhase: 'err', envErr: String((e && e.message) || e) });
+          });
+      }
+      function makeRepairPrompt() {
+        patch({ promptPhase: 'busy', promptErr: null });
+        fetch('/dsh-engineering-ui/env-prompt')
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!mounted.current) return;
+            if (j && j.prompt) {
+              promptRef.current = j.prompt;
+              patch({ promptPhase: 'done' });
+              // 提示词生成后停在本页，等用户点「下一步」才进入第二页。
+            } else {
+              patch({ promptPhase: 'err', promptErr: (j && (j.error || j.hint)) || '没能生成修复提示词' });
+            }
+          })
+          .catch(function (e) {
+            if (!mounted.current) return;
+            patch({ promptPhase: 'err', promptErr: String((e && e.message) || e) });
+          });
+      }
+      function scheduleAdvance(ms) {
+        // 已停用自动跳转：第一页检查/生成提示词完成后停留，必须由用户点击「下一步 →」才进入第二页。
+        // 保留函数名以兼容旧调用点（不再设置任何定时器）。
+        if (advanceTimer.current) { clearTimeout(advanceTimer.current); advanceTimer.current = null; }
+      }
+      // ── 第二页：下载专家卡到工程模式插件目录 ──────────────────────────
+      function goPage2() {
+        if (advanceTimer.current) { clearTimeout(advanceTimer.current); advanceTimer.current = null; }
+        if (cardStarted.current) return;
+        cardStarted.current = true;
+        patch({ page: 2, cardPhase: 'busy', cardErr: null, cardMsg: '正在连接镜像站…' });
+        startCardInstall();
+      }
+      function startCardInstall() {
+        patch({ cardPhase: 'busy', cardErr: null, cardDetail: '', cardSteps: [], cardStage: '', cardDiag: null, cardSending: false, cardSendMsg: '', cardCompleted: false, cardCompleteErr: '', cardMsg: '正在从镜像站下载专家卡…' });
+        pollFails.current = 0;
+        pollStartedAt.current = Date.now();
+        fetch(ENG_FR_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'install-card' }),
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!mounted.current) return;
+            if (!j || j.ok === false) throw new Error((j && j.error) || '无法开始下载专家卡');
+            if (j.job && j.job.message) patch({ cardMsg: j.job.message });
+            if (j.job && Array.isArray(j.job.steps)) patch({ cardSteps: j.job.steps });
+            pollCard();
+          })
+          .catch(function (e) {
+            if (!mounted.current) return;
+            var msg = String((e && e.message) || e);
+            patch({ cardPhase: 'err', cardErr: msg, cardDetail: '请求 /first-run 失败：' + msg, cardMsg: '', showDetail: true });
+          });
+      }
+      function failCard(job, fallback) {
+        var err = (job && job.error) || fallback || '专家卡安装失败';
+        var detail = (job && job.detail) || err;
+        patch({
+          cardPhase: 'err',
+          cardErr: err,
+          cardDetail: detail,
+          cardSteps: (job && Array.isArray(job.steps)) ? job.steps : [],
+          cardStage: (job && job.stage) || '',
+          cardDiag: (job && job.diag) || null,
+          cardMsg: '',
+          showDetail: true,
+        });
+      }
+      function pollCard() {
+        fetch(ENG_FR_URL)
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!mounted.current) return;
+            pollFails.current = 0;
+            var job = (j && j.job) || {};
+            if (job.phase === 'done' && j && j.cardInstalled) {
+              patch({
+                cardPhase: 'done',
+                cardMsg: job.message || '专家卡安装完成',
+                cardVersion: j.cardVersion || job.version || null,
+                cardDir: j.cardDir || '',
+                cardSteps: Array.isArray(job.steps) ? job.steps : [],
+                showDetail: false,
+              });
+              // 安装完成：记录完成状态（写 .engineering-first-run.json），但【不自动关闭】。
+              // 用户要先看清结果，再自己点击「完成」按钮才关闭弹窗。
+              completeFlow();
+              return;
+            }
+            if (job.phase === 'error') {
+              failCard(job, '专家卡安装失败');
+              return;
+            }
+            if (Date.now() - pollStartedAt.current > 20 * 60 * 1000) {
+              patch({ cardPhase: 'err', cardErr: '下载超时（超过 20 分钟），请检查网络后重试', cardDetail: '等待安装完成超过 20 分钟，已停止轮询。可点击「重试下载」，或「暂时关闭」。', cardMsg: '' });
+              return;
+            }
+            if (job.message) patch({ cardMsg: job.message });
+            if (Array.isArray(job.steps) && job.steps.length) patch({ cardSteps: job.steps });
+            pollTimer.current = setTimeout(pollCard, 700);
+          })
+          .catch(function (e) {
+            if (!mounted.current) return;
+            pollFails.current += 1;
+            if (pollFails.current > 8) {
+              var msg = String((e && e.message) || e);
+              patch({ cardPhase: 'err', cardErr: '读取下载进度失败：' + msg, cardDetail: '连续 8 次无法从宿主读取 /first-run 进度：' + msg, cardMsg: '' });
+              return;
+            }
+            pollTimer.current = setTimeout(pollCard, 1200);
+          });
+      }
+      // 记录完成状态（写 .engineering-first-run.json）。完成后【不自动关闭弹窗】，
+      // 由用户在完成态点击「完成」按钮（closeDone）才关闭；环境修复提示词也在此时才发。
+      function completeFlow() {
+        if (S.cardCompleted) return;
+        fetch(ENG_FR_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'complete' }),
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!mounted.current) return;
+            if (!j || !j.ok) throw new Error((j && j.error) || '记录完成状态失败');
+            patch({ cardCompleted: true, cardCompleteErr: '' });
+          })
+          .catch(function (e) {
+            if (!mounted.current) return;
+            var msg = String((e && e.message) || e);
+            patch({ cardCompleted: false, cardCompleteErr: '记录完成状态失败：' + msg + '。请点击「重试记录」再关闭。' });
+          });
+      }
+      // 用户在完成态点击「完成」：此时才关闭弹窗，并发出流程结束后要发的提示词。
+      function closeDone() {
+        if (!S.cardCompleted) return;
+        patch({ show: false });
+        sendPendingPrompt();
+      }
+      // 完成态下若记录完成状态失败：重试 POST complete。
+      function retryComplete() {
+        patch({ cardCompleteErr: '' });
+        completeFlow();
+      }
+      // 流程结束后的自动动作：有新对话要发的修复提示词才发；环境完整则什么都不做。
+      function sendPendingPrompt() {
+        var text = promptRef.current;
+        if (!text) return;
+        showToast('正在新开工程会话并发送环境修复提示词…', 20000);
+        var head = '【工程环境修复】请照下面这份清单逐项处理，处理后把结果告诉我。\n\n';
+        engSendToWorkSession(head + text)
+          .then(function (res) {
+            if (!mounted.current) return;
+            showToast((res && res.sent) ? '已在新对话中发送环境修复提示词' : '已把环境修复提示词填入新对话输入框，按回车即可发送', 10000);
+          })
+          .catch(function (e) {
+            if (!mounted.current) return;
+            showToast('自动发送修复提示词失败：' + String((e && e.message) || e) + '。可在设置页「工程环境检查」手动生成并发送。', 20000);
+          });
+      }
+      // 失败时把详细诊断整理成一段提示词，发给工程模式新对话让模型帮忙修。
+      function cardRepairPrompt() {
+        var lines = [];
+        lines.push('【工程模式 · 首次启动专家卡安装失败修复任务】');
+        lines.push('');
+        lines.push('本机 DSH 工程模式的首次启动弹窗在第二页安装专家卡（npm 包 dsh-sw-and-cad-card）时失败。');
+        lines.push('请先读取下面的失败诊断，定位原因并修复，修复后重新运行安装验证，最后把结果告诉我。');
+        lines.push('');
+        lines.push('## 一、失败摘要');
+        lines.push('- 安装包：dsh-sw-and-cad-card（镜像站 https://registry.npmmirror.com）');
+        lines.push('- 失败阶段：' + (S.cardStage || '未知'));
+        lines.push('- 错误：' + (S.cardErr || '未知错误'));
+        if (S.cardDetail && S.cardDetail !== S.cardErr) lines.push('- 详细：' + S.cardDetail);
+        lines.push('- 安装目标目录：' + (S.cardDir || '<工程模式插件目录>/dsh-sw-and-cad-card'));
+        if (S.cardDiag) {
+          lines.push('');
+          lines.push('## 二、环境诊断');
+          lines.push('- 包：' + S.cardDiag.package + '；镜像站：' + S.cardDiag.registry);
+          lines.push('- Node：' + (S.cardDiag.nodeExe || '未找到') + '（' + (S.cardDiag.nodeVersion || '?') + '）');
+          lines.push('- npm-cli：' + (S.cardDiag.npmCli || '未找到'));
+          lines.push('- 平台：' + (S.cardDiag.platform || '?'));
+          if (S.cardDiag.tarball) lines.push('- tarball：' + S.cardDiag.tarball);
+          if (S.cardDiag.npmError) lines.push('- npm 报错：' + S.cardDiag.npmError);
+        }
+        if (S.cardSteps && S.cardSteps.length) {
+          lines.push('');
+          lines.push('## 三、安装步骤日志（时间顺序）');
+          for (var si = 0; si < S.cardSteps.length; si++) lines.push(String(S.cardSteps[si]));
+        }
+        lines.push('');
+        lines.push('## 四、处理要求');
+        lines.push('1. 先确认网络/代理能否访问 registry.npmmirror.com；若不能，想办法在本机用可用网络或离线方式取得 dsh-sw-and-cad-card 包。');
+        lines.push('2. 也可手工下载并解压到目标目录：' + (S.cardDir || '<工程模式插件目录>/dsh-sw-and-cad-card') + '（目录内应有 package.json、逐卡/、数据与核对/ 等）。');
+        lines.push('3. 修复后确认该目录存在且 package.json 的 name 为 dsh-sw-and-cad-card；然后告诉我在「首次启动弹窗 → 下载专家卡」点「重试下载」是否通过。');
+        lines.push('4. 不要删除工程模式插件本身；专家卡必须放在插件目录内以便随插件卸载一起删除。');
+        return lines.join('\n');
+      }
+      // 把专家卡安装失败的修复提示词发给新对话（独立于环境修复提示词）。
+      function sendCardRepairPrompt() {
+        if (S.cardSending) return;
+        var text = cardRepairPrompt();
+        patch({ cardSending: true, cardSendMsg: '正在新开工程会话并发送专家卡修复提示词…' });
+        engSendToWorkSession(text)
+          .then(function (res) {
+            if (!mounted.current) return;
+            patch({ cardSending: false, cardSendMsg: (res && res.sent) ? '✓ 已在新对话中发送专家卡修复提示词' : '✓ 已把专家卡修复提示词填入新对话输入框，按回车即可发送' });
+          })
+          .catch(function (e) {
+            if (!mounted.current) return;
+            patch({ cardSending: false, cardSendMsg: '发送失败：' + String((e && e.message) || e) });
+          });
+      }
+      // ── 临时关闭（只给失败/卡住的兜底出口）──────────────────────────────
+      // 不写完成标记；下次进入工程模式/刷新仍会再次弹出。
+      function dismissForNow() {
+        if (pollTimer.current) { clearTimeout(pollTimer.current); pollTimer.current = null; }
+        if (advanceTimer.current) { clearTimeout(advanceTimer.current); advanceTimer.current = null; }
+        patch({ show: false });
+        try {
+          fetch(ENG_FR_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'dismiss' }),
+          }).catch(function () {});
+        } catch (e) {}
+        showToast('已暂时关闭（未标记完成）；下次进入工程模式仍会再次弹出', 7000);
+      }
+      // ── 生命周期 ──────────────────────────────────────────────────────
+      useEffect(function () {
+        mounted.current = true;
+        fetch(ENG_FR_URL)
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!mounted.current) return;
+            if (j && j.completed) { patch({ show: false }); return; }
+            patch({ show: true, cardDir: (j && j.cardDir) || '' });
+            startEnvCheck();
+          })
+          .catch(function (e) {
+            if (!mounted.current) return;
+            // 读不到状态：不写完成、不假装通过；展示可重试的错误页。
+            patch({ show: true, envPhase: 'err', envErr: '无法读取首次启动状态：' + String((e && e.message) || e) });
+          });
+        return function () {
+          mounted.current = false;
+          if (pollTimer.current) { clearTimeout(pollTimer.current); pollTimer.current = null; }
+          if (advanceTimer.current) { clearTimeout(advanceTimer.current); advanceTimer.current = null; }
+          if (toastTimer.current) { clearTimeout(toastTimer.current); toastTimer.current = null; }
+        };
+      }, []);
+      useEffect(function () {
+        var dialog = ref.current;
+        if (!dialog) return;
+        try {
+          if (S.show) { if (!dialog.open) dialog.showModal(); }
+          else if (dialog.open) dialog.close();
+        } catch (e) {}
+      }, [S.show]);
+
+      // ── 渲染：第一页 ──────────────────────────────────────────────────
+      var envItems = (S.envData && S.envData.items) || [];
+      var envOk = !!(S.envData && S.envData.status === 'ok');
+      var rows = [];
+      for (var i = 0; i < envItems.length; i++) {
+        var it = envItems[i];
+        var cls = (it.state === 'ok') ? 'ok'
+          : (it.state === 'missing' ? 'missing'
+            : (it.state === 'unknown' ? 'unknown' : 'warn'));
+        rows.push(h('div', { className: 'eng-fr-item', key: 'fr-' + it.id },
+          h('span', { className: 'eng-env-dot ' + cls }),
+          h('div', { className: 'eng-env-txt' },
+            h('div', { className: 'eng-env-name' }, it.name,
+              it.optional ? h('span', { className: 'opt' }, '（可选）') : null),
+            it.detail ? h('div', { className: 'eng-env-det' }, it.detail) : null,
+            (it.fix && it.state !== 'ok')
+              ? h('div', { className: 'eng-env-fix' }, '怎么修：' + it.fix) : null)));
+      }
+      var p1Body;
+      if (S.envPhase === 'busy') {
+        p1Body = h('div', { className: 'eng-fr-wait' },
+          h('span', { className: 'eng-fr-spin' }), '正在自动检测本机环境（Python / pywin32 / numpy / ezdxf / shapely / Pillow / 软件路径）…');
+      } else if (S.envPhase === 'err') {
+        p1Body = h('div', { className: 'eng-fr-err' }, '环境自检失败：' + (S.envErr || '未知错误'));
+      } else {
+        p1Body = h(React.Fragment, null,
+          rows.length ? h('div', { className: 'eng-fr-list' }, rows) : h('div', { className: 'eng-fr-wait' }, '自检没有返回任何检查项'),
+          envOk ? null : h('div', { className: 'eng-fr-note' + (S.promptPhase === 'err' ? ' err' : '') },
+            S.promptPhase === 'busy'
+              ? '发现缺少相关项，正在自动生成修复提示词…'
+              : (S.promptPhase === 'done'
+                ? '发现缺少相关项：已自动生成修复提示词。专家卡安装完成、弹窗流程结束后，会自动新开一个工程对话并把提示词发给它去安装。'
+                : (S.promptPhase === 'err'
+                  ? ('修复提示词生成失败：' + (S.promptErr || '未知错误'))
+                  : ''))));
+      }
+      var p1FootLeft;
+      var p1FootRight = null;
+      if (S.envPhase === 'busy') {
+        p1FootLeft = '正在检查本机环境…';
+      } else if (S.envPhase === 'err') {
+        p1FootLeft = '检测失败';
+        p1FootRight = h(React.Fragment, null,
+          h('button', { type: 'button', className: 'eng-fr-btn alt', onClick: dismissForNow }, '暂时关闭'),
+          h('button', { type: 'button', className: 'eng-fr-btn', onClick: startEnvCheck }, '重新检测'));
+      } else if (envOk) {
+        p1FootLeft = '环境完整，可以直接建模；确认后点击「下一步」继续';
+        p1FootRight = h('button', { type: 'button', className: 'eng-fr-btn', onClick: goPage2 }, '下一步 →');
+      } else if (S.promptPhase === 'busy') {
+        p1FootLeft = '已发现缺少项，正在生成修复提示词…';
+      } else if (S.promptPhase === 'done') {
+        p1FootLeft = '已生成修复提示词；点击「下一步」继续，流程结束后会自动发给新对话';
+        p1FootRight = h('button', { type: 'button', className: 'eng-fr-btn', onClick: goPage2 }, '下一步 →');
+      } else if (S.promptPhase === 'err') {
+        p1FootLeft = '修复提示词生成失败';
+        p1FootRight = h(React.Fragment, null,
+          h('button', { type: 'button', className: 'eng-fr-btn alt', onClick: dismissForNow }, '暂时关闭'),
+          h('button', { type: 'button', className: 'eng-fr-btn', onClick: makeRepairPrompt }, '重试生成'),
+          h('button', { type: 'button', className: 'eng-fr-btn alt', onClick: goPage2 }, '下一步 →'));
+      } else {
+        p1FootLeft = '发现缺少相关项';
+      }
+      var page1 = h(React.Fragment, null,
+        h('div', { className: 'eng-fr-hd' },
+          h('div', { className: 'eng-fr-step' }, '第 1 步 / 共 2 步'),
+          h('div', { className: 'eng-fr-title' }, '工程环境检查'),
+          h('div', { className: 'eng-fr-sub' }, '自动检测工程模式需要的内容；缺少时自动生成修复提示词。检查完成后请点击「下一步」继续')),
+        h('div', { className: 'eng-fr-body' }, p1Body),
+        h('div', { className: 'eng-fr-ft' },
+          h('div', { className: 'eng-fr-sum' }, p1FootLeft),
+          h('div', { className: 'eng-fr-acts' }, p1FootRight)));
+
+      // ── 渲染：第二页 ──────────────────────────────────────────────────
+      var STAGE_LABEL = {
+        'resolve-root': '定位工程模式插件目录',
+        'downloading': '下载专家卡压缩包',
+        'fetch-meta': '读取镜像站元数据',
+        'extracting': '解压压缩包',
+        'installing': '写入插件目录',
+      };
+      var p2Status;
+      if (S.cardPhase === 'busy') {
+        p2Status = h('div', { className: 'eng-fr-wait' }, h('span', { className: 'eng-fr-spin' }), S.cardMsg || '正在下载并解压专家卡…');
+      } else if (S.cardPhase === 'done') {
+        p2Status = h('div', { className: 'eng-fr-ok' }, '✓ 专家卡已安装成功' + (S.cardVersion ? '（v' + S.cardVersion + '）' : '') + '。请确认安装结果后点击右下角「完成」关闭弹窗。');
+      } else if (S.cardPhase === 'err') {
+        p2Status = h('div', { className: 'eng-fr-err' }, '专家卡下载失败：' + (S.cardErr || '未知错误'));
+      } else {
+        p2Status = h('div', { className: 'eng-fr-wait' }, '准备下载专家卡…');
+      }
+      // 失败诊断面板：把原因、失败阶段、环境与步骤日志完整摊开，方便定位或交给模型。
+      var p2Detail = null;
+      if (S.cardPhase === 'err') {
+        var diagRows = [];
+        if (S.cardStage) diagRows.push(h('div', { className: 'eng-fr-diag-row', key: 'd-stage' }, h('span', { className: 'k' }, '失败阶段'), h('span', { className: 'v' }, (STAGE_LABEL[S.cardStage] || S.cardStage) + '（' + S.cardStage + '）')));
+        diagRows.push(h('div', { className: 'eng-fr-diag-row', key: 'd-dir' }, h('span', { className: 'k' }, '目标目录'), h('span', { className: 'v' }, S.cardDir || '<工程模式插件目录>/dsh-sw-and-cad-card')));
+        diagRows.push(h('div', { className: 'eng-fr-diag-row', key: 'd-mirror' }, h('span', { className: 'k' }, '镜像站'), h('span', { className: 'v' }, 'https://registry.npmmirror.com')));
+        if (S.cardDiag) {
+          diagRows.push(h('div', { className: 'eng-fr-diag-row', key: 'd-node' }, h('span', { className: 'k' }, 'Node'), h('span', { className: 'v' }, (S.cardDiag.nodeExe || '未找到') + '（' + (S.cardDiag.nodeVersion || '?') + '）')));
+          diagRows.push(h('div', { className: 'eng-fr-diag-row', key: 'd-npm' }, h('span', { className: 'k' }, 'npm-cli'), h('span', { className: 'v' }, S.cardDiag.npmCli || '未找到')));
+          if (S.cardDiag.npmError) diagRows.push(h('div', { className: 'eng-fr-diag-row', key: 'd-npmerr' }, h('span', { className: 'k' }, 'npm 报错'), h('span', { className: 'v' }, S.cardDiag.npmError)));
+          if (S.cardDiag.tarball) diagRows.push(h('div', { className: 'eng-fr-diag-row', key: 'd-tb' }, h('span', { className: 'k' }, 'tarball'), h('span', { className: 'v' }, S.cardDiag.tarball)));
+        }
+        var stepsView = (S.cardSteps && S.cardSteps.length)
+          ? h('pre', { className: 'eng-fr-log' }, S.cardSteps.join('\n'))
+          : null;
+        p2Detail = h('div', { className: 'eng-fr-diag', 'aria-label': '失败详细诊断' },
+          h('div', { className: 'eng-fr-diag-title' }, '失败详情（可滚动查看）'),
+          h('div', { className: 'eng-fr-diag-detail' }, S.cardDetail || S.cardErr || '未知错误'),
+          diagRows.length ? h('div', { className: 'eng-fr-diag-rows' }, diagRows) : null,
+          stepsView,
+          h('div', { className: 'eng-fr-diag-tip' }, '常见原因：无法访问 registry.npmmirror.com（代理/断网）、npm 不可用、磁盘空间不足或目标目录被占用。'));
+      }
+      // 失败/卡住时的出口按钮：重试下载、发给模型修复、暂时关闭。
+      var p2FailActs = h(React.Fragment, null,
+        h('button', { type: 'button', className: 'eng-fr-btn alt', disabled: S.cardSending, onClick: dismissForNow }, '暂时关闭'),
+        h('button', { type: 'button', className: 'eng-fr-btn alt', disabled: S.cardSending, onClick: sendCardRepairPrompt }, S.cardSending ? '发送中…' : '生成提示词发给模型'),
+        h('button', { type: 'button', className: 'eng-fr-btn', disabled: S.cardSending, onClick: startCardInstall }, '重试下载'));
+      var page2 = h(React.Fragment, null,
+        h('div', { className: 'eng-fr-hd' },
+          h('div', { className: 'eng-fr-step' }, '第 2 步 / 共 2 步'),
+          h('div', { className: 'eng-fr-title' }, '下载专家卡'),
+          h('div', { className: 'eng-fr-sub' }, '从 npmmirror 镜像站下载专家卡数据包 dsh-sw-and-cad-card，直接安装到工程模式插件目录下')),
+        h('div', { className: 'eng-fr-body' },
+          h('div', { className: 'eng-fr-card' },
+            h('div', { className: 'eng-fr-card-name' }, 'dsh-sw-and-cad-card'),
+            h('div', { className: 'eng-fr-card-row' }, h('span', { className: 'k' }, '镜像站'), h('span', { className: 'v' }, 'https://registry.npmmirror.com')),
+            h('div', { className: 'eng-fr-card-row' }, h('span', { className: 'k' }, '安装目录'), h('span', { className: 'v' }, S.cardDir || '<工程模式插件目录>/dsh-sw-and-cad-card')),
+            h('div', { className: 'eng-fr-card-row' }, h('span', { className: 'k' }, '绑定关系'), h('span', { className: 'v' }, '安装在 dsh-sw-and-cad / dsh-engineering-ui 插件目录内，删除插件时专家卡随目录一并删除'))),
+          p2Status,
+          p2Detail,
+          S.cardPhase === 'err'
+            ? h('div', { className: 'eng-fr-note' }, '可点击「重试下载」重新安装；也可以点「生成提示词发给模型」让工程模式新对话帮你修；或点「暂时关闭」先退出弹窗（不会标记完成，下次进入工程模式仍会再次弹出）。')
+            : null,
+          S.cardSendMsg ? h('div', { className: 'eng-fr-sendmsg' + (S.cardSendMsg.indexOf('失败') === 0 ? ' err' : '') }, S.cardSendMsg) : null),
+        h('div', { className: 'eng-fr-ft' },
+          h('div', { className: 'eng-fr-sum' },
+            S.cardPhase === 'done'
+              ? (S.cardCompleted ? '全部完成；请点击「完成」关闭弹窗' : (S.cardCompleteErr || '专家卡已安装，正在记录完成状态…'))
+              : (S.cardPhase === 'err' ? '下载未完成' : (S.cardMsg || '正在下载…'))),
+          h('div', { className: 'eng-fr-acts' },
+            S.cardPhase === 'err'
+              ? p2FailActs
+              : (S.cardPhase === 'busy'
+                ? h('button', { type: 'button', className: 'eng-fr-btn alt', onClick: dismissForNow }, '暂时关闭')
+                : (S.cardPhase === 'done'
+                  ? (S.cardCompleteErr
+                      ? h(React.Fragment, null,
+                          h('button', { type: 'button', className: 'eng-fr-btn alt', onClick: retryComplete }, '重试记录'),
+                          h('button', { type: 'button', className: 'eng-fr-btn', disabled: true }, '完成'))
+                      : h('button', { type: 'button', className: 'eng-fr-btn', disabled: !S.cardCompleted, onClick: closeDone }, S.cardCompleted ? '完成' : '收尾中…'))
+                  : null)))));
+      // 弹窗底部小字：预览版说明 + GitHub Star 链接（两页都显示）。
+      var previewLine = h('div', { className: 'eng-fr-preview' },
+        '目前为预览版，未完成所有的项目。如果可以，可以帮我点一个star吗：',
+        h('a', { className: 'eng-fr-star', href: 'https://github.com/fyjgtddco/DSH-SW-and-CAD', target: '_blank', rel: 'noopener noreferrer' }, '点我点star'));
+
+      var dialog = S.show ? h('dialog', {
+        ref: ref,
+        className: 'eng-first-run',
+        'aria-label': '工程模式首次启动',
+        // 正常流程：拦截 Esc / cancel；完成态也不自动关闭，必须用户点击「完成」。
+        onCancel: function (ev) { if (ev && typeof ev.preventDefault === 'function') ev.preventDefault(); },
+      }, h('div', { className: 'eng-fr' }, S.page === 1 ? page1 : page2, previewLine)) : null;
+      return h(React.Fragment, null, dialog,
+        S.toast ? h('div', { className: 'eng-fr-toast', role: 'status' }, S.toast) : null);
+    }
+
     // ══ 【本次改动·Bug3 根因修复】常驻的「工程模式标记」组件 ═══════════════
-    // 唯一职责：把 body.dsh-eng-mode 挂在【当前会话确实是工程模式】时。
+    // 只在当前会话确实是工程模式时挂 body.dsh-eng-mode 并提供首次弹窗。
     //
     // 为什么要单独一个组件：
     //   之前这个类只在 SubagentConsole 里挂，而那个组件遇到
@@ -3246,7 +4077,7 @@ window.__ModuleLoader__.load({
     //   而主对话排版样式以这个类为前提，
     //   于是表现为「倒计时没了」「样式时灵时不灵」。
     //
-    // 现在：本组件【永远渲染 null】，只负责维护 body 类，判定与面板解耦：
+    // 现在：本组件常驻，判定与面板解耦：
     //   · 当前会话 preset === 'engineering' → 挂类（唯一判据）；
     function EngModeMarker(props) {
       var useSessions = props && props.useSessions;
@@ -3287,7 +4118,7 @@ window.__ModuleLoader__.load({
         // 本组件不负责卸载清理：切到非工程会话时上面的分支会摘掉它，
         // 且组件本身常驻（不随会话卸载），清理反而会让类在会话切换瞬间闪烁。
       }, [preset]);
-      return null;
+      return preset === 'engineering' ? h(EngFirstRunDialog) : null;
     }
 
     function SubagentConsole(props) {
@@ -3521,6 +4352,35 @@ window.__ModuleLoader__.load({
       var seqRef = useRef(0);
       var boxRef = useRef(null);
       var selected = selSt[0];
+      // ══ 【2026-12-18】子代理面板控制：停止单个子代理 + 直接输入文字发给子代理 ══
+      // 必须声明在 hooks 区（早退之前），否则会破坏 hooks 顺序。
+      var stopBusySt = useState(false);        // 停止请求进行中
+      var composeTextSt = useState('');         // 输入框草稿
+      var sendBusySt = useState(false);         // 发送请求进行中
+      var composeMsgSt = useState(null);        // { kind: 'ok'|'err'|'info', text }
+      var sendSubagentControl = function (action, text) {
+        var payload = {
+          action: action,
+          rootSessionId: currentId,
+          childSessionId: selected,
+          ...(text !== undefined ? { text: text } : {}),
+        };
+        return fetch('/dsh-engineering-ui/subagent-control', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-dsh-subagent-control': '1' },
+          body: JSON.stringify(payload),
+        }).then(function (r) {
+          // 宿主半（lib/index.js）只有在 DSH 启动/重载时才重新注册路由；若尚未重启，
+          //   POST 会落到宿主默认的 405/404（非 JSON），给出明确提示而不是让人干等。
+          if (r.status === 405 || r.status === 404) {
+            return { ok: false, error: '宿主尚未加载子代理控制端点（HTTP ' + r.status + '），请重启 DSH 后再试' };
+          }
+          return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; });
+        }).then(function (j) {
+          if (!j || j.ok !== true) throw new Error((j && j.error) || '请求失败');
+          return j;
+        });
+      };
       // 【问题2】交互队列：记录"正在等待用户选择"的子代理，按 seq 升序排队。
       // 有提问的子代理自动顶替展示；答完自动切回，或切到下一个待答的。
       var waitRef = useRef({});        // childId -> { seq, hasAsk }
@@ -4324,6 +5184,46 @@ window.__ModuleLoader__.load({
       //      （思考/输出/命令/结果/报错），扫一眼就知道这一段是什么。
       //   ③ 事件之间没有分隔，密密麻麻 → 加时间轴竖线 + 卡片间距。
       //   ④ 标题栏信息挤成一行 → 拆成「名称 + 状态」与「副标题摘要」两行。
+      // ══ 【2026-12-18】标题栏右侧：停止当前子代理 + 折叠（嵌入模式下仍可停止）════
+      var stopCurrent = function () {
+        if (stopBusySt[0] || !selected) return;
+        stopBusySt[1](true);
+        composeMsgSt[1]({ kind: 'info', text: '正在请求停止…' });
+        sendSubagentControl('stop').then(function () {
+          stopBusySt[1](false);
+          composeMsgSt[1]({ kind: 'ok', text: '已向子代理发送停止请求（只停止当前回合，已保留历史）。' });
+        }).catch(function (e) {
+          stopBusySt[1](false);
+          composeMsgSt[1]({ kind: 'err', text: '停止失败：' + String((e && e.message) || e) });
+        });
+      };
+      var sendToSubagent = function () {
+        var text = String(composeTextSt[0] || '').trim();
+        if (sendBusySt[0] || !selected || !text) return;
+        sendBusySt[1](true);
+        composeMsgSt[1]({ kind: 'info', text: '正在发送…' });
+        sendSubagentControl('send', text).then(function () {
+          sendBusySt[1](false);
+          composeTextSt[1]('');
+          composeMsgSt[1]({ kind: 'ok', text: '已发送给子代理，等待它接收并回复。' });
+        }).catch(function (e) {
+          sendBusySt[1](false);
+          composeMsgSt[1]({ kind: 'err', text: '发送失败：' + String((e && e.message) || e) });
+        });
+      };
+      var headActions = h('div', { className: 'eng-head-actions' },
+        h('button', {
+          type: 'button',
+          className: 'eng-stop-btn' + (stopBusySt[0] ? ' stopping' : ''),
+          title: '停止当前子代理的这一回合（不影响主对话和其他子代理）',
+          disabled: stopBusySt[0] || !selected,
+          onClick: stopCurrent,
+        }, stopBusySt[0] ? '停止中…' : '■ 停止'),
+        embedded ? null : h('button', {
+          className: 'eng-collapse',
+          title: '折叠子代理面板',
+          onClick: function () { closedSt[1](true); }
+        }, '折叠'));
       var consoleEl = h('div', {
         className: 'eng-console' + (stackTree ? ' stacked' : '') +
                    (isCollapsed ? ' collapsed' : '') +
@@ -4362,11 +5262,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'eng-head-sub' },
               String(logSt[0].length) + ' 条输出 · '
               + (running ? '正在实时接收' : (done ? '已结束' : '等待启动'))),
-            embedded ? null : h('button', {
-              className: 'eng-collapse',
-              title: '折叠子代理面板',
-              onClick: function () { closedSt[1](true); }
-            }, '折叠')),
+            headActions),
           // ── 【布局 v12】右列两页：实时流程 / 压缩历史 ─────────────────────
           // 用户要求：「左边的选择子代理的时候，右边会展示出来那个实际的流程，
           //   压缩历史也是同样的，左边选择了那个子代理，右边就有那个子代理
@@ -4394,7 +5290,35 @@ window.__ModuleLoader__.load({
                   selectedId: selected,
                   label: title,
                 })
-              : h('div', { className: 'eng-log', ref: boxRef }, body))));
+              : h('div', { className: 'eng-log', ref: boxRef }, body)),
+          // ══ 【2026-12-18】直接给当前子代理发消息的输入口（两页都显示，随选中项切换）══
+          h('div', { className: 'eng-compose' },
+            h('textarea', {
+              className: 'eng-compose-in',
+              rows: 1,
+              placeholder: '输入要发给「' + title + '」的话，Ctrl+Enter 发送…',
+              value: composeTextSt[0],
+              disabled: sendBusySt[0] || !selected,
+              onChange: function (ev) {
+                composeTextSt[1](ev && ev.target ? ev.target.value : '');
+                if (composeMsgSt[0] && composeMsgSt[0].kind !== 'info') composeMsgSt[1](null);
+              },
+              onKeyDown: function (ev) {
+                if (!ev) return;
+                if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+                  try { ev.preventDefault(); } catch (e0) {}
+                  sendToSubagent();
+                }
+              },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'eng-compose-send',
+              title: '把输入的文字以用户消息发给当前子代理（steer：下一轮/下一步即收到）',
+              disabled: sendBusySt[0] || !selected || !String(composeTextSt[0] || '').trim(),
+              onClick: sendToSubagent,
+            }, sendBusySt[0] ? '发送中…' : '发送'),
+            composeMsgSt[0] ? h('div', { className: 'eng-compose-msg ' + composeMsgSt[0].kind }, composeMsgSt[0].text) : null)));
       // 用 Fragment 同时输出：收起态的小标签 + 面板本体
       // 嵌入模式不输出小标签（官方右列自己管开合）
       return embedded ? consoleEl : h(React.Fragment, null, consoleEl, fab);
@@ -7204,6 +8128,33 @@ window.__ModuleLoader__.load({
     var ENG_CATALOG_KIND = { plugin: '插件', engine: '引擎', skill: '技能' };
 
     /**
+     * 【可更改设置项】从「设置 → 工程模式」整体平移到本页的两项（用户要求 2026-12-19）：
+     *   「将图一中的『设计过程优化』和『工程人设』移到图二的『引擎与工具链』的最上面，
+     *     并且在文字后面加上一个『可更改』的蓝标。设置页面也就都去掉即可。
+     *     就是将显示内容整体平移到『工程模式插件』这里去」
+     * 落点：目录左栏「引擎与工具链」分组的最上面两条；名字后带蓝色「可更改」标；
+     *   点开后右栏直接挂原设置面板（EngModelChainPanel / EngMemGuardPanel /
+     *   EngPersonaEditor），读写端点与生效方式完全不变 —— 只是换了显示位置。
+     *   kind 固定为 'engine'（归在引擎与工具链下），editable=true 用于区别于只读插件。
+     */
+    var ENG_CATALOG_EDIT = [
+      {
+        id: 'edit-process', kind: 'engine', editable: true, key: 'process', icon: 'sliders',
+        name: '设计过程优化',
+        summary: '模型自动接管 + 内存与并发：备用模型按序接管、并行上限、工作集回收。',
+        desc: '模型自动接管：额度/限流耗尽时按列表顺序换下一个模型（含子代理）。内存与并发：并行子代理上限（默认 3），整批收工后只回收工作集、不杀进程。',
+        hint: '可直接更改模型顺序、启用状态、并行上限等。',
+      },
+      {
+        id: 'edit-persona', kind: 'engine', editable: true, key: 'persona', icon: 'person',
+        name: '工程人设',
+        summary: '发给工程模式的提示词人设：新一轮请求开始时发送，留空则不发送。',
+        desc: '这段文字会在【工程模式】的新一轮请求开始时作为提示词发给模型；只在工程模式会话里注入。留空则不发送，修改后从下一轮对话起生效，无需重启。',
+        hint: '可直接填写或修改人设文字并保存。',
+      },
+    ];
+
+    /**
      * 目录页可选筛选项（v2）。'all' = 不按 kind 过滤。
      * 文案保持「运行时插件 / 引擎与工具链 / 工程技能」，与分组标题一致。
      */
@@ -7290,6 +8241,9 @@ window.__ModuleLoader__.load({
       var common = { viewBox: '0 0 16 16', width: gs, height: gs, 'aria-hidden': true,
         fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
         strokeLinejoin: 'round', strokeLinecap: 'round' };
+      if (kind === 'sliders' || kind === 'person' || kind === 'caret') {
+        return EngCatalogIcon({ name: kind, size: gs });
+      }
       if (kind === 'skill') {
         return h('svg', common,
           h('path', { d: 'M3 3.2h4.2c.7 0 1.3.6 1.3 1.3v8.3c0-.7-.6-1.3-1.3-1.3H3z' }),
@@ -7356,11 +8310,100 @@ window.__ModuleLoader__.load({
           return h('svg', common,
             h('path', { d: 'M2.4 3.2c1.9-.5 3.8-.2 5.6.9 1.8-1.1 3.7-1.4 5.6-.9v9.3c-1.9-.5-3.8-.2-5.6.9-1.8-1.1-3.7-1.4-5.6-.9z' }),
             h('path', { d: 'M8 4.1v9.3' }));
+        // 【可更改设置项】图标：滑杆（设计过程优化）/ 人像（工程人设）/ 展开箭头
+        case 'sliders':
+          return h('svg', common,
+            h('path', { d: 'M2.4 4.6h6.2M11.4 4.6h2.2M2.4 8h1.8M6.8 8h6.8M2.4 11.4h6.8M11.8 11.4h1.8' }),
+            h('circle', { cx: 10, cy: 4.6, r: 1.4 }),
+            h('circle', { cx: 5.4, cy: 8, r: 1.4 }),
+            h('circle', { cx: 10.4, cy: 11.4, r: 1.4 }));
+        case 'person':
+          return h('svg', common,
+            h('circle', { cx: 8, cy: 5.3, r: 2.5 }),
+            h('path', { d: 'M3.1 13.4c.5-2.4 2.5-3.7 4.9-3.7s4.4 1.3 4.9 3.7' }));
+        case 'caret':
+          return h('svg', common, h('path', { d: 'M6 3.4 10.8 8 6 12.6' }));
         default:
           return null;
       }
     }
 
+    /** 匹配条目图标名：可更改设置项按 key 取专属图标，其余按 kind。 */
+    function engCatalogEntryGlyphName(e) {
+      return e && e.editable ? String(e.icon || e.key || 'engine') : String((e && e.kind) || 'plugin');
+    }
+
+    /** 蓝色「可更改」标：目录左栏名字后面与右栏标题后面共用同一个渲染。 */
+    function EngCatalogEditableTag(props) {
+      return h('span', {
+        className: 'eng-cat-edit-tag' + (props && props.badge ? ' as-badge' : ''),
+        title: (props && props.title) || '可直接在右侧修改并保存',
+      }, '可更改');
+    }
+    /** 可更改设置项的目录索引（搜索用）。 */
+    function engCatalogEditableHaystack(e) {
+      var base = engCatalogHaystack(e);
+      return base + '\n' + [e.desc, e.hint, '可更改'].filter(Boolean).join('\n').toLowerCase();
+    }
+
+    /**
+     * 【可更改设置项】右栏详情：标题（名字 + 蓝色「可更改」标）+ 说明 + 原设置面板。
+     *   key='process' → 设计过程优化：模型自动接管 + 内存与并发（可折叠，默认展开）；
+     *   key='persona' → 工程人设：原 EngPersonaEditor（读取 / 保存 /persona）。
+     * 不改任何读写逻辑，只换显示位置；所有 hooks 在分支之前无条件调用。
+     */
+    function EngCatalogEditableDetail(props) {
+      var e = props && props.entry ? props.entry : {};
+      var key = String(e.key || '');
+      var openSt = useState({ model: true, mem: true });
+      var open = openSt[0];
+      var setOpen = openSt[1];
+      var toggle = function (name) {
+        setOpen(function (prev) {
+          var next = {};
+          for (var k in prev) if (Object.prototype.hasOwnProperty.call(prev, k)) next[k] = prev[k];
+          next[name] = !prev[name];
+          return next;
+        });
+      };
+      var hero = h('div', { className: 'eng-cat-hero' },
+        h('span', { className: 'eng-cat-hero-ico k-engine' }, h(EngCatalogGlyph, { kind: String(e.icon || 'sliders'), size: 24 })),
+        h('div', { className: 'eng-cat-hero-body' },
+          h('div', { className: 'eng-cat-title-row' },
+            h('h2', { className: 'eng-cat-dt' }, String(e.name || '')),
+            h(EngCatalogEditableTag, { badge: true, title: '可直接在这里修改并保存' })),
+          h('p', { className: 'eng-cat-ds' }, String(e.desc || e.summary || '')),
+          e.hint ? h('p', { className: 'eng-cat-flow-note', style: { margin: '4px 0 0' } }, String(e.hint)) : null));
+      if (key === 'persona') {
+        return h('div', { className: 'eng-cat-detail eng-cat-manage', 'data-entry': String(e.id || '') },
+          hero,
+          h('section', { className: 'eng-cat-manage-card eng-cat-manage-persona', 'aria-label': '工程人设' },
+            h(EngPersonaEditor, {})));
+      }
+      var secModel = h('section', { key: 'sec-model', className: 'eng-cat-manage-sec' + (open.model ? ' open' : '') },
+        h('button', {
+          type: 'button', className: 'eng-cat-manage-toggle', 'aria-expanded': open.model ? 'true' : 'false',
+          onClick: function () { toggle('model'); },
+        },
+          h('span', { className: 'eng-cat-manage-caret', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'caret', size: 14 })),
+          h('span', { className: 'eng-cat-manage-txt' },
+            h('span', { className: 'eng-cat-manage-t' }, '模型自动接管'),
+            h('span', { className: 'eng-cat-manage-s' }, '额度/限流耗尽时按列表顺序换下一个模型（含子代理）。'))),
+        open.model ? h('div', { className: 'eng-cat-manage-body' }, h(EngModelChainPanel, { embedded: true })) : null);
+      var secMem = h('section', { key: 'sec-mem', className: 'eng-cat-manage-sec' + (open.mem ? ' open' : '') },
+        h('button', {
+          type: 'button', className: 'eng-cat-manage-toggle', 'aria-expanded': open.mem ? 'true' : 'false',
+          onClick: function () { toggle('mem'); },
+        },
+          h('span', { className: 'eng-cat-manage-caret', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'caret', size: 14 })),
+          h('span', { className: 'eng-cat-manage-txt' },
+            h('span', { className: 'eng-cat-manage-t' }, '内存与并发'),
+            h('span', { className: 'eng-cat-manage-s' }, '并行子代理上限（默认 3）+ 只回收工作集、不杀进程。'))),
+        open.mem ? h('div', { className: 'eng-cat-manage-body' }, h(EngMemGuardPanel, { embedded: true })) : null);
+      return h('div', { className: 'eng-cat-detail eng-cat-manage', 'data-entry': String(e.id || '') },
+        hero,
+        h('div', { className: 'eng-cat-manage-card', role: 'group', 'aria-label': '设计过程优化可更改项' }, secModel, secMem));
+    }
     /**
      * 一条目录的详情（右侧）。
      * entry 为目录条目（含服务端补的 installed/version/path）。
@@ -7573,7 +8616,10 @@ window.__ModuleLoader__.load({
       }, [reloadSeq]);
 
       var data = S.data || {};
-      var entries = Array.isArray(data.entries) ? data.entries : [];
+      var serverEntries = Array.isArray(data.entries) ? data.entries : [];
+      // 【可更改设置项】始终排在最前面：先两项本机可改设置，再是服务端的只读目录。
+      //   不依赖目录端点是否已返回 —— 即使目录还在加载 / 读取失败，这两项也照常可用。
+      var entries = ENG_CATALOG_EDIT.concat(serverEntries);
       var stages = Array.isArray(data.stages) ? data.stages : [];
       var sum = data.summary || {};
       var counts = { all: entries.length, plugin: 0, engine: 0, skill: 0 };
@@ -7581,20 +8627,33 @@ window.__ModuleLoader__.load({
         var ck = String(entries[ci].kind || '');
         if (Object.prototype.hasOwnProperty.call(counts, ck) && ck !== 'all') counts[ck]++;
       }
+      // 服务端只统计了只读目录条目；本页总数 / 引擎数要把前面两项「可更改」设置也算上。
+      var totalCount = entries.length;
+      var installedCount = (Number(sum.installed) || 0) + ENG_CATALOG_EDIT.length;
+      var catalogReady = S.stage === 'ready' && serverEntries.length > 0;
       var needle = String(query == null ? '' : query).trim().toLowerCase();
       var terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
       var visible = entries.filter(function (e) {
         if (filter !== 'all' && String(e.kind || '') !== filter) return false;
         if (!terms.length) return true;
-        var hay = engCatalogHaystack(e);
+        var hay = e && e.editable ? engCatalogEditableHaystack(e) : engCatalogHaystack(e);
         for (var ti = 0; ti < terms.length; ti++) if (hay.indexOf(terms[ti]) < 0) return false;
         return true;
       });
+      // 显示顺序 = 分组顺序（运行时插件 → 引擎与工具链 → 工程技能）；默认选中
+      //   第一个实际显示的行（仍是原来的「工程设计分析」），不因新增可更改项改变默认落点。
+      var ordered = [];
+      for (var og = 0; og < ENG_CATALOG_GROUPS.length; og++) {
+        var okind = ENG_CATALOG_GROUPS[og][0];
+        for (var ov = 0; ov < visible.length; ov++) {
+          if (String(visible[ov].kind) === okind) ordered.push(visible[ov]);
+        }
+      }
       var current = null;
       for (var i = 0; i < visible.length; i++) {
         if (String(visible[i].id) === picked) { current = visible[i]; break; }
       }
-      if (!current && visible.length) current = visible[0];
+      if (!current && ordered.length) current = ordered[0];
       var filtering = filter !== 'all' || terms.length > 0;
       var loading = S.stage === 'loading';
       var subSt = useState(false);
@@ -7644,24 +8703,35 @@ window.__ModuleLoader__.load({
         rows.forEach(function (row) {
           var on = !!(current && String(current.id) === String(row.id));
           var stKey = String(row.status || 'missing');
+          var editable = !!row.editable;
+          // 可更改设置项：名字后面紧跟蓝色「可更改」标，右端是「可改 ›」；
+          // 其余只读条目保持原样（安装状态圆点）。
           listRows.push(h('button', {
             key: 'i-' + row.id, type: 'button',
-            className: 'eng-cat-item' + (on ? ' on' : ''),
+            className: 'eng-cat-item' + (on ? ' on' : '') + (editable ? ' is-editable' : ''),
             'aria-pressed': on ? 'true' : 'false',
             'data-id': String(row.id),
+            'data-editable': editable ? 'true' : undefined,
+            title: editable ? (String(row.name || '') + ' · 可更改：点击在右侧修改') : undefined,
             onClick: function () { pickEntry(row.id); },
           },
-            h('span', { className: 'eng-cat-ico ' + String(row.kind || 'plugin') }, h(EngCatalogGlyph, { kind: row.kind, size: 17 })),
+            h('span', { className: 'eng-cat-ico ' + String(row.kind || 'plugin') }, h(EngCatalogGlyph, { kind: engCatalogEntryGlyphName(row), size: 17 })),
             h('span', { className: 'eng-cat-txt' },
-              h('span', { className: 'eng-cat-name' }, String(row.name || row.id)),
+              editable
+                ? h('span', { className: 'eng-cat-name-wrap' },
+                    h('span', { className: 'eng-cat-name' }, String(row.name || row.id)),
+                    h(EngCatalogEditableTag, {}))
+                : h('span', { className: 'eng-cat-name' }, String(row.name || row.id)),
               h('span', { className: 'eng-cat-sub' }, String(row.summary || ''))),
             h('span', { className: 'eng-cat-item-end' },
-              h('span', {
-                className: 'eng-cat-dot ' + stKey,
-                role: 'img',
-                'aria-label': '安装状态：' + (ENG_CATALOG_STATUS[stKey] || stKey),
-                title: ENG_CATALOG_STATUS[stKey] || stKey,
-              }))));
+              editable
+                ? h('span', { className: 'eng-cat-item-end-edit', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'caret', size: 13 }))
+                : h('span', {
+                    className: 'eng-cat-dot ' + stKey,
+                    role: 'img',
+                    'aria-label': '安装状态：' + (ENG_CATALOG_STATUS[stKey] || stKey),
+                    title: ENG_CATALOG_STATUS[stKey] || stKey,
+                  }))));
           // 「工程设计分析」的子目录：专家卡（点击后在右侧打开专家卡目录）
           if (String(row.id) === 'seven-stage') {
             var subOn = !!(current && String(current.id) === 'seven-stage' && subOpen);
@@ -7691,18 +8761,20 @@ window.__ModuleLoader__.load({
           h('h1', { className: 'eng-cat-hd-t' }, '工程模型插件'),
           h('p', { className: 'eng-cat-hd-s' },
             '工程模式随附的插件、引擎与技能：看它做什么、在哪一步起作用、守哪道门。'),
-          S.stage === 'ready'
-            ? h('div', { className: 'eng-cat-hd-b', 'aria-label': '目录概览' },
-                h('span', { className: 'eng-cat-kpi total' }, '共 ', h('b', null, String(sum.total || entries.length)), ' 项'),
-                h('span', { className: 'eng-cat-kpi installed' },
-                  h('span', { className: 'eng-cat-dot installed', 'aria-hidden': true }), '已安装 ', h('b', null, String(sum.installed || 0))),
-                sum.source
-                  ? h('span', { className: 'eng-cat-kpi source' },
-                      h('span', { className: 'eng-cat-dot source', 'aria-hidden': true }), '仅在仓库 ', h('b', null, String(sum.source))) : null,
-                sum.missing
-                  ? h('span', { className: 'eng-cat-kpi missing' },
-                      h('span', { className: 'eng-cat-dot missing', 'aria-hidden': true }), '未找到 ', h('b', null, String(sum.missing))) : null)
-            : null),
+          h('div', { className: 'eng-cat-hd-b', 'aria-label': '目录概览' },
+            h('span', { className: 'eng-cat-kpi total' }, '共 ', h('b', null, String(catalogReady ? totalCount : entries.length)), ' 项'),
+            catalogReady
+              ? h('span', { className: 'eng-cat-kpi installed' },
+                  h('span', { className: 'eng-cat-dot installed', 'aria-hidden': true }), '已安装 ', h('b', null, String(installedCount)))
+              : null,
+            h('span', { className: 'eng-cat-kpi editable', title: '设计过程优化、工程人设可直接在这里修改' }, '可更改 ', h('b', null, String(ENG_CATALOG_EDIT.length))),
+            catalogReady && sum.source
+              ? h('span', { className: 'eng-cat-kpi source' },
+                  h('span', { className: 'eng-cat-dot source', 'aria-hidden': true }), '仅在仓库 ', h('b', null, String(sum.source))) : null,
+            catalogReady && sum.missing
+              ? h('span', { className: 'eng-cat-kpi missing' },
+                  h('span', { className: 'eng-cat-dot missing', 'aria-hidden': true }), '未找到 ', h('b', null, String(sum.missing))) : null),
+        ),
         h('div', { className: 'eng-cat-top-actions' },
           h('button', {
             type: 'button', className: 'eng-cat-refresh', disabled: loading,
@@ -7713,7 +8785,7 @@ window.__ModuleLoader__.load({
             h('span', null, loading && S.data ? '刷新中…' : '刷新'))));
 
       /* 工具栏：只在有数据时显示。计数始终来自完整目录（不是过滤后的）。 */
-      var toolbar = S.stage === 'ready' && entries.length
+      var toolbar = entries.length
         ? h('div', { className: 'eng-cat-toolbar' },
             h('div', { className: 'eng-cat-tabs', role: 'group', 'aria-label': '按类型筛选' },
               ENG_CATALOG_FILTERS.map(function (f) {
@@ -7745,14 +8817,29 @@ window.__ModuleLoader__.load({
                 : null))
         : null;
 
-      var body = null;
+      /* 目录主体：左栏始终有内容 —— 最上面两项「可更改」设置先列；服务端只读目录
+         的加载 / 失败 / 空态只在下方对应位置说明，绝不因为端点未就绪就整页空白。 */
+      var listHead = h('div', { className: 'eng-cat-list-head' },
+        h('span', { className: 'eng-cat-list-title' }, '目录'),
+        h('span', { className: 'eng-cat-list-meta', 'aria-live': 'polite' },
+          filtering ? '筛选 ' + visible.length + ' / ' + entries.length + ' 项' : entries.length + ' 项'));
+      var listInner = visible.length
+        ? listRows
+        : h('div', { className: 'eng-cat-noresult' },
+            h('span', { className: 'eng-cat-noresult-ico' }, h(EngCatalogIcon, { name: 'search', size: 18 })),
+            h('span', { className: 'eng-cat-noresult-t' }, '没有匹配的条目'),
+            h('span', { className: 'eng-cat-noresult-s' }, '换个关键词，或清空筛选后重试'),
+            h('button', { type: 'button', className: 'eng-cat-linkbtn', onClick: resetFilters }, '清空筛选'));
+      // 状态说明条：仅在服务端只读目录尚未就绪时显示在列表下方 / 右栏。
+      var notice = null;
+      var stateBox = null;
       if (S.stage === 'loading') {
-        body = h('div', { className: 'eng-cat-state eng-cat-state-loading', role: 'status', 'aria-live': 'polite' },
+        stateBox = h('div', { className: 'eng-cat-state eng-cat-state-loading', role: 'status', 'aria-live': 'polite' },
           h('span', { className: 'eng-cat-state-ico' }, h('span', { className: 'eng-cat-spinner', 'aria-hidden': true })),
           h('p', { className: 'eng-cat-state-title' }, S.data ? '正在刷新工程插件目录…' : '正在读取工程插件目录…'),
           h('p', { className: 'eng-cat-state-text' }, '从宿主读取真实安装状态与版本号，请稍候。'));
       } else if (S.stage === 'failed') {
-        body = h('div', { className: 'eng-cat-state eng-cat-state-error', role: 'alert' },
+        stateBox = h('div', { className: 'eng-cat-state eng-cat-state-error', role: 'alert' },
           h('span', { className: 'eng-cat-state-ico' }, h(EngCatalogIcon, { name: 'layers', size: 22 })),
           h('p', { className: 'eng-cat-state-title' }, '工程插件目录读取失败'),
           h('p', { className: 'eng-cat-state-text' },
@@ -7761,41 +8848,48 @@ window.__ModuleLoader__.load({
               : '工程插件目录读取失败：' + (S.err || '未知原因')),
           h('button', { type: 'button', className: 'eng-cat-state-btn', onClick: function () { bump(function (n) { return n + 1; }); } },
             h(EngCatalogIcon, { name: 'refresh', size: 14 }), '重新读取'));
-      } else if (entries.length === 0) {
-        body = h('div', { className: 'eng-cat-state', role: 'status' },
+      } else if (serverEntries.length === 0) {
+        stateBox = h('div', { className: 'eng-cat-state', role: 'status' },
           h('span', { className: 'eng-cat-state-ico' }, h(EngCatalogIcon, { name: 'inbox', size: 22 })),
           h('p', { className: 'eng-cat-state-title' }, '目录是空的'),
           h('p', { className: 'eng-cat-state-text' }, '宿主返回了 0 条 —— 这是空目录，而不是读取失败。'));
-      } else {
-        var listHead = h('div', { className: 'eng-cat-list-head' },
-          h('span', { className: 'eng-cat-list-title' }, '目录'),
-          h('span', { className: 'eng-cat-list-meta', 'aria-live': 'polite' },
-            filtering ? '筛选 ' + visible.length + ' / ' + entries.length + ' 项' : entries.length + ' 项'));
-        var listInner = visible.length
-          ? listRows
-          : h('div', { className: 'eng-cat-noresult' },
-              h('span', { className: 'eng-cat-noresult-ico' }, h(EngCatalogIcon, { name: 'search', size: 18 })),
-              h('span', { className: 'eng-cat-noresult-t' }, '没有匹配的条目'),
-              h('span', { className: 'eng-cat-noresult-s' }, '换个关键词，或清空筛选后重试'),
-              h('button', { type: 'button', className: 'eng-cat-linkbtn', onClick: resetFilters }, '清空筛选'));
-        body = h('div', { className: 'eng-cat-main' },
-          h('div', { className: 'eng-cat-list-panel' },
-            listHead,
-            h('div', { className: 'eng-cat-list', role: 'group', 'aria-label': '工程模式插件目录', ref: listRef }, listInner)),
-          h('div', { className: 'eng-cat-detail-wrap' + (subOpen && current && String(current.id) === 'seven-stage' ? ' is-cards' : ''), ref: detailRef },
-            subOpen && current && String(current.id) === 'seven-stage'
-              ? h(EngExpertCards, { active: true, onBack: function () { setSubOpen(false); } })
-              : h(React.Fragment, null,
-                  (current && String(current.id) === 'seven-stage')
-                    ? h('button', { type: 'button', className: 'eng-cat-subdir-card', onClick: function () { setSubOpen(true); } },
-                        h('span', { className: 'eng-cat-subdir-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'book', size: 18 })),
-                        h('span', { className: 'eng-cat-subdir-txt' },
-                          h('span', { className: 'eng-cat-subdir-t' }, '子目录 · 专家卡'),
-                          h('span', { className: 'eng-cat-subdir-s' }, '7,781 张七卷专家卡：按分类总表检索，右侧直接读原文；文字可改、可归档、可恢复。')),
-                        h('span', { className: 'eng-cat-subdir-go', 'aria-hidden': true }, '打开 ', h(EngCatalogIcon, { name: 'right', size: 13 })))
-                    : null,
-                  h(EngCatalogDetail, { entry: current, stages: stages, copiedKey: copiedKey, onCopy: onCopy }))));
       }
+      var editableNotice = function () {
+        if (S.stage === 'ready' && serverEntries.length > 0) return null;
+        var text = S.stage === 'failed'
+          ? '只读插件目录暂时读取失败，上方「可更改」设置项仍可正常使用；点右上角「刷新」重试。'
+          : (S.stage === 'loading' ? '正在读取只读插件目录…「可更改」设置项已可用。' : '只读插件目录为空（宿主返回 0 条）；「可更改」设置项不受影响。');
+        return h('div', { className: 'eng-cat-list-note' + (S.stage === 'loading' ? ' loading' : ''), role: 'status' },
+          S.stage === 'loading' ? h('span', { className: 'eng-cat-spinner', 'aria-hidden': true }) : h(EngCatalogIcon, { name: 'layers', size: 13 }),
+          h('span', null, text));
+      };
+      var isEditableCurrent = !!(current && current.editable);
+      var detailNode;
+      if (isEditableCurrent) {
+        detailNode = h(EngCatalogEditableDetail, { key: 'edit-' + String(current.id), entry: current });
+      } else if (subOpen && current && String(current.id) === 'seven-stage') {
+        detailNode = h(EngExpertCards, { active: true, onBack: function () { setSubOpen(false); } });
+      } else if (current) {
+        detailNode = h(React.Fragment, null,
+          String(current.id) === 'seven-stage'
+            ? h('button', { type: 'button', className: 'eng-cat-subdir-card', onClick: function () { setSubOpen(true); } },
+                h('span', { className: 'eng-cat-subdir-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'book', size: 18 })),
+                h('span', { className: 'eng-cat-subdir-txt' },
+                  h('span', { className: 'eng-cat-subdir-t' }, '子目录 · 专家卡'),
+                  h('span', { className: 'eng-cat-subdir-s' }, '7,781 张七卷专家卡：按分类总表检索，右侧直接读原文；文字可改、可归档、可恢复。')),
+                h('span', { className: 'eng-cat-subdir-go', 'aria-hidden': true }, '打开 ', h(EngCatalogIcon, { name: 'right', size: 13 })))
+            : null,
+          h(EngCatalogDetail, { entry: current, stages: stages, copiedKey: copiedKey, onCopy: onCopy }));
+      } else {
+        detailNode = stateBox || h(EngCatalogDetail, { entry: null, stages: stages });
+      }
+      var body = h('div', { className: 'eng-cat-main' },
+        h('div', { className: 'eng-cat-list-panel' },
+          listHead,
+          h('div', { className: 'eng-cat-list', role: 'group', 'aria-label': '工程模式插件目录', ref: listRef }, listInner),
+          editableNotice()),
+        h('div', { className: 'eng-cat-detail-wrap' + ((subOpen && current && String(current.id) === 'seven-stage') ? ' is-cards' : ''), ref: detailRef },
+          detailNode));
 
       return h('div', { className: 'eng-cat' },
         h('div', { className: 'eng-cat-shell' + (subOpen && current && String(current.id) === 'seven-stage' ? ' is-cards' : '') },
@@ -8432,7 +9526,319 @@ window.__ModuleLoader__.load({
      *   · 性能：列表每页 30 张；浏览器只保留当前页与当前卡文字。
      * ⚠️ hooks 全部写在早退之前，数量恒定（旧测试会真跑首渲染）。
      */
+    function EnterpriseCard(props) {
+      var sd=props.source,info=sd.standard||{lock:'当前宿主未提供企标分类。'},applied=info.card;
+      var ref=useRef(null),upload=useRef(null),busy=useState(false),error=useState(''),checked=useState(false);
+      var help=props.mode==='help',initial={id:sd.id,field:info.candidate,issuer:'本企业',title:sd.title,text:'',
+        doc:'',version:'',clause:'',scope:'',until:'',evidence:'',change:''};
+      var form=useState(applied||initial),v=form[0];
+      var lock=info.lock || (sd.draft&&sd.draft.archivedAt?'此卡已归档，请先恢复。':'');
+      useEffect(function(){
+        var node=ref.current;
+        if(node&&!node.open)node.showModal();
+        return function(){if(node&&node.open)node.close();};
+      },[]);
+      function change(next){form[1](next);checked[1](false);error[1]('');}
+      function field(key,label,placeholder){
+        return h('label',{key:key},label,h('input',{type:key==='until'?'date':'text',value:v[key],placeholder:placeholder||'',
+          maxLength:key==='change'?1500:300,onChange:function(e){change(Object.assign({},v,{[key]:e.target.value}));}}));
+      }
+      function btn(label,click,css,disabled){return h('button',{type:'button',className:css||'',disabled:busy[0]||disabled,onClick:click},label);}
+      function ingest(e){
+        var f=e.target.files[0];e.target.value='';
+        if(!f)return;
+        if(f.size>600000)return error[1]('文件过大，请导入单张卡。');
+        busy[1](true);checked[1](false);
+        f.text().then(function(raw){
+          raw=raw.replace(/^\uFEFF/,'');
+          var doc=/\.json$/i.test(f.name)?JSON.parse(raw):{text:raw};
+          if(!doc || typeof doc.text!=='string'||!doc.text.trim()||doc.text.length>48000||doc.text.includes('\0'))
+            throw Error('请提供 UTF-8 单卡正文，最多 48,000 字。JSON 的正文字段为 text。');
+          if(doc.id&&doc.id!==sd.id)throw Error('文件卡号 '+String(doc.id)+' 与当前卡 '+sd.id+' 不同，请切换到对应卡。');
+          if(doc.field&&doc.field!==info.candidate)throw Error('文件的可改项与当前卡不一致。');
+          if(doc.issuer&&doc.issuer!=='本企业')throw Error('外厂标准须先由本企业核验采用。');
+          var next=Object.assign({},initial);
+          Object.keys(next).forEach(function(k){if(typeof doc[k]==='string'&&k!=='id'&&k!=='field')next[k]=doc[k];});
+          change(next);
+        }).catch(function(err){error[1]('导入失败。'+err.message);}).finally(function(){busy[1](false);});
+      }
+      function download(){
+        var a=document.createElement('a');
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(applied||Object.assign({},initial,{text:sd.text}),null,2)],{type:'application/json'}));
+        a.download=sd.id+(applied?'-企业卡':'-企业卡模板')+'.json';a.click();
+        setTimeout(function(){URL.revokeObjectURL(a.href);},1500);
+      }
+      function save(revert){
+        if(revert&&!window.confirm('撤销 '+sd.id+' 的企业版，恢复此前使用的卡片？相关分析需要重新核对。'))return;
+        busy[1](true);
+        engCardsPost({action:revert?'enterprise-reset':'enterprise-apply',id:sd.id,baseRevision:info.revision,
+          card:revert?undefined:v,confirmed:checked[0]}).then(function(r){
+            busy[1](false);
+            if(!r.ok){error[1](r.error);return;}
+            props.done(revert?'已撤销企业版，恢复原有卡片':'已替换工作卡，工程采用前将核对适用性');
+          });
+      }
+      var old=sd.draft&&sd.draft.hasText?'原有草稿':'原卡正文';
+      return h('dialog',{className:'eng-standard',ref:ref,'aria-label':help?'企业卡说明':'替换企业卡',
+        onCancel:function(e){e.preventDefault();if(!busy[0])props.close();}},
+        h('div',{className:'es-row es-bar'},h('b',null,help?'企业卡怎么用？':'替换企业卡'),h('span',{className:'es-key'},sd.id),btn('关闭',props.close)),
+        h('div',{className:'es-body'},
+          h('div',{className:'es-note'},
+            h('span',{className:'es-key'},'变更范围'),h('strong',null,(info.decision||'待核')+
+              (lock?'':info.routed?' · 命中设计题后需确认采用':' · 仅替换资料库工作卡，尚未接入自动派题')),
+            h('span',{className:'es-key'},'可以改'),h('span',null,info.lock?'暂不可改':info.candidate),
+            h('span',{className:'es-key'},'必须保留'),h('span',null,info.retain||'原卡与原标准'),
+            h('span',{className:'es-key'},'核对要求'),h('span',null,[info.review,info.enterprise_context].filter(Boolean).join(' · ')),
+            h('span',{className:'es-key'},'来源线索'),h('span',null,(info.codes||[]).join('、')||(info.sources||[]).join('、')||'无明确编号，需另核'),
+            h('span',{className:'es-key'},'下游候选'),h('span',null,(info.consumers||[]).join('、')||'根据任务依赖核对')),
+          lock?h('div',{className:'es-warning'},lock):null,
+          info.expired?h('div',{className:'es-warning'},'企业版已过期，请更新或撤销。'):null,
+          help?h('div',null,
+            h('strong',null,'拿到同事的卡片后'),
+            h('p',null,'选中对应卡号，点“替换企业卡”。可导入 JSON、Markdown 或 TXT，也能直接粘贴。下载模板后保留卡号和可改项，JSON 里用 text 存正文。'),
+            h('strong',null,'哪些内容会生效？'),
+            h('p',null,'工作副本展示导入的全文。仅已接入选卡规则的设计题会收到相应企业卡，采用范围限上方可改项。正文不能改变公式、实测值、角色权限或审批步骤。普通编辑只改展示草稿。'),
+            h('strong',null,'怎样撤回？'),
+            h('p',null,'点“管理企业卡”再点“撤销企业版”。原卡和已有草稿保留。改版后受影响任务要重算，旧签核不能继续登记。')):null,
+          !help&&!lock?h(React.Fragment,null,
+            h('div',{className:'es-row'},btn('选择卡片文件',function(){upload.current.click();},'es-go'),
+              h('input',{hidden:true,style:{display:'none'},ref:upload,type:'file',accept:'.json,.md,.txt,.markdown',onChange:ingest}),
+              btn(applied?'导出企业卡':'下载当前卡模板',download),h('small',null,'支持 JSON、MD、TXT，或直接粘贴正文')),
+            h('div',{className:'es-pair'},h('div',null,old,h('pre',null,sd.text)),
+              h('label',null,'企业卡正文',h('textarea',{value:v.text,maxLength:48000,placeholder:'在这里粘贴同事提供的单张卡片',
+                onChange:function(e){change(Object.assign({},v,{text:e.target.value}));}}))),
+            applied?h('small',null,'当前企业版 · '+applied.doc+' / '+applied.version+' · '+applied.change):null,
+            field('change','本次变更值或规则',sd.id==='V2-H01-003'?'优先模数，例如 2.5, 2，单位 mm':info.candidate),
+            h('div',{className:'es-fields'},field('title','工作卡标题'),field('doc','企业文件号'),field('version','版次'),
+              field('clause','条款'),field('scope','适用对象'),field('until','有效期至')),
+            field('evidence','审批凭据','已批准文件的记录号或可核验位置'),
+            h('label',null,h('input',{type:'checkbox',checked:checked[0],onChange:function(e){checked[1](e.target.checked);}}),
+              ' 我已核对本企业采用依据、适用范围、强制要求和合同，确认仅在可改范围内替换。')):null),
+        h('div',{className:'es-row es-bar es-actions'},
+          error[0]?h('span',{role:'alert',className:'es-warning',style:{flex:1}},error[0]):null,
+          applied&&!help?btn('撤销企业版',function(){save(true);}):null,
+          help&&!lock?btn(applied?'管理企业卡':'替换企业卡',props.open,'es-go'):null,
+          !help&&!lock?btn(busy[0]?'处理中…':'确认替换',function(){save(false);},'es-go',!checked[0]||!v.text.trim()):null));
+    }
+    function saveCardJSON(name,value){
+      var a=document.createElement('a');
+      a.download=name;
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
+      a.click();
+      setTimeout(function(){URL.revokeObjectURL(a.href);},10000);
+    }
+
+    async function readCompanyFiles(files,common){
+      var index=await engCardsFetch(ENG_CARDS_URL+'?action=enterprise-map');
+      if(!index.ok||!index.items)throw Error(index.error||'请重启桌面端，加载批量接口');
+      var ids=new Map(), titles=new Map(), rows=[], seen=new Map();
+      index.items.forEach(function(r){
+        ids.set(r.id.toUpperCase(),r);
+        titles.set(r.title,titles.has(r.title)?null:r);
+      });
+      function hints(s){
+        var found=[];
+        (s.toUpperCase().match(/[A-Z0-9]+(?:-[A-Z0-9]+)+/g)||[]).forEach(function(token){
+          if(ids.has(token)){found.push(token);return;}
+          var words=token.split('-');
+          for(var i=0;i<words.length-1;i++){
+            for(var j=Math.min(words.length,i+5);j>i+1;j--){
+              var k=words.slice(i,j).join('-');
+              if(ids.has(k)){found.push(k);break;}
+            }
+          }
+        });
+        return found;
+      }
+      for(const file of files){
+        var path=file.webkitRelativePath||file.name, stem=file.name.replace(/\.[^.]+$/,'');
+        function add(data,defaults,source,heading){
+          var row={source:source};
+          rows.push(row);
+          try{
+            if(!data||typeof data!=='object'||Array.isArray(data))throw Error('需要卡片对象');
+            var keys=new Set(hints(stem).concat(hints(heading||'')));
+            if(titles.get(stem))keys.add(titles.get(stem).id.toUpperCase());
+            if(titles.get(data.title))keys.add(titles.get(data.title).id.toUpperCase());
+            if(data.id!=null){
+              if(typeof data.id!=='string'||!ids.has(data.id.trim().toUpperCase()))throw Error('未收录的卡号 '+data.id);
+              keys.add(data.id.trim().toUpperCase());
+            }
+            if(keys.size>1)throw Error('卡号冲突 '+Array.from(keys).join('、'));
+            var target=ids.get(Array.from(keys)[0]);
+            if(!target)throw Error('无法唯一匹配，请在文件名或卡片中标注卡号');
+            row.id=target.id;
+            row.title=target.title;
+            if(target.lock)throw Error(target.lock);
+            if(seen.has(row.id)){
+              seen.get(row.id).error='同批卡号重复，未采用';
+              throw Error('同批卡号重复，未采用');
+            }
+            seen.set(row.id,row);
+            var card={id:row.id,title:target.title,field:target.field,issuer:'本企业',...defaults,...data};
+            card.id=row.id;
+            if(card.decision!=null&&card.decision!==target.decision)throw Error('可改类别已变，请更新模板');
+            delete card.decision; delete card.retain; delete card.codes;
+            Object.keys(common).forEach(function(k){if(card[k]==null||card[k]==='')card[k]=common[k];});
+            var labels={doc:'企业文件号',version:'版本',clause:'条款',scope:'适用对象',until:'有效期',evidence:'审批凭据',text:'正文 text',change:'变更值 change',title:'标题'};
+            var missing=Object.keys(labels).filter(function(k){return typeof card[k]!=='string'||!card[k].trim();});
+            if(missing.length)throw Error('缺少或格式错误 · '+missing.map(function(k){return labels[k];}).join('、'));
+            row.decision=target.decision;
+            row.routed=target.routed;
+            row.card=card;
+          }catch(e){row.error=e.message;}
+        }
+        try{
+          if(!/\.(jsonl?|md|txt)$/i.test(file.name))throw Error('不支持此格式');
+          if(file.size>32*1024*1024)throw Error('单个文件超过 32 MB，请拆分');
+          var raw=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).trim();
+          if(!raw)throw Error('空文件');
+          if(/\.jsonl$/i.test(file.name)){
+            raw.split(/\r?\n/).forEach(function(line,i){
+              if(!line.trim())return;
+              try{add(JSON.parse(line),{},path+' L'+(i+1));}
+              catch(e){rows.push({source:path+' L'+(i+1),error:e.message});}
+            });
+          }else if(/\.json$/i.test(file.name)){
+            var pack=JSON.parse(raw), many=Array.isArray(pack)||Array.isArray(pack?.cards);
+            var list=Array.isArray(pack)?pack:many?pack.cards:[pack], defaults=pack?.defaults||{};
+            if(many&&Object.keys(defaults).some(function(k){return !Object.hasOwn(common,k)&&k!=='issuer';}))throw Error('公共字段仅允许文件资料与签发方');
+            var before=rows.length;
+            list.forEach(function(c,i){
+              if(many&&c?.text===''&&c.change==='')return;
+              add(c,many?defaults:{},many?path+' #'+(i+1):path);
+            });
+            if(rows.length===before)throw Error('没有已填写的卡片');
+          }else{
+            if(raw.length>48000)throw Error('单卡正文最多 48,000 字，请按卡拆分');
+            var first=raw.split('\n',1)[0], change=raw.match(/^[ \t]*变更值[：:][ \t]*(.+)$/m);
+            var headings=raw.match(/^#{1,6}\s+[^\r\n]+/gm)||[];
+            if(headings.some(function(line){return line!==first&&hints(line).length;}))throw Error('发现其他卡号标题，请按卡拆分');
+            if(!change&&raw.length>1500)throw Error('长正文请单列一行「变更值：…」');
+            add({text:raw,change:change?change[1].trim():raw},{},path,first);
+          }
+        }catch(e){rows.push({source:path,error:e.message});}
+      }
+      return rows;
+    }
+
+    // 同一批先全量查重，再按宿主请求体上限分段。每张卡独立结算。
+    async function runCompanyBatch(rows,apply,progress){
+      var pending=rows.filter(function(r){return !r.error&&(!apply||r.selected);});
+      for(var i=0;i<pending.length;){
+        var start=i, items=[], bytes=0;
+        while(i<pending.length&&items.length<100){
+          var r=pending[i], item={card:r.card,baseRevision:r.baseRevision};
+          var size=new Blob([JSON.stringify(item)]).size;
+          if(size>1800000){
+            if(items.length)break;
+            r.error='卡片超过传输上限';i++;start=i;continue;
+          }
+          if(bytes+size>1800000)break;
+          items.push(item);bytes+=size;i++;
+        }
+        if(!items.length)continue;
+        progress((apply?'正在替换 ':'正在检查 ')+i+' / '+pending.length);
+        var reply=await engCardsPost({action:apply?'enterprise-batch':'enterprise-preview',confirmed:apply,items:items});
+        if(!reply.ok||reply.results?.length!==items.length){
+          pending.slice(start).forEach(function(row,k){
+            row.error=k>=items.length?'未提交':(reply.error||'未收到完整回执')+(apply?'，请重新检查写入状态':'');
+          });
+          break;
+        }
+        reply.results.forEach(function(result,k){
+          var row=pending[start+k];
+          if(!result.ok||result.id!==row.id)row.error=result.error||'返回卡号不匹配';
+          else if(apply){row.applied=!result.unchanged;row.unchanged=result.unchanged;}
+          else{
+            row.previous=result.previous;row.baseRevision=result.baseRevision;
+            row.unchanged=result.unchanged;row.selected=!result.unchanged;
+          }
+        });
+      }
+      return rows;
+    }
+
+    function EnterpriseBatch(props){
+      var dialog=useRef(null), folder=useRef(null), picker=useRef(null);
+      var [files,setFiles]=useState([]),[rows,setRows]=useState([]),[page,setPage]=useState(0);
+      var [busy,setBusy]=useState(''),[error,setError]=useState(''),[done,setDone]=useState(false);
+      var [confirm,setConfirm]=useState(false),[onlyIssues,setIssues]=useState(false);
+      var fields={doc:'企业文件号',version:'版本',clause:'条款',scope:'适用对象',until:'有效期至',evidence:'审批凭据'};
+      var [common,setCommon]=useState({doc:'',version:'',clause:'',scope:'',until:'',evidence:''});
+      useEffect(function(){folder.current.setAttribute('webkitdirectory','');dialog.current.showModal();},[]);
+      function reset(){
+        setRows([]);setPage(0);setConfirm(false);setDone(false);setIssues(false);setError('');
+      }
+      function choose(e){
+        if(!e.target.files.length)return;
+        reset();setFiles(Array.from(e.target.files));e.target.value='';
+      }
+      async function run(apply){
+        if(busy||(apply&&(!confirm||!selected||done)))return;
+        if(!apply)reset();
+        setBusy('正在读取…');
+        try{
+          var data=apply?rows.map(function(r){return {...r};}):await readCompanyFiles(files,common);
+          setRows(await runCompanyBatch(data,apply,setBusy));
+          setDone(apply);setPage(0);setIssues(false);
+        }catch(e){setError(e.message);}
+        finally{if(apply)props.reload();setBusy('');setConfirm(false);}
+      }
+      var issues=rows.filter(function(r){return r.error;});
+      var ready=rows.filter(function(r){return !r.error&&!r.unchanged;});
+      var selected=ready.filter(function(r){return r.selected;}).length;
+      var visible=onlyIssues?issues:rows;
+      function btn(name,click,disabled,primary){
+        return h('button',{type:'button',disabled:!!busy||disabled,onClick:click,className:primary?'es-go':''},name);
+      }
+      function toggle(target,value){
+        setConfirm(false);
+        setRows(rows.map(function(r){return (!target||r===target)&&!r.error&&!r.unchanged?{...r,selected:value}:r;}));
+      }
+      return h('dialog',{className:'eng-standard',ref:dialog,'aria-label':'批量替换企业卡',
+        onCancel:function(e){e.preventDefault();if(!busy)props.close();}},
+        h('div',{className:'es-row es-bar'},h('b',null,'批量替换企业卡'),btn('关闭',props.close)),
+        h('div',{className:'es-body'},
+          h('div',null,'可选整个文件夹（含子目录）或多个文件。支持 UTF-8 的 JSON、JSONL、MD、TXT。按卡号或唯一同名标题匹配，重复和冲突项跳过。'),
+          h('details',null,h('summary',null,'如何准备文件？'),
+            '层级 → 企业可替换的标准卡 → 导出筛选清单。填写 change（变更值）和 text（正文），未填的模板行自动跳过。JSON 支持单卡、数组或模板包，JSONL 每行一卡。MD / TXT 每个文件一张，文件名或首行写卡号，长正文请单列「变更值：…」，短文未注明时采用全文。只更新企业工作副本，未接入分析流程的卡仅入库。'),
+          h('input',{type:'file',ref:folder,multiple:true,onChange:choose,style:{display:'none'}}),
+          h('input',{type:'file',ref:picker,multiple:true,accept:'.md,.txt,.json,.jsonl',onChange:choose,style:{display:'none'}}),
+          h('div',{className:'es-row'},btn('选择文件夹',function(){folder.current.click();}),btn('选择多个文件',function(){picker.current.click();}),
+            files.length?'已选 '+files.length+' 个文件':'尚未选择文件'),
+          h('details',{open:!rows.length},h('summary',null,'共用资料 · 仅补空项，已填内容优先'),
+            h('div',{className:'es-fields'},Object.keys(fields).map(function(k){
+              return h('label',{key:k},fields[k],h('input',{type:k==='until'?'date':'text',disabled:!!busy,value:common[k],maxLength:300,
+                onChange:function(e){reset();setCommon({...common,[k]:e.target.value});}}));
+            }))),
+          h('div',{className:'es-row'},btn('检查匹配',function(){run(false);},!files.length,!rows.length),
+            h('span',{role:'status'},busy||(rows.length?'共 '+rows.length+' 项 · '+(done?'已替换 '+rows.filter(function(r){return r.applied;}).length:'可采用 '+ready.length)+' · 未变化 '+(rows.length-ready.length-issues.length)+' · 异常 '+issues.length:''))),
+          error?h('div',{role:'alert',className:'es-warning'},error):null,
+          rows.length?h('div',{className:'es-row'},
+            !done?btn(selected===ready.length?'取消全选':'全选可用项',function(){toggle(null,selected!==ready.length);},!ready.length):null,
+            issues.length?btn(onlyIssues?'显示全部':'只看异常',function(){setIssues(!onlyIssues);setPage(0);}):null,
+            btn('下载处理结果',function(){saveCardJSON('企业卡处理结果.json',rows);}),
+            visible.length>25?h('div',{className:'es-row'},btn('上一页',function(){setPage(page-1);},page===0),page+1+' / '+Math.ceil(visible.length/25),
+              btn('下一页',function(){setPage(page+1);},(page+1)*25>=visible.length)):null):null,
+          h('div',null,visible.slice(page*25,page*25+25).map(function(r,i){
+            var c=r.card;
+            return h('div',{className:'es-result',key:page+'-'+i+'-'+r.source},
+              h('label',null,!done&&!r.error&&!r.unchanged?h('input',{type:'checkbox',disabled:!!busy,checked:!!r.selected,onChange:function(e){toggle(r,e.target.checked);}}):null,
+                h('strong',{className:r.error?'es-warning':'es-key'},r.error|| (r.applied?'已替换':r.unchanged?'未变化':done?'未勾选':'可采用')),' · ',r.source),
+              r.id?h('small',null,r.id,' ',r.title):null,
+              c&&!r.error?h('div',null,r.decision,' · ',String(c.field),r.routed?' · 分析已接入':' · 仅入库',
+                h('small',null,r.previous?r.previous.doc+' '+r.previous.version+' · '+r.previous.change:'原卡',' → ',c.doc,' ',c.version,' · ',c.change),
+                h('details',null,h('summary',null,'查看正文与凭据'),h('small',null,c.clause,' · ',c.scope,' · ',c.evidence,' · 有效至 ',c.until,'\n',c.text))):null);
+          }))),
+        !done&&ready.length?h('div',{className:'es-row es-bar es-actions'},
+          h('label',null,h('input',{type:'checkbox',checked:confirm,disabled:!!busy||!selected,onChange:function(e){setConfirm(e.target.checked);}}),' 已核对本企业审批、适用要求、合同和变更范围'),
+          btn('确认替换 '+selected+' 张',function(){run(true);},!confirm||!selected,true)):null);
+    }
+
     function EngExpertCards(props) {
+      var enterpriseMode=useState(null);
+      var batch=useState(false), group=useState(''), listQuery=useRef('');
       var listSt = useState({ stage: 'loading', data: null, err: '', code: '', hint: '' });
       var LS = listSt[0];
       var setLS = listSt[1];
@@ -8524,6 +9930,7 @@ window.__ModuleLoader__.load({
         if (dq) params.push('q=' + encodeURIComponent(dq));
         if (vol) params.push('vol=' + encodeURIComponent(vol));
         if (layer) params.push('layer=' + encodeURIComponent(layer));
+        if (layer==='enterprise' && group[0]) params.push('scope='+encodeURIComponent(group[0]));
         if (domain) params.push('domain=' + encodeURIComponent(domain));
         if (kind) params.push('kind=' + encodeURIComponent(kind));
         if (force) params.push('force=' + encodeURIComponent(force));
@@ -8535,10 +9942,11 @@ window.__ModuleLoader__.load({
             setLS({ stage: 'failed', data: null, err: (j && j.error) || '专家卡索引不可用', code: (j && j.code) || '', hint: (j && j.hint) || '' });
             return;
           }
+          listQuery.current=ENG_CARDS_URL+'?'+params.join('&');
           setLS({ stage: 'ready', data: j, err: '', code: '', hint: '' });
         });
         return undefined;
-      }, [active, reload, page, dq, vol, layer, domain, kind, force, status, sort]);
+      }, [active, reload, page, dq, vol, layer, group[0], domain, kind, force, status, sort]);
 
       var listData = LS.data || null;
       var items = listData && Array.isArray(listData.items) ? listData.items : [];
@@ -8582,13 +9990,26 @@ window.__ModuleLoader__.load({
       var quickSearch = function (term) { setQuery(term); setDq(term); setPage(0); setPicked(''); };
       var makeSelect = function (setter) { return function (ev) { setter(String((ev && ev.target && ev.target.value) || '')); setPage(0); setPicked(''); }; };
       var onVol = makeSelect(setVol);
-      var onLayer = makeSelect(setLayer);
+      var onLayer = function(e){
+        group[1]('');
+        if(e.target.value==='enterprise')setStatus('active');
+        makeSelect(setLayer)(e);
+      };
+      var downloadCards=async function(){
+        var j=await engCardsFetch(listQuery.current+'&template=1');
+        if(!j.ok||!j.cards)return showFlash('bad',j.error||'导出失败，请刷新重试');
+        saveCardJSON('企标可改清单-'+j.cards.length+'.json',{defaults:{doc:'',version:'',clause:'',scope:'',until:'',evidence:''},cards:j.cards});
+      };
       var onDomain = makeSelect(setDomain);
       var onKind = makeSelect(setKind);
       var onForce = makeSelect(setForce);
       var onSort = makeSelect(setSort);
-      var onStatus = function (st) { setStatus(st); setPage(0); setPicked(''); };
+      var onStatus = function (st) {
+        if(st==='archived' && layer==='enterprise'){setLayer('');group[1]('');}
+        setStatus(st); setPage(0); setPicked('');
+      };
       var resetAll = function () {
+        group[1]('');
         setQuery(''); setDq(''); setVol(''); setLayer(''); setDomain(''); setKind(''); setForce('');
         setStatus('active'); setSort('auto'); setPage(0); setPicked('');
       };
@@ -8656,7 +10077,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'eng-cards-head-main' },
           h('div', { className: 'eng-cards-crumb' }, h('span', null, '工程设计分析'), h('i', { 'aria-hidden': true }, '/'), h('b', null, '专家卡子目录')),
           h('h3', { className: 'eng-cards-h' }, '专家卡'),
-          h('p', { className: 'eng-cards-sub' }, '直接读卡投屏；文字可改、可归档、可恢复。原始索引与原文只读。'),
+          h('p', { className: 'eng-cards-sub' }, meta.standardError||'在「层级」筛选企业可替换的标准卡，查看可改项并导出清单。原卡只读。'),
           listData
             ? h('div', { className: 'eng-cards-kpis', 'aria-label': '专家卡概览' },
                 h('span', { className: 'eng-cards-kpi' }, '共 ', h('b', null, Number(meta.cards || total).toLocaleString('en-US')), ' 张'),
@@ -8669,6 +10090,7 @@ window.__ModuleLoader__.load({
                   : null)
             : null),
         h('div', { className: 'eng-cards-head-actions' },
+          h('button',{type:'button',className:'eng-cards-btn primary',disabled:!!meta.standardError,onClick:function(){batch[1](true);}},'批量替换企业卡'),
           h('button', {
             type: 'button', className: 'eng-cards-btn', disabled: loading,
             'aria-label': loading ? '正在刷新专家卡' : '刷新专家卡', title: '重新读取列表与当前卡',
@@ -8702,7 +10124,7 @@ window.__ModuleLoader__.load({
             }),
             query ? h('button', { type: 'button', className: 'eng-cat-search-x', 'aria-label': '清空搜索', title: '清空搜索', onClick: function () { setQuery(''); setDq(''); setPage(0); setPicked(''); } }, '×') : null),
           selectHtml('卷别', vol, onVol, facets.vols, true),
-          selectHtml('层级', layer, onLayer, facets.layers, false),
+          selectHtml('层级', layer, onLayer, (facets.layers||[]).concat([{value:'enterprise',label:'企业可替换的标准卡（'+(meta.eligible||0)+'）'}]), false),
           selectHtml('领域', domain, onDomain, facets.domains, false),
           selectHtml('性质', kind, onKind, facets.kinds, false),
           selectHtml('约束', force, onForce, facets.forces, false),
@@ -8717,7 +10139,13 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', 'aria-pressed': status === 'all' ? 'true' : 'false', onClick: function () { onStatus('all'); } }, '全部')),
           hasFilter ? h('button', { type: 'button', className: 'eng-cards-btn ghost', onClick: resetAll }, '重置') : null);
 
-        var quick = h('div', { className: 'eng-cards-quick', 'aria-label': '快捷检索词' },
+        var quick = layer==='enterprise'?h('div',{className:'eng-cards-quick',role:'group','aria-label':'企业可改范围'},
+          ['','可对标替换','可设企业默认','仅补充或收严','仅换核实数据'].map(function(k){
+            return h('button',{key:k,type:'button','aria-pressed':group[0]===k,onClick:function(){group[1](k);setPage(0);setPicked('');}},
+              k?k+' '+((meta.groups||{})[k]||0):'全部可改');
+          }),
+          h('button',{type:'button',disabled:loading||!total||dq!==query,onClick:downloadCards},'导出筛选清单 / 模板（'+total+'）')
+        ):h('div', { className: 'eng-cards-quick', 'aria-label': '快捷检索词' },
           h('span', null, '流程试查'),
           ['齿轮怎么放', '轴毂连接', '外啮合', '硬度换算', '密封', '轴承 寿命'].map(function (term) {
             return h('button', { key: 'qk-' + term, type: 'button', onClick: function () { quickSearch(term); } }, term);
@@ -8747,6 +10175,9 @@ window.__ModuleLoader__.load({
                 it.archived ? h('span', { className: 'eng-cards-tag archived' }, '已归档') : null,
                 (dq && it.recall) ? h('span', { className: 'eng-cards-tag recall', title: '关键词召回命中：' + it.recall.matches.join('、') + '（' + it.recall.reason + '）' }, '召回 ' + it.recall.score) : null),
               h('span', { className: 'eng-cards-item-title' }, String(it.title || it.id)),
+              it.standard?h('span',{className:'eng-cards-change'},h('strong',null,it.standard.decision),' · ',it.standard.candidate,
+                layer==='enterprise'&&it.standard.codes.length?h('span',{title:it.standard.codes.join('、')},' · ',it.standard.codes.slice(0,2).join('、'),
+                  it.standard.codes.length>2?' 等 '+it.standard.codes.length+' 项':''):null):null,
               h('span', { className: 'eng-cards-item-sub' },
                 it.layer ? h('span', null, String(it.layer)) : null,
                 it.layer && it.domain ? h('i', { 'aria-hidden': true }) : null,
@@ -8811,8 +10242,9 @@ window.__ModuleLoader__.load({
           var isDraftText = sd.format === 'draft';
           // 展示文字：Markdown（原文或用户草稿）走排版渲染；JSON/纯文本保持等宽预排版。
           // ⚠️ 必须在这里（展示分支）计算 docNode；编辑分支不渲染它。
-          var docText = String(sd.text || '');
-          var docMarkup = sd.format === 'markdown' || sd.format === 'draft';
+          var company=sd.standard&&sd.standard.card;
+          var docText = String(company?company.text:sd.text || '');
+          var docMarkup = !!company || sd.format === 'markdown' || sd.format === 'draft';
           var docNode = !docText
             ? h('p', { key: 'empty', className: 'eng-cards-detail-state-text' }, '（原文为空）')
             : docMarkup
@@ -8830,16 +10262,24 @@ window.__ModuleLoader__.load({
               editedNow ? h('span', { className: 'eng-cards-tag edited' }, '已改') : null,
               archivedNow ? h('span', { className: 'eng-cards-tag archived' }, '已归档') : null,
               h('span', { className: 'grow' }),
-              h('button', { type: 'button', className: 'eng-cards-btn primary', disabled: saving, onClick: startEdit, title: '修改这张卡的文字（保存到草稿层，不改原始文件）' }, h(EngCatalogIcon, { name: 'copy', size: 12 }), '编辑'),
-              h('button', { type: 'button', className: 'eng-cards-btn', onClick: function () { doCopy(sd.text); } }, h(EngCatalogIcon, { name: copied === 'src' ? 'check' : 'copy', size: 12 }), copied === 'src' ? '已复制' : '复制全文'),
-              archivedNow
+              h('button',{type:'button',className:'eng-cards-btn primary',onClick:function(){enterpriseMode[1]('edit');}},company?'管理企业卡':'替换企业卡'),
+              h('button',{type:'button',className:'eng-cards-btn eng-standard-help',title:'企业卡说明与可改范围','aria-label':'企业卡说明与可改范围',onClick:function(){enterpriseMode[1]('help');}},'?'),
+              !company?h('button', { type: 'button', className: 'eng-cards-btn', disabled: saving, onClick: startEdit, title: '修改这张卡的文字（保存到草稿层，不改原始文件）' }, h(EngCatalogIcon, { name: 'copy', size: 12 }), '编辑'):null,
+              h('button', { type: 'button', className: 'eng-cards-btn', onClick: function () { doCopy(docText); } }, h(EngCatalogIcon, { name: copied === 'src' ? 'check' : 'copy', size: 12 }), copied === 'src' ? '已复制' : '复制全文'),
+              company?null:archivedNow
                 ? h('button', { type: 'button', className: 'eng-cards-btn good', disabled: saving, onClick: function () { cardAction('restore', '已恢复到在库卡片'); } }, h(EngCatalogIcon, { name: 'refresh', size: 12 }), '恢复')
                 : h('button', { type: 'button', className: 'eng-cards-btn warn', disabled: saving, onClick: function () { cardAction('archive', '已归档，可在「已归档」里恢复'); } }, h(EngCatalogIcon, { name: 'inbox', size: 12 }), '归档'),
-              editedNow
+              editedNow&&!company
                 ? h('button', { type: 'button', className: 'eng-cards-btn ghost', disabled: saving, title: '丢弃草稿里的修改，恢复为索引原文', onClick: function () { cardAction('reset', '已还原为索引原文'); } }, '还原原文')
                 : null),
+            sd.standard?h('div',{key:'scope',className:'eng-cards-srcnote',style:{padding:'8px 14px',margin:0,overflowWrap:'anywhere',maxHeight:'86px',overflow:'auto'}},
+              company?h('strong',null,(sd.standard.expired?'已过期 · ':'企业版 · ')+company.title+' · '+company.doc+' / '+company.version+' · '+company.change+'　'):null,
+              sd.standard.lock||[sd.standard.decision,sd.standard.candidate,sd.standard.routed?'派题时核对':'仅资料库'].join(' · ')):null,
+            enterpriseMode[0]?h(EnterpriseCard,{key:sd.id+enterpriseMode[0],source:sd,mode:enterpriseMode[0],
+              close:function(){enterpriseMode[1](null);},open:function(){enterpriseMode[1]('edit');},
+              done:function(message){enterpriseMode[1](null);showFlash('ok',message);bumpReload();}}):null,
             docNode,
-            isDraftText
+            isDraftText&&!company
               ? h('p', { key: 'draftnote', className: 'eng-cards-srcnote' }, '这是你修改后的草稿文字（' + engCardFmtTime(sd.source.mtimeMs) + ' 保存）；原始索引与原文未改动，可随时「还原原文」。')
               : (sd.truncated ? h('p', { key: 'trunc', className: 'eng-cards-srcnote' }, '内容较长，已截取到显示上限；完整内容请查看原文件。') : null),
           ];
@@ -8855,6 +10295,7 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'eng-cards-root', 'data-cards-stage': LS.stage }, header,
+        batch[0]?h(EnterpriseBatch,{close:function(){batch[1](false);},reload:bumpReload}):null,
         flash ? h('div', { className: 'eng-cards-flash ' + flash.tone, role: 'status', 'aria-live': 'polite' }, h(EngCatalogIcon, { name: flash.tone === 'ok' ? 'check' : 'gate', size: 12 }), h('span', null, flash.text)) : null,
         body);
     }
@@ -8869,15 +10310,13 @@ window.__ModuleLoader__.load({
       //   · 只影响工程模式会话；非工程模式会话无论开关如何都没有该页签。
       // 默认 true：装上就能看见，不需要用户先去找开关。
       var showEngView = settings.showEngConversationView !== false;
-      // ── 子目录展开态（用户要求：模型自动接替 / 内存与并发 收进「设计过程优化」）
-      //   ⚠️ React hooks 规则：必须【无条件】调用，且放在任何 return 之前。
-      //   默认收起 —— 设置页一屏能看全 3 个开关 + 2 个子项，点开才展开细节。
-      var oc = React.useState(false);
-      var openModelChain = oc[0];
-      var setOpenModelChain = oc[1];
-      var om = React.useState(false);
-      var openMemGuard = om[0];
-      var setOpenMemGuard = om[1];
+      // 【2026-12-19 迁移】「设计过程优化」（模型自动接管 / 内存与并发）与「工程人设」
+      //   已按用户要求整体平移到左栏「工程模型插件」页的「引擎与工具链」最上面（带蓝色
+      //   「可更改」标，点开右栏直接编辑），设置页不再保留这两块，相关 hooks 一并移除。
+      // 【2026-12-19 迁移】原红框内容（「打开首次启动弹窗」按钮 + 「工程环境检查」栏目）
+      //   已按用户要求从设置页移除：环境自检现在在首次启动弹窗第一页自动执行，
+      //   弹窗首次启动自动弹出，不走完流程不能关闭。EngEnvPanel 组件仍保留导出，
+      //   供回归测试与其它入口复用。
       return h('div', { className: 'eng-settings', 'data-eng-section': 'engineering' },
         h('div', { className: 'eng-settings-hd' },
           h('span', { className: 'eng-settings-ico' }, '🛠️'),
@@ -8887,7 +10326,6 @@ window.__ModuleLoader__.load({
               'SolidWorks / CAD 机械设计工作流的专用设置'))),
 
         h('div', { className: 'eng-settings-body' },
-
           // ── 主栏目1：连接区 ──────────────────────────────────────────
           // 每行两个按钮：
           //   「连接」→ /conn-probe：只探测（不启动软件，安全默认）
@@ -8896,13 +10334,6 @@ window.__ModuleLoader__.load({
           // 启动失败 → 行内展示错误日志，并可用「发给模型诊断」把日志
           //   作为消息投给当前会话，由 DSH 模型判断根因。
           // 结果统一落盘 connection_state.json（UI 与 AI 流程共读）。
-          // ── 主栏目0：工程环境检查（用户需求 3：放在「连接区」上面）──────────
-          // 为什么排在最前：用户遇到的「设置静默失效」，根因几乎都在这一层
-          //   （Python 3.5 / 缺 pywin32 / SW 装在别的盘）。先自检再看连接，
-          //   顺序反了会让人一直以为「是连接没连上」，白排查。
-          h(EngGroup, { title: '工程环境检查' },
-            h(EngEnvPanel, {})),
-
           h(EngGroup, { title: '连接区' },
             h(EngConnRow, { target: 'sw', label: 'SOLIDWORKS连接' }),
             h(EngConnRow, { target: 'cad', label: 'AutoCAD 连接' }),
@@ -8921,37 +10352,6 @@ window.__ModuleLoader__.load({
             //      EngWebotsReport 仍在下方定义并已导出，测试与将来的
             //      子代理工作区可以直接复用；接回设置页只需恢复这一行。
             h(EngRow, { label: '子栏目选项设置3' })),
-
-          // ── 主栏目2：设计过程优化（用户指定名称）───────────────────────
-          // 首行「是否启用选项倒计时」。原「右键引用调出AI解释 / 问问AI」
-          //   整条功能已按用户要求【整体删除】（2026-11-07），此处不再有该开关。
-          //
-          // ── 【2026-11-06 结构调整】用户要求（原文）：
-          //   「"内存与并发"和"模型自动接替"统一放在"设计过程优化"的子目录下面」。
-          //   因此这两块不再是独立主栏目，改为用 EngRow（带箭头、可点的子项行）
-          //   挂在本栏目里；点开后就地展开（embedded 模式：不再画第二层卡片标题）。
-          //   这样设置页从上到下就是：连接区 → 设计过程优化（3 个开关 + 2 个子项）
-          //   → 美化工程模式 → 工程人设，层级与用户的口述一致。
-          h(EngGroup, { title: '设计过程优化' },
-            // ── 子目录 1：模型自动接替（原来是一个独立主栏目）───────────────
-            //   点这一行就地展开/收起；箭头方向由 openModelChain 控制。
-            h(EngRow, {
-              label: (openModelChain ? '\u25be ' : '\u203a ') + '模型自动接管',
-              hint: '额度/限流耗尽时按列表顺序换下一个模型（含子代理）。',
-              onClick: function () { setOpenModelChain(!openModelChain); }
-            }),
-            openModelChain
-              ? h(EngModelChainPanel, { embedded: true })
-              : null,
-            // ── 子目录 2：内存与并发（并发上限 + 只回收工作集）──────────────
-            h(EngRow, {
-              label: (openMemGuard ? '\u25be ' : '\u203a ') + '内存与并发',
-              hint: '并行子代理上限（默认 3）+ 只回收工作集、不杀进程。',
-              onClick: function () { setOpenMemGuard(!openMemGuard); }
-            }),
-            openMemGuard
-              ? h(EngMemGuardPanel, { embedded: true })
-              : null),
 
           // ── 主栏目3：美化工程模式（第 1 行 = 子代理显示页开关）────────
           h(EngGroup, { title: '美化工程模式' },
@@ -8992,18 +10392,11 @@ window.__ModuleLoader__.load({
                 onChange: function (next) {
                   setEngSetting('showEngConversationView', next);
                 }
-              }))),
+              })))),
 
-          // ── 主栏目4：工程人设（用户要求：新建一个主栏目放填空）────────
-          // 用户需求原文：「当使用者使用工程模式的时候，在一开始会当作提示词
-          //   发给模型，具体的位置放在"美化工程模式"下新建一个主栏目去放，
-          //   当填空题给他们填空」。
-          // 行为（Host 侧 /persona + agent/created 的 per-agent section）：
-          //   · 保存后【下一轮】请求就带上，无需重启或新建会话；
-          //   · 只在【工程模式】的会话里注入（其他预设不受影响）；
-          //   · 留空 = 不注入任何文本，等于关闭。
-          h(EngGroup, { title: '工程人设' },
-            h(EngPersonaEditor, {}))),
+          // ── 【2026-12-19 迁移】原主栏目「工程人设」已随「设计过程优化」一起移到
+          //   左栏「工程模型插件」→「引擎与工具链」最上面（可更改），此处不再显示。
+          //   注：组件 EngPersonaEditor 仍保留定义，由 EngCatalogEditableDetail 复用。
 
         close ? h('div', { className: 'eng-settings-ft' },
           h('button', { className: 'eng-settings-close', onClick: close }, '关闭')) : null
@@ -10922,6 +12315,10 @@ window.__ModuleLoader__.load({
     exports._engCardInline = engCardInline;
     exports._engCardSplitRow = engCardSplitRow;
     exports.EngCatalogDetail = EngCatalogDetail;
+    exports.EngCatalogEditableDetail = EngCatalogEditableDetail;
+    exports.EngCatalogEditableTag = EngCatalogEditableTag;
+    exports.ENG_CATALOG_EDIT = ENG_CATALOG_EDIT;
+    exports.engCatalogEntryGlyphName = engCatalogEntryGlyphName;
     exports.EngCatalogPanelIcon = EngCatalogPanelIcon;
     exports.ENG_CATALOG_URL = ENG_CATALOG_URL;
     exports.EngCompactPage = EngCompactPage;

@@ -14,10 +14,10 @@ function agent(id, { child = false, status = 'running', engineering = true, pare
   };
 }
 
-function controls(agents, drainDescendants = async () => {}) {
+function controls(agents, subagents = {}) {
   return createRunControl({
     agents: { list: () => agents },
-    subagents: { drainDescendants },
+    subagents: { drainDescendants: async () => {}, interrupt: () => {}, ...subagents },
   }, { isEngineering: current => current.engineering, makeMessage: text => ({ text }) });
 }
 
@@ -118,7 +118,7 @@ test('safe stop notifies only running conversations in THIS session tree', async
   assert.equal(child.controller.signal.aborted, false);
 });
 
-test('immediate stop aborts THIS tree only, never other sessions', async t => {
+test('immediate stop aborts THIS tree only, never other sessions, and never drains the host tree', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   // 本树：root-a + 它的 12000 个子代理
   const rootA = agent('root-a');
@@ -129,13 +129,22 @@ test('immediate stop aborts THIS tree only, never other sessions', async t => {
   const rootBChild = agent('b-child', { child: true, parent: 'root-b' });
   const solo = agent('solo');
   const agents = [rootA, ...nested, rootB, rootBChild, solo];
-  let finishDrain;
-  const control = controls(agents, targets => {
-    // ★ drain 只能收到本树的根会话，绝不能被传进别的根
-    assert.deepEqual(targets.map(x => x.id), ['root-a']);
-    assert.equal(rootA.controller.signal.aborted, false);
-    return new Promise(resolve => { finishDrain = resolve; });
+  // ══ 【2026-12-18 BUG 修复】强行终止绝不能调用 drainDescendants ══════════════
+  // 宿主 drainDescendants([root]) 会把 root 放进 closingRoots，而 closingRoots 只在
+  // root agent 自己被 disposed 时清除；强行终止并不销毁 root 会话，于是整棵树被永久
+  // 关闭派生准入（subagent tree "... " is draining），之后 dispatch 冷恢复全部失败。
+  // 这里用假宿主模拟这一语义：只要 drainDescendants 被调用，admissionClosed 就置位。
+  let admissionClosed = false;
+  const interrupted = [];
+  const control = controls(agents, {
+    drainDescendants: targets => {
+      admissionClosed = true;
+      assert.fail('immediate stop must not call drainDescendants: ' + JSON.stringify(targets.map(x => x.id)));
+    },
+    interrupt: (childId, authority) => { interrupted.push([childId, authority]); },
   });
+  // 外部 provider 的激活不在 agents.list() 里，只能逐个 interrupt（不能 drain 整棵树）。
+  control.recordExternalStart({ runId: 'ext-run-1', id: 'ext-child-1', local: false });
   const stopping = control.immediateStop('root-a');
   assert.equal(control.immediateStop('root-a'), stopping);
   assert.equal(control.safeStop('root-a'), null);
@@ -144,6 +153,11 @@ test('immediate stop aborts THIS tree only, never other sessions', async t => {
   assert.equal(rootB.controller.signal.aborted, false);
   assert.equal(rootBChild.controller.signal.aborted, false);
   assert.equal(solo.controller.signal.aborted, false);
+  // ★ 宿主派生准入没有被关闭：停止之后同一棵树仍可派生新子代理。
+  assert.equal(admissionClosed, false);
+  // ★ 外部运行被按 childId 单独中断，只中断一次。
+  assert.deepEqual(interrupted, [['ext-child-1', { kind: 'user' }]]);
+  control.recordExternalEnd({ runId: 'ext-run-1', id: 'ext-child-1', local: false });
   // A background notification can restart a root or materialize a replacement agent.
   const restarted = agent('root-a');
   const unrelated = agent('new-root');
@@ -157,11 +171,12 @@ test('immediate stop aborts THIS tree only, never other sessions', async t => {
   assert.equal(restarted.controller.signal.aborted, true);
   assert.equal(unrelated.controller.signal.aborted, false);
 
-  finishDrain();
   const final = await stopping;
   assert.equal(final.failed, 0);
   assert.equal(final.scope, 'session-tree');
-  assert.equal(final.active, nested.length + 1);
+  // 本树 12001 个运行中的会话 + 1 个外部 provider 运行
+  assert.equal(final.active, nested.length + 2);
+  assert.equal(admissionClosed, false);
 });
 
 test('stop without a root session id refuses to touch anything', () => {

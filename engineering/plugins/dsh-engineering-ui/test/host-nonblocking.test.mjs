@@ -44,7 +44,11 @@ function routeHandler(routePath) {
   //   找不到就退化成 i>0 断言失败，测试自己先挂了）。
   const at = HOST_SRC.indexOf("'" + routePath + "'");
   assert.ok(at > 0, '找不到路由 ' + routePath);
-  const start = HOST_SRC.lastIndexOf('ctx.webServer.register', at);
+  // 【2026-12-19 重复路由修复】路由注册已统一改走 _registerRoute(guardRoute({...}))，
+  //   这里同时识别旧的 ctx.webServer.register( 与新的 _registerRoute(。
+  const startOld = HOST_SRC.lastIndexOf('ctx.webServer.register', at);
+  const startNew = HOST_SRC.lastIndexOf('_registerRoute(', at);
+  const start = Math.max(startOld, startNew);
   const from = start >= 0 ? start : at;
   // ⚠️ 不能截到"下一个 register" —— 那会把【下一个路由】一起包进来，
   //   于是本路由的断言会被邻居的代码误伤（实测：parts-board 被 sw-guard-job

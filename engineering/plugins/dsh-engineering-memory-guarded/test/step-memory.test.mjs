@@ -145,5 +145,95 @@ try {
   assert.equal(keptHidden.internal.marker, 'non-enumerable', '描述符搬运必须保住不可枚举字段');
   console.log('PASS BUG-003 · 待命阶段请求不再致命 + prepareCall 句柄 getter 保持');
 }
+// ══ 【2026-12-18 · replayState 真实根因回归】══════════════════════════════════════
+// 现场：worker 第一回合 request 工具调用成功（blocked）→ 下一回合模型请求直接失败：
+//   Cannot read properties of undefined (reading 'replayState')，随后每回合都失败，
+//   worker 被宿主 dispose，任务卡在 pendingSupply。
+// 根因：project() 重建 assistant 消息时只留 role/content，丢掉了 source；宿主
+//   dsh-llm forAdapter 和 pi-ai toPiAssistant 都直接读 message.source.replayState。
+// 本段按真实事件形状复现：assistant 消息带 source(kind/provider/model) 与 reasoning/tool-call 块，
+// 并模拟宿主适配器读取 source，断言投影后不再抛错、source 完整保留、重放元数据与内容一致。
+{
+  const events = [];
+  const session = { id: 'worker-replay', header: { id: 'worker-replay' }, snapshotEvents: () => events };
+  const agent = { session };
+  const ctx = { sessionPersistence: { locate: () => ({ path: join(directory, 'worker-replay.jsonl') }) },
+    sessions: { get: id => (id === 'worker-replay' ? session : undefined) }, get: () => undefined };
+  const api = createStepMemory(ctx);
+  const key = { taskId: 'task', cardId: 'baseline', stepId: '1.1', baselineVersion: '1' };
+  api.enroll(agent);
+  api.activate(agent, { ...key, base, packet: '核实功能与动作', dependencies: [] });
+  const assistantInput = { sessionId: 'worker-replay', provider: 'workbuddy', model: 'hy4flash-free',
+    tools: [{ name: 'engineering_analysis_step' }, { name: 'ask_user_question' }],
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'OLD' }] }] };
+  const requestCall = { type: 'tool-call', id: 'chatcmpl-tool-934c', name: 'engineering_analysis_step',
+    arguments: JSON.stringify({ ...key, action: 'request', dataJson: '{"group":"functions","fields":[{"key":"object","unit":"text","question":"对象","options":["机械臂","夹具"]}]}' }) };
+  // 第一回合：模型输出 reasoning + text + tool-call，由 api.stream 记账 outputs。
+  const firstBlocks = [{ type: 'reasoning', text: '先问清对象、功能和动作。' }, { type: 'text', text: '需要确认三个前提。' }, requestCall];
+  for await (const chunk of api.stream(assistantInput, async function* () {
+    for (const block of firstBlocks) yield { type: 'block-end', block };
+    yield { type: 'finish' };
+  })) {}
+  const step1 = api.project(assistantInput);
+  assert.equal(step1.step.outputs.length, 1);
+  const source1 = { kind: 'model', provider: 'workbuddy', model: 'hy4flash-free' };
+  events.push({ seq: 1, type: 'assistant/message', data: { message: { id: 'a1', role: 'assistant',
+    source: source1, content: firstBlocks } } });
+  events.push({ seq: 2, type: 'tool/result', data: { message: { id: 'r1', role: 'tool', toolCallId: requestCall.id,
+    source: { kind: 'tool', callId: requestCall.id }, isError: false, content: [{ type: 'text', text: '{"ok":true,"phase":"blocked"}' }] } } });
+  // 宿主侧的真实读取方式：dsh-llm forAdapter 与 pi-ai toPiAssistant 都无条件读 source.replayState。
+  const hostRead = message => { const source = message.source; return source.replayState === undefined ? 'neutral' : 'replay'; };
+  let projected = api.project(assistantInput).options;
+  const projectedAssistant = projected.messages.find(m => m.role === 'assistant');
+  assert.ok(projectedAssistant, 'assistant 历史必须进入投影');
+  assert.deepEqual(projectedAssistant.source, source1, 'assistant.source 必须原样保留（provider/model 不丢）');
+  assert.equal(hostRead(projectedAssistant), 'neutral', '没有 replayState 时宿主按 provider-neutral 处理，不得抛 TypeError');
+  assert.deepEqual(projectedAssistant.content.map(b => b.type), ['text', 'tool-call'], 'reasoning 不进入投影，与 outputs 指纹白名单一致');
+  const projectedTool = projected.messages.find(m => m.role === 'tool');
+  assert.deepEqual(projectedTool.source, { kind: 'tool', callId: requestCall.id }, 'tool 回执的 source 同样保留');
+  // stream() 实际派发给模型的 options 也必须带 source。
+  const sent = [];
+  for await (const chunk of api.stream(assistantInput, async function* (options) { sent.push(options); yield { type: 'finish' }; })) {}
+  const sentAssistant = sent[0].messages.find(m => m.role === 'assistant');
+  assert.deepEqual(sentAssistant.source, source1, '派发给适配器的 assistant 消息同样保留 source');
+  assert.equal(hostRead(sentAssistant), 'neutral');
+  assert.ok(!JSON.stringify(sent[0]).includes('OLD'), '旧对话仍被隔离');
+  // ② 带 replayState 的完整内容：块数与类型一致时必须原样保留，可同模型原生重放。
+  events.push({ seq: 3, type: 'assistant/message', data: { message: { id: 'a2', role: 'assistant',
+    source: { ...source1, replayState: { version: 1, response: { provider: 'workbuddy', model: 'hy4flash-free' },
+      blocks: [{ type: 'text', textSignature: 'sig-t' }, { type: 'tool-call', thoughtSignature: 'sig-c' }] } },
+    content: [{ type: 'text', text: '已收到真人确认。' }, { type: 'tool-call', id: 'call-2', name: 'engineering_analysis_step', arguments: '{}' }] } } });
+  // 重新记账第二条 assistant 的输出指纹（模拟 stream 已保存该回合输出）。
+  for await (const chunk of api.stream(assistantInput, async function* () {
+    yield { type: 'block-end', block: { type: 'text', text: '已收到真人确认。' } };
+    yield { type: 'block-end', block: { type: 'tool-call', id: 'call-2', name: 'engineering_analysis_step', arguments: '{}' } };
+  })) {}
+  const replayed = api.project(assistantInput).options.messages.filter(m => m.role === 'assistant');
+  const second = replayed[replayed.length - 1];
+  assert.ok(second.source.replayState, '内容与 replayState.blocks 对齐时 replayState 必须保留');
+  assert.equal(hostRead(second), 'replay');
+  assert.equal(second.source.replayState.blocks.length, second.content.length, 'replayState 块数必须与投影内容一致，否则 pi-ai 会整条降级');
+  // ③ 含 reasoning 的消息带 replayState：投影裁掉 reasoning 后块数不再对齐，必须剥掉 replayState 只留元数据，
+  //    否则 pi-ai replayedAssistant 会因 block count mismatch 报错/降级。
+  for await (const chunk of api.stream(assistantInput, async function* () {
+    yield { type: 'block-end', block: { type: 'reasoning', text: '思考' } };
+    yield { type: 'block-end', block: { type: 'text', text: '只投影正文。' } };
+  })) {}
+  events.push({ seq: 4, type: 'assistant/message', data: { message: { id: 'a3', role: 'assistant',
+    source: { ...source1, replayState: { version: 1, blocks: [{ type: 'reasoning' }, { type: 'text' }] } },
+    content: [{ type: 'reasoning', text: '思考' }, { type: 'text', text: '只投影正文。' }] } } });
+  const third = api.project(assistantInput).options.messages.filter(m => m.role === 'assistant').pop();
+  assert.equal(third.source.replayState, undefined, '不匹配的 replayState 必须剥除');
+  assert.equal(third.source.provider, 'workbuddy');
+  assert.equal(hostRead(third), 'neutral');
+  // ④ 缺少 source 的畸形历史仍不致命（防御）：project 不抛，宿主读到的应是中性对象。
+  for await (const chunk of api.stream(assistantInput, async function* () {
+    yield { type: 'block-end', block: { type: 'text', text: '无来源文本。' } };
+  })) {}
+  events.push({ seq: 5, type: 'assistant/message', data: { message: { id: 'a4', role: 'assistant', content: [{ type: 'text', text: '无来源文本。' }] } } });
+  const fourth = api.project(assistantInput).options.messages.filter(m => m.role === 'assistant').pop();
+  assert.equal(fourth.content[0].text, '无来源文本。');
+  console.log('PASS replayState 根因回归 · assistant.source 保留、replayState 一致性、tool.source、流式派发一致');
+}
 console.log('PASS step switch, archive failure, dependency only, delayed reply, same-step continuation, restart, history tool guard');
 } finally { rmSync(directory, { recursive: true, force: true }); }
