@@ -1,7 +1,16 @@
 const clean = value => typeof value === 'string' && Boolean(value.trim());
 const key = value => clean(value) && /^[a-zA-Z][\w-]{0,63}$/.test(value) &&
   !['constructor', 'prototype', '__proto__'].includes(value);
-const need = (ok, code) => { if (!ok) throw Error(code); };
+// 【2026-12-20 · BUG-001 修复】错误不再只有裸错误码：
+//   第三参数 hint 说明「哪个字段/哪条规则不满足、应当怎么改」。error 文案保持原样以兼容旧断言，
+//   tool.execute 会把 hint 随回执一起返回，worker 不需要再靠猜错误码反复试错。
+const need = (ok, code, hint) => {
+  if (!ok) {
+    const error = Error(code);
+    if (hint) error.hint = hint;
+    throw error;
+  }
+};
 const scales = [
   {mm:1, cm:10, m:1000, in:25.4},
   {N:1, kN:1000},
@@ -25,28 +34,36 @@ export const MAX_OPTIONS = 4;
 export function fieldOptions(options, unit, name = '') {
   if (unit === 'yes-no') return ['是','否','未知'];
   need(Array.isArray(options) && options.length >= 2,
-    'PROJECT_FIELD_OPTIONS_REQUIRED: ' + name);
+    'PROJECT_FIELD_OPTIONS_REQUIRED: ' + name,
+    `inputs 字段 ${name} 缺少 options：每个 inputs 项必须带 2–4 个具体、互斥、可直接采用的候选答案（推荐项放首位）；文本字段用具体事实，数值字段写可换算的数值并可带单位。`);
   need(options.length <= MAX_OPTIONS,
-    'PROJECT_FIELD_OPTIONS_TOO_MANY: ' + name + '（最多 ' + MAX_OPTIONS + ' 个，多余候选留给宿主「自定义」填空）');
+    'PROJECT_FIELD_OPTIONS_TOO_MANY: ' + name + '（最多 ' + MAX_OPTIONS + ' 个，多余候选留给宿主「自定义」填空）',
+    `inputs 字段 ${name} 给了 ${options.length} 个选项，最多只能 ${MAX_OPTIONS} 个；请精简为 2–4 个，其余留给宿主「自定义」填空。`);
   const labels = options.map(option => typeof option === 'string' ? option : option?.label);
   need(labels.every(clean) && distinct(labels.map(label => label.trim())),
-    'PROJECT_FIELD_OPTIONS_INVALID: ' + name);
+    'PROJECT_FIELD_OPTIONS_INVALID: ' + name,
+    `inputs 字段 ${name} 的 options 必须全部是非空字符串且互不重复。`);
   const cleanLabels = labels.map(label => label.trim());
   // 数值题的可选项必须是可直接换算的数值（可带单位），不能是“待核实”这类非数值标签；
   // 否则真人选了也过不了 measured()/userValue() 的数值校验。
   if (!['text','yes-no'].includes(unit)) need(cleanLabels.every(label =>
     /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:\s*\S+)?$/i.test(label)),
-    'PROJECT_FIELD_OPTIONS_NUMERIC_REQUIRED: ' + name);
+    'PROJECT_FIELD_OPTIONS_NUMERIC_REQUIRED: ' + name,
+    `inputs 字段 ${name} 的 unit=${JSON.stringify(unit)} 是数值单位，其 options 必须全部写成可直接换算的数值（可带单位，如 "50 mm"、"2 个"，或纯数字），不能写“待核实/待定”等文字。`);
   return cleanLabels;
 }
 
 export function field(spec, input = false) {
-  need(key(spec?.key) && clean(spec.unit) && (!input || clean(spec.question)) &&
-    (spec.min === undefined || Number.isFinite(spec.min)) &&
-    (spec.max === undefined || Number.isFinite(spec.max)) &&
-    (spec.min === undefined || spec.max === undefined || spec.min <= spec.max) &&
-    (spec.unit !== 'text' || (spec.min === undefined && spec.max === undefined)),
-  'PROJECT_FIELD_INVALID: ' + spec?.key);
+  const reasons = [];
+  if (!key(spec?.key)) reasons.push('key 必须是字母开头、仅含字母数字/下划线/连字符的英文标识');
+  if (!clean(spec?.unit)) reasons.push('unit 必须是非空字符串：文本字段用 "text"，无量纲数值用 "1"，其余用具体单位（如 mm、N、个）');
+  if (input && !clean(spec?.question)) reasons.push('inputs 项必须带非空 question 文字');
+  if (spec?.min !== undefined && !Number.isFinite(spec.min)) reasons.push('min 必须是有限数字');
+  if (spec?.max !== undefined && !Number.isFinite(spec.max)) reasons.push('max 必须是有限数字');
+  if (spec?.min !== undefined && spec?.max !== undefined && Number.isFinite(spec.min) && Number.isFinite(spec.max) && spec.min > spec.max) reasons.push('min 不能大于 max');
+  if (spec?.unit === 'text' && (spec?.min !== undefined || spec?.max !== undefined)) reasons.push('unit 为 "text" 时不能带 min/max');
+  need(!reasons.length, 'PROJECT_FIELD_INVALID: ' + spec?.key,
+    reasons.length ? `${input ? 'inputs' : 'outputs'} 字段 ${JSON.stringify(spec?.key)} 不合法：${reasons.join('；')}。` : undefined);
   const {key: name, unit, min, max, question} = spec;
   const options = input ? fieldOptions(spec.options, unit, name) : undefined;
   return {key:name, unit, min, max, ...(input ? {question, options, required:true} : {})};
@@ -84,25 +101,46 @@ function distinct(values) {
 }
 
 export function problem(spec) {
-  need(key(spec?.id) && !['baseline','route','route-options','route-screen','dsh-cad-handoff','final-review'].includes(spec.id) &&
-    clean(spec.problem) && clean(spec.method) && Array.isArray(spec.inputs) &&
-    Array.isArray(spec.outputs) && spec.outputs.length && Array.isArray(spec.dependencies) &&
-    Array.isArray(spec.checks) && spec.checks.length, 'PROJECT_PROBLEM_INVALID: ' + spec?.id);
+  const missing = [];
+  if (!key(spec?.id)) missing.push('id（字母开头的英文标识）');
+  else if (['baseline','route','route-options','route-screen','dsh-cad-handoff','final-review'].includes(spec.id)) missing.push(`id（${spec.id} 是插件保留名，请改用自定英文 id）`);
+  if (!clean(spec?.problem)) missing.push('problem（非空文字，说明要解决什么）');
+  if (!clean(spec?.method)) missing.push('method（非空文字，说明采用的方法）');
+  if (!Array.isArray(spec?.inputs)) missing.push('inputs（数组，可为空 []）');
+  if (!Array.isArray(spec?.outputs) || !spec.outputs.length) missing.push('outputs（非空数组，每项 {key,unit}）');
+  if (!Array.isArray(spec?.dependencies)) missing.push('dependencies（数组，可为空 []）');
+  if (!Array.isArray(spec?.checks) || !spec.checks.length) missing.push('checks（非空数组，每项 {id,criterion}）');
+  need(!missing.length, 'PROJECT_PROBLEM_INVALID: ' + spec?.id,
+    missing.length ? `题目 ${JSON.stringify(spec?.id)} 缺少必填项或形状不符：${missing.join('；')}。` : undefined);
   const inputs = spec.inputs.map(x => field(x, true)), outputs = spec.outputs.map(x => field(x));
+  const reserved = outputs.filter(x => ['cadSpec','rooms'].includes(x.key)).map(x => x.key);
+  const badUnit = outputs.filter(x => x.unit === 'yes-no').map(x => x.key);
+  const duplicateInputs = inputs.map(x => x.key).filter((k, i, a) => a.indexOf(k) !== i);
+  const duplicateOutputs = outputs.map(x => x.key).filter((k, i, a) => a.indexOf(k) !== i);
+  const fieldHint = reserved.length
+    ? `题目 ${spec.id} 的 outputs 使用了保留键 ${reserved.join('、')}：cadSpec/rooms 只能由插件在路线末尾自动追加的 dsh-cad-handoff 题产出，不能作为自编题目的输出。请改名为普通字段（如 axisMap、testPlan、designSummary 等）；若本次明确排除制造级 CAD 交接（例如只交付仿真程序），请在 parameters.cardDecisions.excluded 登记 {"cardId":"dsh-cad-handoff","decision":"...","reason":"..."}。`
+    : badUnit.length
+      ? `题目 ${spec.id} 的 outputs ${badUnit.join('、')} 的 unit 不能是 "yes-no"；outputs 只支持具体单位或 "text"/"1"。`
+      : duplicateInputs.length ? `题目 ${spec.id} 的 inputs key 重复：${[...new Set(duplicateInputs)].join('、')}。`
+        : duplicateOutputs.length ? `题目 ${spec.id} 的 outputs key 重复：${[...new Set(duplicateOutputs)].join('、')}。` : undefined;
   need(distinct(inputs.map(x => x.key)) && distinct(outputs.map(x => x.key)) &&
-    !outputs.some(x => ['cadSpec','rooms','yes-no'].includes(x.key) || x.unit==='yes-no'), 'PROJECT_PROBLEM_FIELDS: ' + spec.id);
+    !outputs.some(x => ['cadSpec','rooms','yes-no'].includes(x.key) || x.unit==='yes-no'), 'PROJECT_PROBLEM_FIELDS: ' + spec.id, fieldHint);
   const dependencies = spec.dependencies.map(d => {
-    need(key(d?.cardId) && key(d.field) && clean(d.unit), 'PROJECT_DEPENDENCY_INVALID: ' + spec.id);
+    need(key(d?.cardId) && key(d.field) && clean(d.unit), 'PROJECT_DEPENDENCY_INVALID: ' + spec.id,
+      `题目 ${spec.id} 的 dependencies 每项必须写成 {cardId,field,unit} 且三者都是非空合法标识；当前项=${JSON.stringify(d)}。`);
     return {cardId:d.cardId, field:d.field, unit:d.unit};
   });
   const checks = spec.checks.map(check => {
-    need(key(check?.id) && clean(check.criterion), 'PROJECT_CHECK_INVALID: ' + spec.id);
+    need(key(check?.id) && clean(check.criterion), 'PROJECT_CHECK_INVALID: ' + spec.id,
+      `题目 ${spec.id} 的 checks 每项必须写成 {id,criterion}：id 为字母开头的英文标识，criterion 为非空验收判据。`);
     return {id:check.id, criterion:check.criterion};
   });
   need(distinct(dependencies.map(d => d.cardId + '.' + d.field)) &&
-    distinct(checks.map(x => x.id)), 'PROJECT_DUPLICATE_CHECK_OR_DEPENDENCY: ' + spec.id);
+    distinct(checks.map(x => x.id)), 'PROJECT_DUPLICATE_CHECK_OR_DEPENDENCY: ' + spec.id,
+    `题目 ${spec.id} 的 dependencies（cardId.field）或 checks.id 有重复，请去重。`);
   const role = spec.role ?? 'design';
-  need(['design','programmer','analyst'].includes(role), 'PROJECT_ROLE_INVALID');
+  need(['design','programmer','analyst'].includes(role), 'PROJECT_ROLE_INVALID',
+    `题目 ${spec.id} 的 role=${JSON.stringify(role)} 不合法：problems 里只允许 design（设计取舍）、programmer（单项算术）、analyst（同字段同单位差值比较）。独立复核 review 由插件自动追加，不要写进 problems；最终交付用的 CAD 汇总题 dsh-cad-handoff 也由插件自动追加。`);
   const task = {id:spec.id, problem:spec.problem, method:spec.method, inputs, outputs, dependencies, checks,
     role, source:'经人工确认的本项目需求'};
   if (role === 'programmer') {
@@ -111,13 +149,15 @@ export function problem(spec) {
         inputs.every(f=>f.unit==='1') && outputs.length===1 && outputs[0].unit==='mm' &&
         dependencies.length===1 && dependencies[0].cardId==='V2-H01-003' &&
         dependencies[0].field==='module' && dependencies[0].unit==='mm',
-        'CARD_SPUR_OPERANDS_REQUIRED');
+        'CARD_SPUR_OPERANDS_REQUIRED',
+        `rule="spurDistance" 的题目 ${spec.id} 必须：inputs 依次为 z1、z2（unit "1"），outputs 恰好一个 {key,unit:"mm"}，dependencies 恰好一项 {cardId:"V2-H01-003",field:"module",unit:"mm"}。`);
       return {...task,rule:spec.rule,source:'标准直齿中心距，须核对已选啮合路线与独立依据'};
     }
     need(['convert','sum','difference'].includes(spec.rule) && outputs.length === 1 &&
       inputs.length + dependencies.length === (spec.rule === 'convert' ? 1 : 2) &&
       [...inputs,...dependencies,...outputs].every(item=>!['text','yes-no'].includes(item.unit)),
-      'PROJECT_CALCULATION_RULE_REQUIRED');
+      'PROJECT_CALCULATION_RULE_REQUIRED',
+      `programmer 题 ${spec.id} 校验失败：必须在题目对象上显式提交 rule 字段（"convert"|"sum"|"difference"；直齿中心距用 "spurDistance" 并依赖 V2-H01-003.module），当前 rule=${JSON.stringify(spec.rule)}。规则：恰好 1 个输出；convert 取 1 个操作数，sum/difference 取 2 个（inputs 与 dependencies 合计）；操作数与输出都不能是 text/yes-no 单位。若这只是文本/设计结论题，请改用 role:"design"。`);
     task.rule = spec.rule;
     task.source = 'DSH arithmetic v1 / ' + spec.rule;
     for (const operand of [...inputs,...dependencies]) measured(1, operand.unit, {unit:outputs[0].unit});
@@ -126,43 +166,108 @@ export function problem(spec) {
     need(!inputs.length && [2,4].includes(dependencies.length) && outputs.length === 1 &&
       dependencies[0].field === dependencies[1].field &&
       dependencies[0].unit === dependencies[1].unit && dependencies[0].unit !== 'text' &&
-      outputs[0].unit === dependencies[0].unit, 'PROJECT_COMPARABLE_RESULTS_REQUIRED');
+      outputs[0].unit === dependencies[0].unit, 'PROJECT_COMPARABLE_RESULTS_REQUIRED',
+      `analyst 题 ${spec.id} 校验失败：inputs 必须为空 []；dependencies 必须为 2 项或 4 项，前两项是同一指标字段名、同一数值单位（不能是 text）的两个可比结果（顺序 A、B）；outputs 恰好 1 个且单位与依赖相同。当前 inputs=${inputs.length}，dependencies=${dependencies.length}（${dependencies.map(d => d.cardId + '.' + d.field + ':' + d.unit).join('、') || '空'}），outputs=${outputs.map(o => o.key + ':' + o.unit).join('、') || '空'}。没有两个同字段同单位的可比结果就不要派 analyst。`);
     if (dependencies.length === 4) {
       const [first,second,left,right] = dependencies;
       need(left.field === right.field && left.unit === right.unit && left.unit !== 'text' &&
         first.cardId === left.cardId && second.cardId === right.cardId && first.field !== left.field,
-        'PROJECT_SENSITIVITY_PAIR_REQUIRED');
+        'PROJECT_SENSITIVITY_PAIR_REQUIRED',
+        `analyst 题 ${spec.id} 带 4 个依赖时：第 3、4 项必须是同一自变量字段同单位（顺序为变化前、变化后），且分别属于第 1、2 项的两个方案题，自变量字段名不能与指标字段名相同。`);
     }
   }
   return task;
 }
 
 export function requirements(parameters) {
-  need(parameters && !Object.hasOwn(parameters,'problems') && clean(parameters.depth) &&
-    conditionGroups.every(group => Array.isArray(parameters[group]) && parameters[group].length &&
-      parameters[group].every(clean)), 'PROJECT_BASELINE_INCOMPLETE');
+  const missing = [];
+  if (!parameters || typeof parameters !== 'object') missing.push('parameters 对象');
+  else {
+    if (Object.hasOwn(parameters,'problems')) missing.push('基线 1.1 不能包含 problems（编排是 2.1 的事）');
+    if (!clean(parameters.depth)) missing.push('depth（非空字符串，如 "full"/"CAD"）');
+    for (const group of conditionGroups) {
+      if (!Array.isArray(parameters[group]) || !parameters[group].length || !parameters[group].every(clean)) missing.push(`${group}（非空字符串数组）`);
+    }
+  }
+  need(!missing.length, 'PROJECT_BASELINE_INCOMPLETE',
+    missing.length ? `基线 1.1 的 parameters 缺少或形状不符：${missing.join('；')}。` : undefined);
   return Object.fromEntries([...conditionGroups,'depth'].map(name=>[name,parameters[name]]));
 }
 
 export function routePlan(problems, confirmed) {
-  need(Array.isArray(problems) && problems.length && problems.length <= 40, 'PROJECT_ROUTE_REQUIRED');
+  need(Array.isArray(problems) && problems.length && problems.length <= 40, 'PROJECT_ROUTE_REQUIRED',
+    'route/2.1 的 parameters 必须是 {problems:[...]}：problems 为非空数组，最多 40 题。');
   const plan = problems.map(problem);
-  need(plan.some(task=>task.role === 'design'), 'PROJECT_DESIGN_REQUIRED');
+  need(plan.some(task=>task.role === 'design'), 'PROJECT_DESIGN_REQUIRED',
+    'problems 里至少要有 1 个 role:"design" 的设计取舍题。');
   const index = new Map(plan.map(p => [p.id, p]));
   const inputUnits = new Map(Object.entries(confirmed).map(([name, row]) => [name, row.unit]));
   for (const p of plan) {
     for (const f of p.inputs) {
-      need(!inputUnits.has(f.key) || inputUnits.get(f.key) === f.unit, 'PROJECT_INPUT_UNIT_CONFLICT: ' + f.key);
+      need(!inputUnits.has(f.key) || inputUnits.get(f.key) === f.unit, 'PROJECT_INPUT_UNIT_CONFLICT: ' + f.key,
+        `inputs 字段 ${f.key} 的单位 ${f.unit} 与已确认输入/其他题同名输入的单位 ${inputUnits.get(f.key)} 冲突，请统一单位或改用不同的 key。`);
       if (Object.hasOwn(confirmed, f.key)) measured(confirmed[f.key].value, confirmed[f.key].unit, f);
       inputUnits.set(f.key, f.unit);
     }
     for (const d of p.dependencies) {
       need(index.get(d.cardId)?.outputs.some(out => out.key === d.field && out.unit === d.unit),
-        'PROJECT_DEPENDENCY_INVALID: ' + p.id + ' / ' + d.cardId + '.' + d.field);
+        'PROJECT_DEPENDENCY_INVALID: ' + p.id + ' / ' + d.cardId + '.' + d.field,
+        `题目 ${p.id} 的依赖 ${d.cardId}.${d.field}（单位 ${d.unit}）无效：dependencies 只能引用本次 problems 中【其他题】已在 outputs 声明的字段和单位。已确认输入（baseline.inputs / confirmedInputs）会由插件自动注入，不需要也不能写成依赖；请核对 cardId 是否为本次编排里的题目 id，或补上对应输出字段。可用题目与输出：${[...index.values()].filter(t => t.id !== p.id).map(t => t.id + '=[' + t.outputs.map(o => o.key + ':' + o.unit).join(', ') + ']').join('；') || '无'}。`);
+    }
+  }
+  // ══ 【2026-12-20 · BUG-002 修复】编排文本声明了前置、dependencies 却没有登记 ══════
+  // 现场（task 20261220_154814_2FFA2504 route v1）：
+  //   trajectoryDesign 的 problem/method 明写「消费 armConfig 的 configType 与 dof 作为几何前提」，
+  //   但该题 dependencies=[] → orderProblems 只按 dependencies 拓扑，把它排在 armConfig 之前派发，
+  //   设计工程师拿不到 configType/dof，只能 support 退回，白白废掉一轮求解（baselineVersion 1→2）。
+  // 处理：检测两种「声明消费」信号，任一命中却未登记对应前置卡 → 拒绝编排并给出错误码：
+  //   (a) 文本以消费语义提到前置题 id：消费/依赖/读取/取自/依据/引用/基于…<id>，或反引号/带引号 id，
+  //       或 id 后紧跟「的/给出的/提供的/产出的」输出；
+  //   (b) 以消费语义提到前置题的输出字段名：消费/输入/字段/参数…configType，或反引号字段、cardId.field 形式。
+  // 纯顺带提及（如「与 armConfigDesign 不同，本方案……」）不视为声明，避免把普通行文误判成依赖。
+  const consumption = '(?:消费|依赖|读取|取自|来自|引用|调用|继承|依据|输入|输出|字段|参数|使用|采用|对照|结合)';
+  const pronoun = '(?:的|所给|给出的|提供的|产出|输出|选定|确定|已给)';
+  const proseCheck = (prose, other, outKey = null) => {
+    const id = other.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const idPattern = new RegExp(
+      `${consumption}[^\\n]{0,24}?([^A-Za-z0-9_-])${id}([^A-Za-z0-9_-])` + `|` +
+      `[\`"'「『（(]${id}[\`"'」』）)]` + `|` +
+      `([^A-Za-z0-9_-])${id}[\\s]?${pronoun}`
+    );
+    if (idPattern.test(prose)) return true;
+    if (!outKey) return false;
+    const key = outKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const fieldPattern = new RegExp(
+      `${consumption}[^\\n]{0,24}?(?:${id}[\\.．]|[^A-Za-z0-9_-])${key}(?:$|[^A-Za-z0-9_-])` + `|` +
+      `[\`"']${key}[\`"']` + `|` +
+      `${id}[\\.．]${key}`
+    );
+    return fieldPattern.test(prose);
+  };
+  for (const p of plan) {
+    const prose = [p.problem, p.method].filter(Boolean).join('\n');
+    if (!prose) continue;
+    const declared = new Set(p.dependencies.map(d => d.cardId));
+    for (const other of plan) {
+      if (other.id === p.id || declared.has(other.id)) continue;
+      if (proseCheck(prose, other)) {
+        need(false, `PROJECT_DEPENDENCY_UNDECLARED: ${p.id} 文本声明消费 ${other.id}，但 dependencies 未登记；` +
+          `请在 ${p.id}.dependencies 补上 ${other.id} 的输出字段（${other.outputs.map(o => o.key + ':' + o.unit).join(', ')}）`);
+      }
+      for (const out of other.outputs) {
+        // 过短的通用词只在明确带前置题 id 前缀（cardId.field）时才算字段引用；否则一律不据以报错。
+        const shortGeneric = out.unit === 'text' && out.key.length < 5;
+        if (shortGeneric && !new RegExp(`${other.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\.．]${out.key}`).test(prose)) continue;
+        if (proseCheck(prose, other, out.key)) {
+          need(false, `PROJECT_DEPENDENCY_UNDECLARED: ${p.id} 文本声明消费 ${other.id} 的输出字段 ${out.key}，` +
+            `但 dependencies 未登记 ${other.id}.${out.key}；请补登记（字段 ${out.key}，单位 ${out.unit}）`);
+        }
+      }
     }
   }
   for (const task of plan.filter(item=>item.role !== 'design')) {
-    need(plan.some(item=>item.dependencies.some(dep=>dep.cardId===task.id)), 'PROJECT_UNUSED_RESULT: '+task.id);
+    need(plan.some(item=>item.dependencies.some(dep=>dep.cardId===task.id)), 'PROJECT_UNUSED_RESULT: '+task.id,
+      `题目 ${task.id}（role=${task.role}）的结果没有任何下游题依赖：请让某个下游题在 dependencies 里登记它，或去掉这道多余的题。`);
   }
   return plan;
 }

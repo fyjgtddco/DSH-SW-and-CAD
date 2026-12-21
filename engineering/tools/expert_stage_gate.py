@@ -139,6 +139,18 @@ def expert_state_path(task_id, state_dir=None):
     return os.path.join(base, "%s.expert.json" % task_id)
 
 
+def _handoff_mismatch(state, handoff):
+    """签核 handoff 与实际求解记录是否不一致。
+
+    常规路径：dsh-cad-handoff 必须已完成，且 results 里的 rooms 与 handoff.rooms 逐项一致。
+    纯仿真路径（【2026-12-20 · BUG-003】总控整卡排除 dsh-cad-handoff）：该卡不得出现在
+    results 中，handoff.rooms 必须为空；由 read_design 的纯仿真分支继续核对排除记录。
+    """
+    if handoff.get("delivery") == "simulation-only":
+        return "dsh-cad-handoff" in state.get("results", {}) or handoff.get("rooms") != []
+    return state["results"]["dsh-cad-handoff"]["parameters"]["rooms"]["value"] != handoff["rooms"]
+
+
 def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_records, denied):
     state = json.loads(path.read_text(encoding="utf-8"))
     handoff = state.get("handoff") or {}
@@ -169,7 +181,7 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                     or any(not final["parameters"]["findings"].get(area)
                            for area in ("function", "performance", "risk", "interfaces"))
                     or state["route"]["parameters"]["problems"] != state["cards"]
-                    or state["results"]["dsh-cad-handoff"]["parameters"]["rooms"]["value"] != handoff["rooms"]):
+                    or _handoff_mismatch(state, handoff)):
                 return denied("总控路线、岗位身份或独立复核与签核版本不一致。", code="PROJECT_ROUTE_STALE")
             records.append((state["route"], "route", "2.1", owner))
             if state.get("libraryVersion"):
@@ -287,6 +299,48 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                 bindings.append(binding)
         if bindings != handoff.get("parameterBindings", []):
             return denied("参数与签核版本不符。", code="CARD_BINDING_STALE")
+    # ══ 【2026-12-20 · BUG-003】纯仿真交付（总控整卡排除 dsh-cad-handoff）═══════════
+    # 现场：真人确认「仅交付归一化运动学仿真程序，排除制造级 CAD 交接」。插件按总控在
+    #   route 中的结构化排除决定进入纯仿真复核/批准，handoff 没有制造级 cadSpec / rooms，
+    #   而是 delivery="simulation-only"、excludedCards=[dsh-cad-handoff]、rooms=[]。
+    # 处理：这类凭证不走制造 CAD 规格校验（没有零件、没有房间是它的正确形态），但以下
+    #   门槛一项不放宽：批准真实且 digest 一致、已排出的卡确实不在 cards/results 中、
+    #   所有保留题的存档哈希与复核索引逐项一致、独立复核通过。
+    #   ★ 纯仿真凭证不得被当作可建模凭证：返回 simulation_only=True 且 rooms=[]，
+    #     register-design 只登记为「无建模房间」；
+    simulation = handoff.get("delivery") == "simulation-only"
+    if simulation:
+        excluded = handoff.get("excludedCards") or []
+        expected_spec = {"delivery": "simulation-only",
+                         "excludedCards": [row.get("cardId") for row in excluded],
+                         "parts": [], "placement": []}
+        if (not any(row.get("cardId") == "dsh-cad-handoff" for row in excluded)
+                or any(card.get("id") == "dsh-cad-handoff" for card in state["cards"])
+                or "dsh-cad-handoff" in state["results"]
+                or handoff.get("rooms") != []
+                or any(row["parameters"].get("cadSpec") is not None for row in record_list)
+                or {k: handoff["cadSpec"].get(k) for k in ("delivery", "excludedCards", "parts", "placement")}
+                   != expected_spec):
+            return denied("纯仿真交付的排除决定或签核规格不一致。", code="EXPERT_CAD_SPEC_INVALID")
+        if any(b["part"] != "assembly" for b in bindings):
+            return denied("纯仿真交付没有制造零件，参数不得绑定到实体零件。", code="CARD_BINDING_PART_UNKNOWN")
+        result = {"ok": True, "task_id": task_id, "delivery": "simulation-only",
+                  "simulation_only": True, "skip_modeling": True, "rooms": [],
+                  "excluded_cards": [{"cardId": row.get("cardId"), "decision": row.get("decision")}
+                                     for row in excluded],
+                  "ticket": hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False,
+                                      separators=(",", ":")).encode("utf-8")).hexdigest(),
+                  "revision": int(state["baselineVersion"]),
+                  "analyst_session_id": state["workers"]["design"],
+                  "rationale": "纯仿真交付：总控已整卡排除制造级 CAD 交接，不建建模房间；按已批准的仿真规格直接生成可运行仿真程序",
+                  "scope": state["baseline"]["depth"], "cad_spec": handoff["cadSpec"],
+                  "design_inputs": state["baseline"]["inputs"]}
+        if sealed_ticket is not None and result["ticket"] != sealed_ticket:
+            return denied("专家卡已审版本变更，必须重新登记。", code="EXPERT_REVIEW_STALE")
+        if include_records:
+            result["design_record"] = state
+            result["end_reasons"] = {"human": approval}
+        return result
     specs = [row["parameters"]["cadSpec"]["value"] for row in record_list if "cadSpec" in row["parameters"]]
     cad = handoff["cadSpec"]
     ids = _cad_part_ids(cad)

@@ -25,6 +25,7 @@ r"""回归测试：F-01 dry-run 假执行 + F-02 _root.py 编码 + F-03 select �
 """
 import json
 import os
+from test_regression_room_delivery import seed_room
 import shutil
 import subprocess
 import sys
@@ -118,7 +119,7 @@ sec("F-01 A. 未知 --flag 必须显式拒绝并列出合法参数")
 # ══════════════════════════════════════════════════════════════════════
 _sb = _sandbox()
 _run("mode_gate.py", ["declare", "2"], _sb)
-_run("mode_gate.py", ["room-start", "X"], _sb)
+seed_room(_sb, "X")
 
 _rc, _txt, _j = _run("mode_gate.py", ["room-end", "X", "--forse"], _sb)
 check("★ 未知 flag --forse → ok=false", _j is not None and _j.get("ok") is False,
@@ -153,7 +154,7 @@ sec("F-01 B. room-end --dry-run 零副作用")
 # ══════════════════════════════════════════════════════════════════════
 _sb = _sandbox()
 _run("mode_gate.py", ["declare", "2"], _sb)
-_run("mode_gate.py", ["room-start", "Y"], _sb)
+seed_room(_sb, "Y")
 
 _st_path = os.path.join(_sb, "mode_state.json")
 _before_state = json.load(open(_st_path, encoding="utf-8"))
@@ -204,7 +205,7 @@ sec("F-01 C. 不带 --dry-run 时行为不变（真执行、真留痕）")
 # ══════════════════════════════════════════════════════════════════════
 _sb = _sandbox()
 _run("mode_gate.py", ["declare", "2"], _sb)
-_run("mode_gate.py", ["room-start", "Z"], _sb)
+seed_room(_sb, "Z")
 _before2 = _snapshot(_sb)
 _rc, _txt, _j = _run("mode_gate.py", ["room-end", "Z", "--force"], _sb)
 check("真执行退出码 0", _rc == 0, _rc)

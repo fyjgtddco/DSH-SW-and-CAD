@@ -76,12 +76,22 @@ engineering/tools/load_cases/
 engineering/tools/physics_runs/
 engineering/tools/mode_logs/
 engineering/tools/.defense/
+engineering/tools/run-log-archive/
+engineering/tools/seven_stage/
+engineering/tools/trace/
+engineering/tools/webots_runs/
+engineering/tools/webots_jobs.sqlite3*
+engineering/tools/webots_state.json
+engineering/tools/webots_instance.lock
+engineering/plugins/dsh-engineering-ui/dsh-sw-and-cad-card/
+engineering/plugins/dsh-engineering-ui/.dsh-card-*/
 engineering/output/
 
 # 交付产物（零件/图纸/截图）不随代码分发
 engineering/examples/
 engineering/*.SLDPRT
 engineering/*.png
+/_*.png
 *.SLDPRT
 *.SLDASM
 *.SLDDRW

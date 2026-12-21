@@ -48,11 +48,15 @@ async function run(sliding) {
   const call=async (agent,action,data={},identity={})=>JSON.parse((await tool.execute(
     {taskId,action,...identity,dataJson:JSON.stringify(data)},{agent})).text);
   const reply=async (value,fake=false)=>{
-    const q=read().question.items[0],id='TEST-answer-'+messages.length,callId='TEST-ask-'+id;
-    if (fake==='options') q.options.reverse();
+    const questions=read().question.items,id='TEST-answer-'+messages.length,callId='TEST-ask-'+id;
+    if (fake==='options') questions[0].options.reverse();
     messages.push({role:'assistant',content:[{type:'tool-call',name:fake===true?'other':'ask_user_question',id:callId,
-      arguments:{questions:[q]}}]},{id,role:'tool',toolCallId:callId,source:{kind:'tool',callId},
-      content:[{type:'text',text:JSON.stringify({answers:[{id:q.id,selected:q.options?[value]:[],custom:q.options?'':value}]})}]});
+      arguments:{questions}}]},{id,role:'tool',toolCallId:callId,source:{kind:'tool',callId},
+      content:[{type:'text',text:JSON.stringify({answers:questions.map(q=>{
+        // 审批/分支等选择题按给定选项点选；参数采集题（designIntake，值为按 key 的映射）走宿主「自定义」栏填写实际数值。
+        const byChoice=q.options && (typeof value==='string' || value===true);
+        return {id:q.id,selected:byChoice?[value]:[],custom:byChoice?'':(typeof value==='string'?value:value[q.key])};
+      })})}]});
     return call(root,'capture',{messageId:id});
   };
   async function submit(parameters,extra={}) {
@@ -170,7 +174,10 @@ async function run(sliding) {
     assert.equal(read().active.dependencies[0].name,hub+'.travel');
     assert.equal(read().active.dependencies[0].value,travel);
     assert.equal((await finish({faceWidth:{value:12,unit:'mm'}},{bindings:{faceWidth:{...bindings.position,
-      location:'轮毂两端面',meaning:'轮毂宽度',datum:'轮毂左端面'}}})).active.cardId,'dsh-cad-handoff');
+      location:'轮毂两端面',meaning:'轮毂宽度',datum:'轮毂左端面'}}})).question.stage,'cad');
+    assert.equal((await reply({use:'齿轮轴毂传动',load:'10 Nm',space:'轴端 50 mm',acceptance:'定位误差 1 mm',
+      cad_dimensions:'轮毂宽度 12 mm',cad_material:'FIXTURE-01',cad_datum:'底面中心',
+      cad_fit:'H7/g6',cad_source:'图纸 FIXTURE-01'})).active.cardId,'dsh-cad-handoff');
     const cadSpec={parts:[{id:'gear',geometry:'TEST 圆柱定位样件',materialOrModel:'FIXTURE-01',
       dimensions:[{name:'厚度',value:12,unit:'mm',basis:'TEST 临时样件'}]}],
       placement:[{part:'gear',to:'ground',datum:'底面中心',position_mm:[0,0,35],rotation_deg:[0,0,0]}]};

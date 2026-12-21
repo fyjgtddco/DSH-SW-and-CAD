@@ -62,7 +62,7 @@ function inlineLocalLibs(src, libDir) {
   const names = new Set();
   // 【子目录 import】原来只认 './x.js'，遇到 './run-log/y.mjs' 整份漏掉 →
   //   data: URL 无法解析相对路径 → 测试文件 ERR_UNSUPPORTED_RESOLVE_REQUEST。
-  const re = /from '\.\/((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|mjs))'/g;
+  const re = /from '((?:\.\.?\/)(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|mjs))'/g;
   let m;
   while ((m = re.exec(src)) !== null) names.add(m[1]);
   for (const name of names) {
@@ -71,7 +71,7 @@ function inlineLocalLibs(src, libDir) {
     try { own = join(libDir, name); body = readFileSync(own, 'utf8'); } catch (e) { continue; }
     // 递归基准 = 该模块自己的目录（子目录 import 才解析得对）
     const inner = inlineLocalLibs(body, dirname(own));
-    out = out.split("from './" + name + "'").join("from '" + url(inner) + "'");
+    out = out.split("from '" + name + "'").join("from '" + url(inner) + "'");
   }
   return out;
 }
@@ -89,7 +89,7 @@ const rewritten = inlineLocalLibs(readFileSync(join(__dirname, '..', 'lib', 'ind
 
 const { apply } = await import(url(rewritten));
 
-function harness() {
+function harness(descendants = [], agents = new Map()) {
   const hooks = new Map();
   const ctx = {
     // 【Webots 接入】index.js 已声明 inject 含 'tools' 并调用 ctx.tools.guard。
@@ -103,8 +103,8 @@ function harness() {
     webServer: { register() { return () => {}; } },
     sessionPersistence: { async open() { throw new Error('no session'); }, async stat() { return null; } },
     sessions: {},
-    agents: { get() { return undefined; }, roots() { return []; } },
-    subagents: { async listDescendants() { return []; } },
+    agents: { get(id) { return agents.get(id); }, roots() { return []; } },
+    subagents: { async listDescendants() { return descendants; } },
     userQuestions: { ask() { return new Promise(() => {}); } },
   };
   const dispose = apply(ctx);
@@ -282,8 +282,9 @@ test('同一子代理会话反复重建时保留续跑次数', async () => {
     await pre({ agent, turn, modelSelection }, nextFn);
     await onError({ agent, turn, provider: modelSelection.provider,
       failure: { code: 'RATE_LIMIT', model: modelSelection.model } }, nextFn);
-    await onDisposed({ agent });
+    // 预算统计的是实际投递，释放前让本轮续跑完成。
     await new Promise(resolve => setTimeout(resolve, 35));
+    await onDisposed({ agent });
   }
   assert.equal(resumed.length, 2);
   dispose();
@@ -316,4 +317,36 @@ test('关闭接管时保留候选配置，压缩超限时能跳过窗口偏小�
   } finally {
     writeFileSync(file, original);
   }
+});
+
+test('若会话在续跑前已释放，不向旧代理投递', async () => {
+  const { all, dispose } = harness();
+  const resumed = [], selected = [];
+  const agent = fakeAgent('disposed-before-resume', true, selected, resumed);
+  await all('agent/request-error')[0]({agent, turn:1, provider:'p1',
+    failure:{code:'RATE_LIMIT',model:'m1'}}, nextFn);
+  assert.equal(selected.length,1);
+  await all('agent/disposed')[0]({agent});
+  dispose();
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.equal(resumed.length,0);
+});
+
+test('普通预设子会话不受工程并发名额限制，工程预设仍受限', async () => {
+  const { all, dispose } = harness(Array.from({length:20}, (_,i) =>
+    ({id:'child'+i,kind:'child',activity:'running'})), new Map([['parent', {id:'parent', agentPreset:'engineering'}]]));
+  try {
+    const gate = all('tools/pre-execute').find(fn => String(fn).includes('isEngineeringScope'));
+    assert.ok(gate);
+    for (const parentSession of ['parent', 'unknown']) {
+      const agent = {id:'inherited', session:{header:{parentSession}}};
+      const result = await gate({name:'subagent',agent},async()=>({kind:'passed'}));
+      assert.equal(result.kind,parentSession === 'parent' ? 'deny' : 'passed');
+    }
+    for (const preset of ['default','standard','engineering']) {
+      const agent={id:'child',agentPreset:preset,session:{header:{parentSession:'parent',agentPreset:preset}}};
+      const result=await gate({name:'subagent',agent},async()=>({kind:'passed'}));
+      assert.equal(result.kind,preset === 'engineering' ? 'deny' : 'passed');
+    }
+  } finally { dispose(); }
 });

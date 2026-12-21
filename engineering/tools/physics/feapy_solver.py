@@ -129,6 +129,8 @@ def mesh_rect(x0,x1,y0,y1,nx,ny):
 
 
 def mesh_box(x0,x1,y0,y1,z0,z1,nx,ny,nz):
+    if min(nx,ny,nz) <= 0 or not (x0 < x1 and y0 < y1 and z0 < z1):
+        raise ValueError("mesh_box requires positive subdivisions and increasing bounds")
     nodes=[]
     for i in range(nx+1):
         for j in range(ny+1):
@@ -143,12 +145,9 @@ def mesh_box(x0,x1,y0,y1,z0,z1,nx,ny,nz):
                 v=[idx,idx+1,idx+(nz+1),idx+(nz+1)+1,
                    idx+(ny+1)*(nz+1),idx+(ny+1)*(nz+1)+1,
                    idx+(ny+1)*(nz+1)+(nz+1),idx+(ny+1)*(nz+1)+(nz+1)+1]
-                elems.append([v[0],v[1],v[2],v[4]])
-                elems.append([v[1],v[3],v[2],v[6]])
-                elems.append([v[1],v[5],v[3],v[7]])
-                elems.append([v[1],v[2],v[3],v[6]])
-                elems.append([v[1],v[3],v[6],v[7]])
-                elems.append([v[1],v[4],v[5],v[7]])
+                # 绕体对角线 0→7 环切，保持正体积及相邻格公共面的对角线一致。
+                for a,b in ((4,6),(6,2),(2,3),(3,1),(1,5),(5,4)):
+                    elems.append([v[0],v[a],v[b],v[7]])
     return nodes,np.array(elems)
 
 

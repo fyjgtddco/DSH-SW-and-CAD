@@ -4370,56 +4370,29 @@ def _pre_finish_residue_guard():
     return True, {"checked": True, "alive": [], "count": 0}
 
 
-def _archive_finished(state, done_count, total, message):
-    # ══ 【三大防线 · 交付前总闸】══════════════════════════════════════
-    # 用户要求：三道防线必须在"合适的时刻强制发挥作用"。而【宣告任务完成】
-    #   是不可逆的终态 —— 一旦写 TASK_FINISHED.json，守卫就放行、对话就结束。
-    #   因此这是最后、也是最重要的一道强制点：任何房间三防线未通过，
-    #   一律拒绝归档，退回"继续干活"。
-    if not bypass_requested():
-        # ══ 【模式二新流程 · 交付前总闸】══════════════════════════════════
-        # 用户要求「所有改动都要写在代码里强制执行」。因此把原先只写在
-        #   SKILL.md 里的流程要求（十阶段走完 / 题数达标 / 编制由总计子代理
-        #   编制由总计子代理决定 / 监控器逐件验收 / 邻接尺寸一致）升级为**总闸**：
-        #   任一不满足 → 拒绝归档（拒绝宣告完成）。
-        #
-        # 这是"不可逆终态"前的最后一道强制点，与下面的三道防线并列。
-        try:
-            _m2g, _m2gerr = _m2_require()
-            if _m2g is not None:
-                _pd = _m2g.pre_delivery_check(_m2_work_dir(state))
-                if not _pd.get("ok"):
-                    _nl3 = chr(10)
-                    _ls3 = ["=== 【模式二流程】交付前总闸拦截：流程契约未满足 ===", ""]
-                    for _b in (_pd.get("blockers") or [])[:20]:
-                        _ls3.append("  ✗ " + str(_b))
-                    _ls3 += [
-                        "",
-                        "任务【不得】宣告完成。请先补齐上述各项：",
-                        "  ① 工程分析走完并由真人批准（mode2_flow.py seven-status 查看）；",
-                        "  ② 真人澄清的原话都已被 interpret（不留待办消息）；",
-                        "  ③ 房间草案已由真实根会话登记（mode2_flow.py register-design）；",
-                        "  ④ 每个零件保存后由监控器记账（part-saved），验收时核对三大防线凭据；",
-                        "  ⑤ 台账审计与邻接尺寸由监控器 verify-task 一次算完。",
-                        "",
-                        "（确需放行：设 DSH_DEFENSE_BYPASS=1，会留痕到 reports/defense_bypass.json）",
-                    ]
-                    return {
-                        "ok": False,
-                        "gate": "MODE2_PRE_DELIVERY_BLOCKED",
-                        "blockers": _pd.get("blockers"),
-                        "check_detail": _pd,
-                        "message": _nl3.join(_ls3),
-                    }
-        except Exception as _e2:
-            # 总闸自身异常【不得】静默放行 —— 明确报错让人看到
-            return {
-                "ok": False,
-                "gate": "MODE2_PRE_DELIVERY_ERROR",
-                "error": "交付前总闸执行异常: %r" % (_e2,),
-                "message": ("【模式二流程】交付前总闸无法执行，按 fail-closed 拒绝归档。"
-                            "请检查 tools/mode2_flow.py 是否完好。"),
-            }
+def _archive_finished(state, done_count, total, message, *, automatic=False):
+    """房间自动收尾和根会话 select 走同一交付总闸。防线绕行不替代交付凭证。"""
+    try:
+        _m2g, _m2gerr = _m2_require()
+        if _m2g is None:
+            raise RuntimeError(_m2gerr)
+        _pd = _m2g.pre_delivery_check(_m2_work_dir(state))
+    except Exception as exc:
+        return {"ok": False, "gate": "MODE2_PRE_DELIVERY_ERROR",
+                "error": "交付前总闸执行异常: %r" % (exc,),
+                "message": "交付检查不可用，拒绝归档。请检查 tools/mode2_flow.py。"}
+    simulation = state.get("step") == "simulation_only"
+    if not _pd.get("ok"):
+        blockers = _pd.get("blockers") or []
+        return {"ok": False, "gate": "MODE2_PRE_DELIVERY_BLOCKED",
+                "step": state.get("step"), "blockers": blockers, "check_detail": _pd,
+                "message": "交付检查未通过。补齐下列各项后重试 workflow_gate.py select。\n"
+                           + "\n".join(str(item) for item in blockers[:20])}
+    if simulation != bool(_pd.get("simulation_only")) or (simulation and (automatic or total)):
+        return {"ok": False, "gate": "MODE2_DELIVERY_MISMATCH",
+                "error": "当前流程与已批准的交付类型不符，请复核并重新登记编制。"}
+
+    if not simulation and not bypass_requested():
         try:
             import defense_gate as _dg
             _dt = _dg.check_task_defense()
@@ -4478,18 +4451,14 @@ def _archive_finished(state, done_count, total, message):
                             "异常: %r\n\n"
                             "确需放行：DSH_DEFENSE_BYPASS=1（会留痕）。" % (_e_other,)),
             }
-    else:
-        # 【合法绕行留痕】DSH_DEFENSE_BYPASS=1 跳过总闸，但必须记账（绝不静默）
+    elif not simulation:
+        # 【合法绕行留痕】DSH_DEFENSE_BYPASS=1 跳过三防线，但必须记账（绝不静默）
         try:
             import defense_gate as _dg
-            _dg.log_bypass("workflow_gate.finish",
+            _dg.log_bypass("mode_gate.auto-finish" if automatic else "workflow_gate.finish",
                            reason="DSH_DEFENSE_BYPASS=1", by="env")
         except Exception:
             pass
-    """【bug4修复】任务全部完成：状态机收敛到 finished，一次性给出收尾协议。
-
-    归档后 select 不再返回任何可执行内容——这是防止'循环交代结果'的代码级闸门。
-    """
     # ── 【残留检测 · 结束前】归档是不可逆终态，先确认没有活着的子对话 ────
     _nl = chr(10)
     _ok_fin, _fin_info = _pre_finish_residue_guard()
@@ -4536,6 +4505,9 @@ def _archive_finished(state, done_count, total, message):
             }, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+    if automatic or simulation:
+        # room-end 不清理任务文件，仿真交付的 scripts/ 也必须保留。
+        return {"ok": True, "step": "finished", "finished": True, "message": message}
     # ══ 【2026-11-07 · 收尾清理】把中间产物与失败零件清掉，只留交付物 ══════
     # 用户要求（原文）：「让主对话最后收尾的时候，直接删去那些奇奇怪怪的文件
     #   和失败的建模文档」。
@@ -4772,6 +4744,8 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "message": "请修正参数后重新调用（不接受多余或拼错的参数）。",
         }
     # 【bug4修复】已收尾的任务再次调用 select = 循环交代的源头，代码级拦截
+    if state.get("step") == "simulation_only":
+        return _archive_finished(state, 0, 0, "纯仿真交付验收记录已核对，保留脚本和报告。")
     if state.get("step") == "finished":
         return {"ok": False, "gate": "ALREADY_FINISHED", "step": "finished",
                 "finished_at": state.get("finished_at"),
@@ -5086,6 +5060,11 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
         _sp_ticket = (_sp or {}).get("seven_stage_ticket")
         _seven_ticket_match = (not _seven_ok) or (not _sp_ok) or (
             str(_sp_ticket or "") == str(_seven_ticket or ""))
+        # ══ 【2026-12-20 · BUG-003】纯仿真交付（已整卡排除 dsh-cad-handoff）══════
+        # 工程分析批准凭证明确为 simulation-only 时，本任务没有建模房间：不登记监控器、
+        # 不开建模小屋、不进入波次循环，select 直接返回「可运行仿真程序」交付指令。
+        _sim_delivery = bool(_seven_ok and (_seven.get("simulation_only") is True
+                                             or _seven.get("delivery") == "simulation-only"))
         _m2_block = {
             "plan_file": _m2mod.plan_path(_wd3),
             "analysis_engine": ANALYSIS_ENGINE,
@@ -5100,6 +5079,8 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "subagent_plan_error": (None if _sp.get("ok") else _sp.get("error")),
             "plan_ticket": _sp_ticket,
             "ticket_matches_plan": bool(_seven_ticket_match),
+            "simulation_only": bool(_sim_delivery),
+            **({"delivery": "simulation-only"} if _sim_delivery else {}),
             "authority": _m2mod.SUBPLAN_AUTHORITY,
             "rule": ("子代理数量不固定 —— 必须由【真实根会话】先让工程分析交出"
                      "房间草案（engineering_analysis_step review + 真人批准），"
@@ -5118,6 +5099,31 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
     # 失败【不阻断】select：监控器没接入时本就要能走完门禁；结果如实回传，
     #   让调用方知道"这一轮没有监控器权威"。
     _monitor_plan = None
+    if _m2_block and _m2_block.get("simulation_only"):
+        if not _m2mod.plan_matches_design(_sp, _seven, state.get("task_id")):
+            return {"ok": False, "gate": "SUBAGENT_PLAN_STALE", "error": "纯仿真编制已失效，请重新登记。"}
+        state["monitor_plan"] = {"ok": True, "skipped": True,
+                                 "reason": "simulation-only：无建模房间，无需 SW 监控"}
+        state["step"] = "simulation_only"
+        save_state(state)
+        return {
+            "acceptance_template": {"task_id": state["task_id"], "ticket": _seven["ticket"],
+                                    "entry": "scripts/main.py", "sha256": "", "passed": False, "summary": ""},
+            "ok": True, "step": "simulation_only", "simulation_only": True,
+            "delivery": "simulation-only", "skip_modeling": True,
+            "choice": choice, "parallel_mode": parallel,
+            "pending_rooms": [], "wave_rooms": [], "all_pending_rooms": [], "all_pending_count": 0,
+            "wave": 0, "wave_name": "纯仿真交付（无建模房间）",
+            "subagent_config": state.get("subagent_config"),
+            "subagent_plan": _m2_block,
+            "message": ("=== 纯仿真交付 | 无需建模房间 ===\n"
+                        "工程总控已在路线中整卡排除 dsh-cad-handoff（制造级 CAD 交接），"
+                        "经真人批准的交付物是可运行的归一化运动学仿真程序。\n"
+                        "本任务 0 个建模房间：不调用 room-start、不派生建模小屋、不调用 sw_bridge 建模、不导出工程图。\n"
+                        "请直接按已批准的仿真规格在任务目录 scripts/ 下编写并运行可运行仿真程序，"
+                        "按 acceptance_template 把任务编号、票据、入口相对路径、入口文件 SHA256 小写值、实测是否通过和中文验收说明写入 reports/simulation_acceptance.json。再次调用 workflow_gate.py select 完成核对，问题写入 .md。"),
+            "monitor_plan": {"ok": True, "skipped": True, "reason": "simulation-only"},
+        }
     try:
         import sw_monitor_client as _mc_sel
         if _mc_sel.enabled():

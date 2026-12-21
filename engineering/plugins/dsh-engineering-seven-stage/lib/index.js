@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { installExpertCards } from './expert-cards.js';
 
 export const name = 'dsh-engineering-seven-stage';
@@ -88,13 +89,32 @@ function engineeringAnswers(agent, record, question) {
     const answer=answers.find(a=>a.id===q.id);
     if (q.options) {
       const options=asked.get(q.id).options;
-      if (answer?.custom?.trim() || answer?.selected?.length!==1 || !Array.isArray(options) ||
+      const custom=answer?.custom?.trim() ?? '';
+      // 【2026-12-21 · BUG-008】参数采集题（designIntake）是选择题：点选候选项有效，
+      //   在宿主「自定义」栏填写的实际数值/图号/实测记录同样有效（选项只是快捷候选）。
+      //   非参数采集题（如 planner/design 的 request 题）维持原严格规则：只能从给定选项里单选。
+      if (question.designIntake) {
+        if (!Array.isArray(options)) {
+          // 升级前发出的旧填空题（题面无 options）：真人自填的文字（含留空）仍按原题接收。
+          return !answer?.selected?.length ? [[q.key,custom]] : [];
+        }
+        if (options.length!==q.options.length || !q.options.every((o,i)=>o.label===options[i]?.label)) return [];
+        if (answer?.selected?.length===1 && !custom && q.options.some(o=>o.label===answer.selected[0])) return [[q.key,answer.selected[0]]];
+        // 未点选任何候选项（选了「自定义」或在宿主里跳过留空）：按自填文字登记，空串交给 inputIssue 记为缺口。
+        if (!answer?.selected?.length) return [[q.key,custom]];
+        return [];
+      }
+      if (custom || answer?.selected?.length!==1 || !Array.isArray(options) ||
         options.length!==q.options.length || !q.options.every((o,i)=>o.label===options[i]?.label) ||
         !q.options.some(o=>o.label===answer.selected[0])) return [];
       return [[q.key,answer.selected[0]]];
     }
     if (!asked.get(q.id).options?.length && !answer?.selected?.length &&
-        typeof answer?.custom==='string' && answer.custom.trim()) return [[q.key,answer.custom.trim()]];
+        request.questions.filter(item=>item.id===q.id).length===1) {
+      const custom=answer?.custom?.trim() ?? '';
+      // 真实跳过的必填项只登记缺口，保留其余同批回答。伪造或缺少回执仍整批拒绝。
+      if (custom || question.designIntake) return [[q.key,custom]];
+    }
     return [];
   }));
 }
@@ -119,30 +139,91 @@ export async function apply(ctx, config = {}) {
  * SET_ABSOLUTE_SEVEN_STAGE_PATHS，把整个 engineering preset 拖垮，
  * 表现为 webserver: duplicate exact route "/dsh-engineering-ui/agents"。
  *
- * 候选顺序（第一个【绝对路径】胜出，不按"文件是否存在"重排）：
- *   ① config.workflowFile / DSH_SEVEN_STAGE_WORKFLOW_FILE（部署方显式指定）
- *   ② DSH_STATE_DIR/workflow_state.json（宿主注入的权威状态目录）
- *   ③ <DSH_HOME>/.agent-presets/engineering/tools/workflow_state.json
- *      —— 与 Python 侧 _store.state_dir() 的默认落点完全一致
- *   ④ <USERPROFILE>/.dsh/... 同上（DSH_HOME 没注入时的兜底）
+ * 【BUG-001 修复】解析顺序与 Python 侧 `_store.state_dir()` / `_root.py` 对齐：
+ *   ① config.workflowFile / DSH_SEVEN_STAGE_WORKFLOW_FILE（部署方显式指定，即使文件不存在也认它）
+ *   ② DSH_STATE_DIR/workflow_state.json（显式注入的权威状态目录，即使目录未 init）
+ *   ③ 安装副本 tools 目录【实际存在时】：
+ *        <DSH_HOME>/.agent-presets/engineering/tools、<DSH_HOME>/engineering/tools、
+ *        <USERPROFILE>/.dsh/... 同上（与 _store._installed_tools_dir() 一致）
+ *   ④ DSH_ENGINEERING_ROOT 推导的 tools/workflow_state.json
+ *   ⑤ 安装副本 tools 不存在时，按 _root.py 的方式探测工程根：
+ *        a) 本插件随包分发的 tools（从模块位置向上找含 mode_gate.py+workflow_gate.py 的 tools/）
+ *        b) 从 process.cwd() 向上找 <dir>/engineering/tools 或 <dir>/tools（同样要求双指纹脚本）
+ *   ⑥ 都找不到时回退到默认安装路径（保留可操作错误），而不是抛异常。
+ *
+ * 现场（BUG-001）：npm 包安装后 ~/.dsh/.agent-presets/engineering/tools 并不存在
+ * （除非用户手动建 junction），而门禁 CLI 从仓库跑时把状态写在 <仓库>/engineering/tools。
+ * 旧实现只列了 ③ 的默认路径且不检查目录存在 → 插件读不存在的文件报 ENOENT。
+ * 注意：①② 是显式配置，绝不因"文件暂不存在"而跳过；③④⑤ 只在目录真实存在时采用，
+ * 避免 Node 与 Python 各认一个目录造成状态分裂。
  */
 function resolveWorkflowFile(config, nonEmpty) {
-  const cands = [];
-  cands.push(nonEmpty(config.workflowFile));
-  cands.push(nonEmpty(process.env.DSH_SEVEN_STAGE_WORKFLOW_FILE));
+  const isAbs = v => typeof v === 'string' && isAbsolute(v);
+  const isDir = d => { try { return !!d && existsSync(d); } catch { return false; } };
+  // ① 显式指定文件
+  const explicit = nonEmpty(config.workflowFile) || nonEmpty(process.env.DSH_SEVEN_STAGE_WORKFLOW_FILE);
+  if (isAbs(explicit)) return explicit;
+  // ② 显式状态目录
+  const stateRoot = nonEmpty(process.env.DSH_STATE_DIR);
+  if (isAbs(stateRoot)) return join(stateRoot, 'workflow_state.json');
   const home = nonEmpty(process.env.DSH_HOME)
     || (nonEmpty(process.env.USERPROFILE) ? join(process.env.USERPROFILE.trim(), '.dsh') : undefined)
     || (() => { try { return join(homedir(), '.dsh'); } catch { return undefined; } })();
-  const stateRoot = nonEmpty(process.env.DSH_STATE_DIR);
-  if (stateRoot) cands.push(join(stateRoot, 'workflow_state.json'));
-  if (home) cands.push(join(home, '.agent-presets', 'engineering', 'tools', 'workflow_state.json'));
-  const abs = cands.filter(v => typeof v === 'string' && isAbsolute(v));
-  // ⚠️ 【不要】按"文件是否存在"重排候选。
-  //   踩过的坑：显式注入的 DSH_STATE_DIR 指向一个还没 init 过的目录（首次运行），
-  //   而 ~/.dsh/... 下恰好有上一次任务留下的 workflow_state.json ——
-  //   一旦按存在性挑，就会挑到【别人那次任务】的状态文件，
-  //   于是 Node 写 A 目录、Python 读 B 目录，凭证永远对不上。
-  return abs.length ? abs[0] : undefined;
+  const userHome = nonEmpty(process.env.USERPROFILE) || nonEmpty(process.env.HOME);
+  // ③ 安装副本 tools（目录真实存在才算）
+  const installedCands = [];
+  if (home) {
+    installedCands.push(join(home, '.agent-presets', 'engineering', 'tools'));
+    installedCands.push(join(home, 'engineering', 'tools'));
+  }
+  if (userHome) {
+    installedCands.push(join(userHome, '.dsh', '.agent-presets', 'engineering', 'tools'));
+    installedCands.push(join(userHome, '.dsh', 'engineering', 'tools'));
+  }
+  for (const d of installedCands) if (isDir(d)) return join(d, 'workflow_state.json');
+  // ④ DSH_ENGINEERING_ROOT
+  const envRoot = nonEmpty(process.env.DSH_ENGINEERING_ROOT);
+  if (envRoot) {
+    const r = isAbsolute(envRoot) ? envRoot : resolve(envRoot);
+    const tools = r.replace(/[\\/]+$/, '').toLowerCase().endsWith('tools') ? r : join(r, 'tools');
+    if (isDir(tools)) return join(tools, 'workflow_state.json');
+  }
+  // ⑤ 探测源码/仓库工程根（与 _root.py 相同的双指纹判据）
+  // 先找已有状态。首次安装尚未 init 时，回退到含两个门禁脚本的随包目录，
+  // 让插件与 Python _store 使用同一路径，不能回退到不存在的旧安装目录。
+  const hasGates = dir => { try { return existsSync(join(dir, 'mode_gate.py')) && existsSync(join(dir, 'workflow_gate.py')); } catch { return false; } };
+  const hasState = dir => { try { return existsSync(join(dir, 'workflow_state.json')); } catch { return false; } };
+  let localTools;
+  // a) 本插件随包分发的 tools（从模块位置向上）
+  try {
+    let d = dirname(fileURLToPath(import.meta.url));
+    for (let i = 0; i < 8 && d; i++) {
+      const cand = join(d, 'tools');
+      if (!localTools && hasGates(cand)) localTools=cand;
+      if (hasGates(cand) && hasState(cand)) return join(cand, 'workflow_state.json');
+      const parent = dirname(d);
+      if (parent === d) break;
+      d = parent;
+    }
+  } catch {}
+  // b) 从 cwd 向上：<dir>/engineering/tools 或 <dir>/tools
+  try {
+    let d = process.cwd();
+    for (let i = 0; i < 24 && d; i++) {
+      for (const cand of [join(d, 'engineering', 'tools'), join(d, 'tools')]) {
+        if (!localTools && hasGates(cand)) localTools=cand;
+        if (hasGates(cand) && hasState(cand)) return join(cand, 'workflow_state.json');
+      }
+      const parent = dirname(d);
+      if (parent === d) break;
+      d = parent;
+    }
+  } catch {}
+  // 初次挂载早于 init 时，仅源码工程可先绑定本地 tools，不误选 npm 包的空目录。
+  if (localTools) return join(localTools,'workflow_state.json');
+  // ⑥ 默认安装路径（可能暂不存在 → 交给调用方报可操作错误）
+  if (home) return join(home, '.agent-presets', 'engineering', 'tools', 'workflow_state.json');
+  return undefined;
 }
 
 /**
@@ -246,8 +327,9 @@ export function install(ctx, config, createUserMessage) {
 
   if (missing.length) return installDisabled(ctx, msg, missing, stateDir, workflowFile);
 
+  const readWorkflow=()=>JSON.parse(readFileSync(workflowFile,'utf8').replace(/^\uFEFF/,''));
   function currentWorkflow(task) {
-    const wf = JSON.parse(readFileSync(workflowFile,'utf8').replace(/^\uFEFF/,''));
+    const wf = readWorkflow();
     check(wf.task_id===task,'WRONG_DSH_WORKFLOW_TASK');
     // 引擎标识保留 seven_v03 这个历史串：它是 workflow_state 里的【版本标记】，
     // 不是"七阶段引擎还在"的证据。改成新串会让所有已 init 的任务当场失效，
@@ -257,10 +339,14 @@ export function install(ctx, config, createUserMessage) {
     return wf;
   }
 
-  const experts=installExpertCards(ctx,{stateDir,currentWorkflow,actorOf,
+  const experts=installExpertCards(ctx,{stateDir,currentWorkflow,readWorkflow,actorOf,
     userMessages:directUser,answersOf:engineeringAnswers,message:msg});
   instances.add(experts);
   ctx.on('agent/turn-stopping', ({agent}) => experts.afterTurn(agent));
-  ctx.on('dispose', () => { instances.delete(experts); });
-  return experts.dispose;
+  // 【2026-12-20 · BUG-001 修复】记录子代理状态：回合被中断/异常后宿主会置 idle/error，
+  //   若状态机仍停在 solving，dispatch/status 据此自动唤醒同一 worker 续跑。
+  ctx.on('agent/status', payload => experts.noteStatus?.(payload));
+  const dispose=()=>{ if (instances.delete(experts)) experts.dispose(); };
+  ctx.on('dispose',dispose);
+  return dispose;
 }

@@ -1662,8 +1662,8 @@ def _prefer_l1_backend(load_case_dict, output_dir, backend=None):
     _upgraded = (_target == "feapy")
     # ── L1 求解失败时必须退回（不能因为"想升级"反而丢掉结论）──────────────
     if _upgraded and not (isinstance(_fea, dict) and _fea.get("ok")):
-        _fea_l1_err = (_fea or {}).get("error")
-        _fea = fea_solver.solve_fea(load_case_dict, output_dir=output_dir)
+        _fea_l1_err = (_fea or {}).get("error") or "feapy 未返回有效结果"
+        _fea = fea_solver.solve_fea(load_case_dict, output_dir=output_dir, backend="analytical")
         _upgraded = False
     else:
         _fea_l1_err = None
@@ -1680,7 +1680,10 @@ def _prefer_l1_backend(load_case_dict, output_dir, backend=None):
         _fea["solver_level"] = ("L1" if _bk.startswith(("pure_python", "feapy"))
                                 else "L0" if _bk else "UNKNOWN")
         _fea["is_3d_fea"] = False
-    if _upgraded and not _has_3d:
+    if _fea_l1_err:
+        _note = ("L1 求解失败，已回退到 L0 解析解。" if _fea.get("ok")
+                 else "L1 与 L0 求解均失败，无法给出校核结论。")
+    elif _upgraded and not _has_3d:
         _note = ("已升级到 L1（numpy CST 2D 平面应力数值解）—— 仍不是 3D FEA；"
                  "本机 3D 求解器不可用（Gmsh/CalculiX/Code_Aster/Elmer 均未安装），"
                  "薄壁/镂空件的 3D 应力集中无法评估")

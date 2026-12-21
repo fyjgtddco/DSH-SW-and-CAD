@@ -13,7 +13,7 @@ try {
   const workflowFile=join(dir,'workflow.json');
   const statePath=join(dir,'job.expert.json');
   const state=()=>JSON.parse(readFileSync(statePath,'utf8'));
-  writeFileSync(workflowFile,JSON.stringify({task_id:'job',seven_stage_root_session_id:'root',analysis_engine:'seven_v03'}));
+  writeFileSync(workflowFile,JSON.stringify({task_id:'job',seven_stage_root_session_id:'root',analysis_engine:'seven_v03',param_depth:'full'}));
   const awakenings=[], agents=new Map(), hooks=new Map();
   const rootMessages=[{id:'raw',role:'user',source:{kind:'user'},
     content:[{type:'text',text:'Civilian shaft and hub fixture. Width is to be measured. No axial sliding.'}]}];
@@ -54,12 +54,13 @@ try {
     taskId:'job',action,...identity,dataJson:JSON.stringify(data)
   },{agent:a})).text);
   const reply=async (question,answer,selected=false)=>{
+    const questions=Array.isArray(question)?question:[question];
     const id='answer-'+rootMessages.length+'-'+question.id, callId='ask-'+id;
     rootMessages.push({role:'assistant',content:[{type:'tool-call',name:'ask_user_question',id:callId,
-      arguments:{questions:[question]}}]},
+      arguments:{questions}}]},
     {id,role:'tool',toolCallId:callId,source:{kind:'tool',callId},content:[{type:'text',
-      text:JSON.stringify({answers:[{id:question.id,selected:selected ? [answer] : [],
-        ...(selected ? {} : {custom:answer})}]})}]});
+      text:JSON.stringify({answers:questions.map(q=>({id:q.id,selected:selected ? [answer] : [],
+        ...(selected ? {} : {custom:typeof answer==='string'?answer:answer[q.key]})}))})}]});
     return call(root,'capture',{messageId:id});
   };
   const payload=(parameters,check='fit')=>({parameters,recommendation:'Select the verified mounting envelope',calculations:'Fixture calculation',
@@ -87,6 +88,16 @@ try {
     checks:[{id:'fit',criterion:'The fixture fits the mounting envelope'}]};
 
   let status=await call(root,'start',{requirementMessageId:'raw'});
+  assert.deepEqual(status.question.items.map(q=>q.key),['use','load','space','acceptance']);
+  assert.equal(status.active,undefined);
+  const fields=status.question.items;
+  assert.equal((await reply(fields.map(q=>({...q,question:'改写'})),'伪造')).error,'EXPERT_ANSWER_INCOMPLETE');
+  status=await reply(fields,{use:'轴毂定位',load:'空载 0 N',space:'300',acceptance:''});
+  assert.equal(status.question.waitingForData,true);
+  assert.deepEqual(status.question.items.map(q=>q.key),['space','acceptance']);
+  assert.equal((await call(root,'dispatch')).question.items[0].id,status.question.items[0].id);
+  status=await reply(status.question.items,{space:'300 mm 台面螺栓安装',acceptance:'室内重复定位误差 1 mm'});
+  assert.equal(state().active.packet.confirmedInputs.load.value,'空载 0 N');
   assert.equal(status.active.stepId,'1.1',JSON.stringify(status));
   if (fresh) {
     assert.deepEqual(launched,[{label:'工程总控',parent:'root'}]);
@@ -197,7 +208,24 @@ try {
   renameSync(archives+'-saved',archives);
   assert.equal((await submit(design,{width:{value:25,unit:'cm'}})).phase,'closing');
   status=await turn(design);
+  assert.equal(status.phase,'blocked');
+  assert.equal(status.active,undefined);
+  const baseVersion=status.baselineVersion, priorFit=state().results.fit.receipt;
+  assert.deepEqual(status.question.items.map(q=>q.key),['cad_dimensions','cad_datum','cad_fit','cad_material','cad_source']);
+  status=await reply(status.question.items,{cad_dimensions:'需按图纸或实测补证',cad_datum:'底面中心',
+    cad_fit:'H7/g6',cad_material:'6061',cad_source:'图纸 F-01 R2'});
+  assert.deepEqual(status.question.items.map(q=>q.key),['cad_dimensions']);
+  status=await reply(status.question.items,'定位板宽 250 mm');
   assert.equal(status.active.cardId,'dsh-cad-handoff');
+  assert.equal(state().active.packet.inputs.cad_material.value,'6061');
+  assert.equal((await call(design,'support',{reason:'还缺固定孔间距及图纸位置'},status.active)).phase,'blocked');
+  status=await call(root,'status');
+  assert.equal(status.question.items[0].key,'cad_supplement_1');
+  assert.equal((await call(design,'submit',{},status.active)).error,'EXPERT_STEP_ACTION_DENIED');
+  status=await reply(status.question.items,'图纸 F-01 R2 固定孔距 50 mm');
+  assert.equal(status.baselineVersion,baseVersion);
+  assert.deepEqual(state().results.fit.receipt,priorFit);
+  assert.equal(state().active.dependencies.find(dep=>dep.name==='cad_supplement_1').value,'图纸 F-01 R2 固定孔距 50 mm');
   assert.notEqual(first.sessionId,projected(design).sessionId);
   assert.equal(state().active.dependencies.find(item=>item.name==='fit.width').value,250);
   assert.doesNotMatch(JSON.stringify(projected(design)),/OLD_HISTORY/);

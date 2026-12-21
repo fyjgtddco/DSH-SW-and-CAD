@@ -79,7 +79,7 @@ let mod = null;
   await import(env.url);
   const MOD = env.getMod();
   assert.ok(MOD, 'client.js 应调用 __ModuleLoader__.load()');
-  assert.equal(MOD.id, 'dsh-engineering-ui');
+  assert.equal(MOD.id, 'dsh-sw-and-cad');
   mod = MOD.factory((n) => (n === 'react' ? fakeReact() : {}));
   env.restore();
 }

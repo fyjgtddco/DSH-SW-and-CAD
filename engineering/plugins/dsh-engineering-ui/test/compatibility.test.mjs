@@ -85,22 +85,22 @@ function inlineLocalLibs(src, libDirUrl) {
   // 【子目录 import】原来只认 './x.js'，遇到 './run-log/y.mjs' 会整份漏掉 →
   //   data: URL 无法解析相对路径 → 整个测试文件 ERR_UNSUPPORTED_RESOLVE_REQUEST。
   //   现在允许子目录与 .mjs：目录层用 [A-Za-z0-9_.-] 逐个段匹配（. 已包含在段内）。
-  const re = /from '\.\/((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|mjs))'/g;
+  const re = /from '((?:\.\.?\/)(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|mjs))'/g;
   let m;
   while ((m = re.exec(src)) !== null) names.add(m[1]);
   for (const name of names) {
     let body, own;
     try {
-      own = new URL('./' + name, libDirUrl);
+      own = new URL(name, libDirUrl);
       body = readFileSync(own, 'utf8');
     } catch (e) {
       continue;   // 不是当前目录下的模块 → 交给显式替换链
     }
-    // 递归基准必须是【该模块自己的目录】：lib/run-log/x.mjs 里的 './y.mjs'
-    //   指的是 lib/run-log/y.mjs，不是 lib/y.mjs。
+    // 递归基准必须是【该模块自己的目录】：lib/run-log/x.mjs 里的 './y.mjs' 或 '../z.mjs'
+    //   指的是相对 lib/run-log/ 的路径，不是相对 lib/。
     const inner = inlineLocalLibs(body, new URL('.', own));
     const url = 'data:text/javascript;base64,' + Buffer.from(inner).toString('base64');
-    out = out.split("from './" + name + "'").join("from '" + url + "'");
+    out = out.split("from '" + name + "'").join("from '" + url + "'");
   }
   return out;
 }

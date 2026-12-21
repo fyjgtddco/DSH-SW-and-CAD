@@ -3,6 +3,7 @@ const LABELS = {root:'主对话',worker:'执行子代理',planner:'工程总控'
   design:'设计工程师',analyst:'分析师',review:'系统工程师',knowledge:'资料核验',unknown:'未绑定角色'};
 const TOOL_LABELS = {web_search:'联网检索', wait_agent:'等待子代理', ask_user_question:'等待真人答复',
   subagent_fork:'启动子代理', send_message:'发送消息', list_agents:'查询子代理'};
+const analysisTool = name => name === 'engineering_analysis_step' || name === 'engineering_seven_stage';
 const HOST_SOURCE = 'DSH 会话';
 const AUDIT_SOURCE = '工程分析台账';
 const clean = (v, max = 220) => typeof v === 'string'
@@ -16,7 +17,7 @@ const timestamp = v => {
 };
 const list = v => Array.isArray(v) ? v : [];
 const obj = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-const stepId = v => typeof v === 'string' && /^\d{1,2}\.\d{1,2}$/.test(v) ? v : null;
+const stepId = v => typeof v === 'string' && /^\d{1,2}\.\d{1,5}(?:\.(?:screen|options))?$/.test(v) ? v : null;
 const errorId = v => typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{1,119}$/.test(v) ? v : null;
 const parse = v => {
   if (typeof v !== 'string') return obj(v);
@@ -55,12 +56,12 @@ function pluginResult(message) {
 
 function callContext(args) {
   const payload = parse(args.dataJson);
-  return {taskId:id(args.taskId), step:stepId(payload.step), jobId:id(payload.jobId),
+  return {taskId:id(args.taskId), step:stepId(args.stepId ?? payload.step), jobId:id(payload.jobId),
     orderId:id(payload.orderId), messageId:id(payload.messageId),
-    role:ROLES.includes(payload.role) ? payload.role : null, revision:integer(payload.revision)};
+    role:ROLES.includes(payload.role) ? payload.role : null, revision:integer(args.baselineVersion ?? payload.revision)};
 }
 
-function failureContext(output, hostError, rejected) {
+function failureContext(output, hostError, rejected, tool) {
   if (!rejected) return {};
   const pluginCode = errorId(output.code) ?? errorId(output.error);
   const hostCode = errorId(hostError?.code);
@@ -68,7 +69,7 @@ function failureContext(output, hostError, rejected) {
     ? [output.error, output.note].map(x => clean(x,450)).filter((x,i,a) => x && x !== pluginCode && a.indexOf(x) === i)
     : [];
   return {failed:true, errorCode:pluginCode ?? hostCode, pluginCode, hostCode,
-    errorSource:output.ok === false ? '七阶段工具回执' : 'DSH 工具结果',
+    errorSource:output.ok === false ? (tool === 'engineering_analysis_step' ? '工程分析工具回执' : '七阶段工具回执') : 'DSH 工具结果',
     errorName:errorId(hostError?.name), errorStatus:integer(hostError?.status),
     detail:pluginDescription.join(' · ') || '日志未附可展示的错误说明',
     currentJobId:id(output.currentJob), currentOrderId:id(output.searchOrder?.id),
@@ -78,10 +79,10 @@ function failureContext(output, hostError, rejected) {
 function projection(view, at) {
   const p = obj(view.progress), current = obj(view.current), order = obj(view.search?.order);
   return {taskId:id(view.taskId), phase:clean(view.phase, 48),
-    step:stepId(current.step?.id ?? current.step ?? view.activeStep),
-    done:integer(p.done), total:integer(p.total), revision:integer(view.revision),
+    step:stepId(current.step?.id ?? current.step ?? view.active?.stepId ?? view.activeStep),
+    done:integer(p.done ?? view.completed), total:integer(p.total ?? view.total), revision:integer(view.baselineVersion ?? view.revision),
     waitingOn:clean(view.waitingOn), waitReason:clean(view.waitReason), changedAt:at,
-    source:'七阶段工具回执', jobs:list(view.dispatch).filter(j => j && id(j.jobId)).map(j => ({
+    source:view.baselineVersion != null ? '工程分析工具回执' : '七阶段工具回执', jobs:list(view.dispatch).filter(j => j && id(j.jobId)).map(j => ({
       role:ROLES.includes(j.role) ? j.role : 'unknown', id:id(j.jobId), step:stepId(j.step), kind:null
     })),
     search:id(order.id) ? {id:id(order.id), status:clean(order.status, 32), hitCount:integer(order.hitCount)} : null,
@@ -92,13 +93,16 @@ function projectState(s, spec, receipt) {
   const steps = Array.isArray(spec) ? spec : list(spec?.steps);
   const specMatches = steps.length > 0 && (Array.isArray(spec) || s.specHash === spec.sha256);
   const sameTask = receipt?.taskId === s.taskId;
-  const compatible = sameTask && receipt.revision === s.revision && receipt.phase === s.phase;
+  const revision = integer(s.baselineVersion ?? s.revision);
+  const compatible = sameTask && receipt.revision === revision && receipt.phase === s.phase;
   const jobs = ROLES.filter(role => id(s.jobs?.[role]?.id)).map(role => {
     const j = s.jobs[role];
     return {role, id:id(j.id), step:stepId(j.step), kind:clean(j.kind, 40)};
   });
   const k = s.jobs?.knowledge, order = k?.searchOrder;
-  const step = (specMatches ? stepId(steps[s.cursor]?.id) : null) ??
+  const step = stepId(s.active?.identity?.stepId ?? s.pendingClose?.identity?.stepId) ??
+    (['independent_review','final_review'].includes(s.phase) ? '3.1' : null) ??
+    (specMatches ? stepId(steps[s.cursor]?.id) : null) ??
     jobs.find(job => job.step)?.step ?? (compatible ? receipt.step : null);
   const currentReceipt = compatible && receipt.step === step;
   const pending = order?.status === 'pending';
@@ -108,11 +112,16 @@ function projectState(s, spec, receipt) {
   else if (s.phase === 'evidence_wait') waitingOn = '等待关键证据';
   else if (pending) waitingOn = '主对话执行联网检索并回填';
   else if (jobs.length) waitingOn = jobs.map(j => LABELS[j.role]).join('、');
-  else if (PHASE_OWNER[s.phase]) waitingOn = LABELS[PHASE_OWNER[s.phase]];
-  return {taskId:s.taskId, phase:clean(s.phase, 48), step, done:Array.isArray(s.records) ? s.records.length : null,
-    total:specMatches ? steps.length : sameTask ? receipt.total : null, revision:integer(s.revision),
+  else if (s.phase === 'dispatch_failed') waitingOn = '派工失败，等待重试';
+  else if (s.phase === 'closing') waitingOn = '等待本步结算';
+  else if (s.active?.worker) waitingOn = LABELS[s.active.role] ?? LABELS.worker;
+  const cards = Array.isArray(s.cards) ? s.cards : null;
+  return {taskId:s.taskId, phase:clean(s.phase, 48), step, done:cards
+    ? cards.filter(c => c?.id && Object.hasOwn(obj(s.results),c.id)).length
+    : Array.isArray(s.records) ? s.records.length : null,
+    total:cards ? cards.length : specMatches ? steps.length : sameTask ? receipt.total : null, revision,
     waitingOn:currentReceipt && receipt.waitingOn ? receipt.waitingOn : waitingOn,
-    waitReason:clean(s.waitReason), changedAt:currentReceipt ? receipt.changedAt : null,
+    waitReason:clean(s.waitReason ?? s.lastError), changedAt:currentReceipt ? receipt.changedAt : null,
     source:AUDIT_SOURCE, jobs, failures:failed,
     search:id(order?.id) ? {id:id(order.id), status:clean(order.status, 32),
       hitCount:integer(order.hitCount) ?? (Array.isArray(order.hits) ? order.hits.length : null)} : null,
@@ -188,7 +197,7 @@ function readActivities(session, role, mode, add, onStatus) {
         break;
       case 'tool/call': {
         const name = clean(d.name, 80) ?? '工具';
-        const args = name === 'engineering_seven_stage' ? parse(d.arguments ?? d.args) : null;
+        const args = analysisTool(name) ? parse(d.arguments ?? d.args) : null;
         const action = id(args?.action);
         const context = args ? callContext(args) : undefined;
         const title = action ? `${name} / ${action}` : Object.hasOwn(TOOL_LABELS,name) ? TOOL_LABELS[name] : name;
@@ -201,18 +210,18 @@ function readActivities(session, role, mode, add, onStatus) {
         const msg = obj(d.message), callId = msg.toolCallId ?? d.callId ?? msg.source?.callId;
         const call = calls.get(callId);
         calls.delete(callId);
-        const output = call?.name === 'engineering_seven_stage' ? pluginResult(msg) : {};
+        const output = analysisTool(call?.name) ? pluginResult(msg) : {};
         const hostError = d.error ?? msg.error;
         const rejected = output.ok === false || msg.isError === true || Boolean(hostError);
         emit(e,{kind:'tool',title:`${rejected ? '失败' : '返回'} · ${call?.title ?? '工具'}`,
           detail:call ? null : '当前日志中缺少对应调用', tool:call?.name, action:call?.action,
           callId:clean(callId,128), context:call?.context, durationMs:elapsed(call?.at,at),
-          step:stepId(output.current?.step?.id ?? output.current?.step ?? output.searchOrder?.step) ?? call?.context?.step,
-          phase:clean(output.phase,48), ...failureContext(output,hostError,rejected),
+          step:stepId(output.current?.step?.id ?? output.current?.step ?? output.active?.stepId ?? output.searchOrder?.step) ?? call?.context?.step,
+          phase:clean(output.phase,48), ...failureContext(output,hostError,rejected,call?.name),
           ...(header.parentSession && call && !['ask_user_question', 'request_user_input', 'send_message'].includes(call.name)
             ? visibleOutput(msg) : {})});
         if (!rejected && id(output.taskId) && typeof output.phase === 'string' &&
-            Number.isSafeInteger(output.progress?.done) && Number.isSafeInteger(output.progress?.total)) {
+            Number.isSafeInteger(output.progress?.done ?? output.completed) && Number.isSafeInteger(output.progress?.total ?? output.total)) {
           onStatus(projection(output, at));
         }
         break;

@@ -800,7 +800,7 @@ def cmd_subagent_assign(room, subagent_id, force=False):
     _exist = subs.get(_room)
     _exist_id = (_exist or {}).get("id") if isinstance(_exist, dict) else None
     if _exist_id and str(_exist_id) != _sid:
-        if not _force:
+        if not force:
             return {
                 "ok": False,
                 "room": _room,
@@ -1516,15 +1516,6 @@ def cmd_rooms_reset(keep_pmode=True):
                         pass
         except Exception:
             pass
-    # ══ 【2026-11-11 修复·P2 残留进程】清场同时收掉后台监控 ═══════════════
-    # rooms-reset 的语义是"回到干净起点"。旧实现只清状态文件，后台
-    #   `_monitor_bg_impl` 进程照跑（实测跨任务累积到 4 个）。这里一并清掉；
-    #   失败只留痕，不影响 reset 本身的结论。
-    _mon_cleanup = None
-    try:
-        _mon_cleanup = _stop_sw_monitor(quiet=True)
-    except Exception as _e_mon:
-        _mon_cleanup = {"ok": False, "error": repr(_e_mon)}
     return {"ok": True,
             # ── 【B8】reset 前归档到哪里（事后复盘用）──────────────────────
             "archived_to": _arch,
@@ -1534,7 +1525,7 @@ def cmd_rooms_reset(keep_pmode=True):
                 "subagents": _before_subs,
                 "subagent_history_count": _before_hist,
             },
-            "monitor_cleanup": _mon_cleanup,
+            "monitor_cleanup": _monitor_cleanup_status(),
             "message": ("房间/子代理对账/SW锁/僵尸历史已清空，"
                         "心跳与进度报告已清理(%d个文件)" % len(cleared))}
 
@@ -5565,10 +5556,6 @@ def cmd_sw_monitor_recover(reason, dirty_rev=None):
     return cmd_sw_monitor_attach(drained=True, recover=True, reason=reason, dirty_rev=dirty_rev)
 
 def _build_windows_path():
-    try:
-        os.makedirs(os.path.dirname(SW_BUILD_WINDOW_FILE), exist_ok=True)
-    except Exception:
-        pass
     return os.path.join(STATE_DIR, SW_BUILD_WINDOW_NAME)
 
 
@@ -5584,6 +5571,7 @@ def _load_build_windows():
 
 def _save_build_windows(windows):
     try:
+        os.makedirs(STATE_DIR, exist_ok=True)
         with open(_build_windows_path(), "w", encoding="utf-8") as f:
             json.dump({"windows": windows[-SW_BUILD_WINDOW_KEEP:],
                        "updated_at": time.time()}, f, ensure_ascii=False, indent=2)
@@ -6084,31 +6072,10 @@ def _require_subagent_plan():
             "seven_stage": {k: _rc.get(k) for k in ("ticket", "revision", "error")},
         }
     # 编制必须属于【当前任务】—— 残留的旧编制同样不能拿来开工。
-    _task_now = None
-    try:
-        import workflow_gate as _wg2
-        _task_now = (_wg2.load_state() or {}).get("task_id")
-    except Exception:
-        _task_now = None
-    _plan_task = _plan.get("task_id")
-    # 没有 task_id 的编制无法证明属于本任务 —— 一律按残留处理（fail-closed）。
-    if _task_now and not _plan_task:
-        return {
-            "ok": False,
-            "gate": "SUBAGENT_PLAN_STALE",
-            "error": ("子代理编制缺少 task_id，无法证明属于当前任务 %s —— "
-                      "按残留处理，禁止开工。" % _task_now),
-            "hint": "让总计子代理重新登记编制（会写入本任务 task_id）。",
-        }
-    if _task_now and _plan_task and str(_plan_task) != str(_task_now):
-        return {
-            "ok": False,
-            "gate": "SUBAGENT_PLAN_STALE",
-            "error": ("子代理编制属于上一轮任务（%s），当前任务为 %s —— "
-                      "残留编制不允许用于开工。"
-                      % (_plan_task, _task_now)),
-            "hint": "让总计子代理为本任务重新登记编制后再 room-start。",
-        }
+    _task_now = _current_workflow_task_id()
+    if not _m2.plan_matches_design(_plan, _rc, _task_now):
+        return {"ok": False, "gate": "SUBAGENT_PLAN_STALE",
+                "error": "编制与当前任务、批准版本或房间草案不符，请重新 register-design。"}
     return {"ok": True, "plan": _plan}
 
 
@@ -6135,6 +6102,13 @@ def cmd_room_start(name):
     _plan_gate = _require_subagent_plan()
     if not _plan_gate.get("ok"):
         return _plan_gate
+    plan = _plan_gate["plan"]
+    if not any(r["name"] == name for r in plan["rooms"]):
+        return {"ok": False, "gate": "ROOM_NOT_IN_PLAN", "room": name,
+                "error": "本轮编制中没有该房间，禁止开工。"}
+    if ((state.get("rooms") or {}).get(name) or {}).get("active"):
+        return {"ok": False, "gate": "ROOM_ALREADY_ACTIVE", "room": name,
+                "error": "房间已经开工，保留现有绑定。请先完成或终止本轮房间后再重开。"}
     pmode = get_parallel_mode()
     # ── 【Bug#1 修复 · 关键】把 self-heal 的结果同步进本地 state 副本 ────────
     #   场景：mode_state 是粘性 'sequential'（上一轮选过 E），而本轮用户选了 D。
@@ -6276,7 +6250,7 @@ def cmd_room_start(name):
     rooms[name] = {"active": True, "started_at": time.time(),
                    # 【未记录 BUG 修复】记录归属任务：让"过期房间"可被判出，
                    # 否则上一轮遗留的 active 房间会永久卡住守卫与新任务。
-                   "task_id": _current_workflow_task_id()}
+                   "task_id": plan["task_id"]}
     # ── 【Bug#18 修复】room-start 不再销毁历史报告与授权 ─────────────────
     # 测试反馈：为恢复被清空的 mode_state 而重新 room-start，结果
     #   ① 小屋 latest_report 变 None（"失忆"，看不到此前干过的活）；
@@ -6494,39 +6468,14 @@ def _room_completion_evidence(room):
     return {"completed": completed, "reasons": reasons, "evidence": ev}
 
 
-def bypass_requested_defense():
-    """是否显式绕行三大防线（唯一合法绕行，必定留痕）。"""
-    return str(os.environ.get("DSH_DEFENSE_BYPASS") or "").strip() in ("1", "true", "yes")
+def _monitor_cleanup_status():
+    # 当前监控器由宿主管理。门禁只归还命令许可，没有本地常驻进程需要停止。
+    return {"ok": True, "skipped": True, "status": "not_required",
+            "reason": "外部监控器独立运行，门禁未启动本地监控进程"}
 
 
 def _maybe_advance_workflow_finished(reason="room-end"):
-    """【Bug#6 修复】全部房间收尾后，自动把 workflow_state.step 推进到 finished。
-
-    ── 问题现象（测试部 Bug#6）──────────────────────────────────────────
-      三个房间全部 room-end 之后，workflow_state.json 的 step 仍是
-      user_selected（非 finished），于是：
-        · 工程模式守卫靠"代码级终止态"判定能否放行 —— 看不到 finished
-          → 反复拦截本轮结束；
-        · 即使 mode_state 里已无 active 房间，守卫依旧认为"任务未终结"；
-        · 模型被迫输出 [TASK_DONE] 才能绕过 —— 破坏门禁设计初衷。
-      根因：workflow_gate.py 只在 Wave1→Wave2 递进时更新 step，
-        系统【没有】"房间全部结束 → 自动收尾"的逻辑；必须显式再调一次
-        select 才可能触发归档，而那一轮往往因 step 已 user_selected 而卡住。
-
-    ── 本修复做什么 ──────────────────────────────────────────────────
-      在 room-end / room-fail 落盘后检查一次 mode_state：
-        · 若【没有】任何 active 房间，且【不存在】failed_at 的房间
-          （失败房间说明任务未真正完成，不能宣告 finished）；
-        · 且 workflow_state 处于推进态（非 idle/finished）；
-      则把 step 置为 finished 并写 TASK_FINISHED.json，
-      让守卫能正确放行、避免"活干完了却结束不了"。
-
-    ⚠️ 注意：这里【只认失败与否】，不校验"是否出过图"——
-       出图与否由 workflow_gate 的波次门禁（drafting 房间）保证；
-       本函数只是把"机械上已经全结束"这一事实同步给门禁状态机。
-
-    Returns: dict {advanced: bool, reason: str, ...}
-    """
+    """全编制收尾且逐房有完成证据后，与手动 select 共用交付检查和归档。"""
     try:
         st = load_state()
         rooms = st.get("rooms") or {}
@@ -6595,96 +6544,17 @@ def _maybe_advance_workflow_finished(reason="room-end"):
                          "若确为启动失败，重新 subagent_fork 并让房间真正产出后再 room-end。"
                          "本函数不会把这种状态推进为 finished（Bug-33）。"),
             }
-        # ══ 【三大防线 · 自动收尾前强制】══════════════════════════════════
-        # 漏点修复：本函数会在【最后一个房间 room-end 时自动】把 step 写成
-        #   finished 并落 TASK_FINISHED.json —— 而 workflow_gate._archive_finished
-        #   的那道防线总闸【根本不会被执行到】。实测这意味着：只要各房间有
-        #   "完成证据"（哪怕只是产出文件），三大防线可以被整体绕过（手写
-        #   reports/<room>.physics.json 即可，甚至完全不跑 FEA）。
-        # 修复：自动收尾【之前】同样强制三防线；不通过就不写 finished，
-        #   让任务停在"房间已结束但未交付"的可修复状态。
-        if not bypass_requested_defense():
-            try:
-                import defense_gate as _dg2
-                try:
-                    _dt2 = _dg2.check_task_defense()
-                except Exception as _e_auto:
-                    return {
-                        "advanced": False,
-                        "reason": "三大防线校验异常，按[失效关闭]拒绝自动收尾",
-                        "defense_required": True,
-                        "blockers": ["防线校验抛异常: %r" % (_e_auto,)],
-                        "hint": "修复 reports/ 下的凭据结构，或用 DSH_DEFENSE_BYPASS=1 显式绕行（会留痕）。",
-                    }
-                if not _dt2["ok"]:
-                    return {
-                        "advanced": False,
-                        "reason": "三大防线未通过，拒绝自动收尾为 finished",
-                        "defense_required": True,
-                        "blockers": _dt2["blockers"][:24],
-                        "hint": ("先补齐三道防线（材料凭据 / physics-optimize / "
-                                 "physics-validate-domain），再用 room-end 收尾；"
-                                 "或设 DSH_DEFENSE_BYPASS=1 显式绕行（会留痕）。"),
-                    }
-            except ImportError as _e_imp3:
-                # ── 【P0-BUG-防线 fail-open】自动收尾同样不得静默放行 ──────
-                # 原先 `except ImportError: pass` 会让"防线模块缺失"直接
-                #   变成 step=finished（不可逆终态，守卫随即放行）。
-                return {
-                    "advanced": False,
-                    "reason": "defense_gate.py 不可导入，按[失效关闭]拒绝自动收尾",
-                    "defense_required": True,
-                    "blockers": ["defense_gate.py 导入失败: %r" % (_e_imp3,)],
-                    "hint": ("请先修复 defense_gate.py（python defense_gate.py status）；"
-                             "或用 room-end --force / DSH_DEFENSE_BYPASS=1 显式绕行（会留痕）。"),
-                }
-            except Exception:
-                pass
-        else:
-            # 【合法绕行留痕】DSH_DEFENSE_BYPASS=1 跳过总闸，但必须记账
-            try:
-                import defense_gate as _dg3
-                _dg3.log_bypass("mode_gate.auto-finish",
-                                reason="DSH_DEFENSE_BYPASS=1", by="env")
-            except Exception:
-                pass
-        wf["step"] = "finished"
-        wf["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        import workflow_gate as _wg
         wf["finished_by"] = "auto(%s)" % reason
         wf["finished_rooms"] = sorted(_expect)
-        wf["assembly_confirmed"] = False
-        with open(WORKFLOW_STATE_PATH, "w", encoding="utf-8") as f:
-            json.dump(wf, f, ensure_ascii=False, indent=2)
-        # 写完成标记（守卫据此放行）
-        try:
-            with open(os.path.join(STATE_DIR, "TASK_FINISHED.json"), "w",
-                      encoding="utf-8") as f:
-                json.dump({"finished": True, "finished_at": wf["finished_at"],
-                           "completed_count": len(_expect),
-                           "total_rooms": len(_expect),
-                           "message": "全部房间已收尾，由 mode_gate 自动推进"},
-                          f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
-        # ══ 【2026-11-11 修复·P2 残留进程】任务收尾时一并清掉后台监控 ═══════
-        # 现场（验收复跑 20261111_131815_580E38FA）：任务 18:07 全部房间 done、
-        #   SW 已关闭，但 `_monitor_bg_impl` 仍有 4 个进程（PID 28804/14092/
-        #   31040/15796）在跑，且跨两个任务累积。
-        # 根因：sw-monitor 只在【select 且 parallel 模式】时由 workflow_gate
-        #   Popen 一次（workflow_gate.py:4525），而 init / room-end / close-all /
-        #   rooms-reset 【没有任何一处】负责收掉它 —— 唯一的 stop 命令只删
-        #   PID 文件、不杀进程（旧实现），于是 PID 文件一删就再也找不到它。
-        # 修复：把"任务级收尾"作为清理挂点（这里是 workflow 自动置 finished
-        #   的唯一出口，等价于"整个任务真的完事了"）。失败只留痕，不影响收尾
-        #   结论 —— 收尾正确性不该被清场失败拖累。
-        _mon_cleanup = None
-        try:
-            _mon_cleanup = _stop_sw_monitor(quiet=True)
-        except Exception as _e_mon:
-            _mon_cleanup = {"ok": False, "error": repr(_e_mon)}
+        result = _wg._archive_finished(wf, len(_expect), len(_expect),
+                                       "全部房间已收尾，由 mode_gate 自动推进", automatic=True)
+        if not result.get("ok"):
+            return {"advanced": False, "reason": result.get("message") or result.get("error"),
+                    "gate": result.get("gate"), "delivery": result}
         return {"advanced": True, "from_step": step, "to_step": "finished",
                 "rooms": sorted(_expect), "reason": reason,
-                "monitor_cleanup": _mon_cleanup}
+                "monitor_cleanup": _monitor_cleanup_status()}
     except Exception as e:
         return {"advanced": False, "error": repr(e)}
 
@@ -6830,24 +6700,7 @@ def _auto_register_room_artifacts(name):
 
 
 def _finalize_room(name, failed=False, force=False):
-    """房间收尾：标记结束 + 释放SW锁 + 确保本房间启动的SW进程完全关闭。
-
-    ── 【Bug-25/27 修复】新增 force 语义 ─────────────────────────────────
-    原缺陷（实测）：小屋完成后调 room-end，返回
-      sw_lock_released=false, sw_killed=false —— 显示"已清理"，
-      但【既没释放 SW 锁也没杀 SW 进程】。
-      原因：小屋自报"未调 close-all 以免打断其他房间"，于是
-      sw_by_room 为假 / owner 不是本房间 → 判定为"不归我释放"。
-      后果：若小屋忘了 close-all，room-end 不会兜底释放 SW 锁，
-      下一个房间可能排队等锁而卡住（Bug-25/27）。
-
-    修复：
-      · force=True 时【无条件】清理本房间占用的 SW 使用权：
-        移除队列位、清 owner（若属于本房间或已死）、必要时强制关 SW；
-      · force=False 时行为不变，但返回值新增 sw_lock_owner /
-        sw_lock_release_reason，明确告知"为什么没释放"，
-        调用方据此决定是否加 --force。
-    """
+    """结束本房间。强制结束也不能释放其他房间的锁或关闭共享的 SW。"""
     state = load_state()
     rooms = state.setdefault("rooms", {})
     if name in rooms:
@@ -6879,55 +6732,6 @@ def _finalize_room(name, failed=False, force=False):
     if name in lk.get("queue", []):
         lk["queue"] = [x for x in lk.get("queue", []) if x != name]
     # ── 【Bug-25/27】--force：释放本房间的 SW 使用权 ────────────────────
-    if force:
-        _had_owner = lk.get("owner")
-        if _had_owner:
-            lk["prev_owner"] = _had_owner
-        lk["owner"] = None
-        lk["acquired_at"] = None
-        lk["sw_by_room"] = False
-        # == [A-73 修复] --force 不再无差别杀掉共享 SW 进程 ==============
-        # 原实现：读出 _had_owner 只写日志，然后【无条件】_sw_force_close()。
-        #   实测事故（2026-11-01，CRITICAL）：父代理对 3 个房间依次执行
-        #   room-end --force，每次都强制关闭【共享单实例 SW】；而此时另外
-        #   的房间正在 SaveAs3 重存零件 —— SW 保存是"先删旧 .SLDPRT、
-        #   再写新 .SLDPRT"，进程在空窗期被杀 = 旧文件已删、新文件未落地
-        #   -> 零件【凭空消失】，sidecar 一并消失，_archive 无归档，
-        #   回收站与全盘均无副本（转台轴/51208轴承/夹爪轴/可换阶梯钳口块/
-        #   增力摇杆 5 件永久丢失）。此后又出现 parts 内文件被改名
-        #   .wrong<HHMMSS> 后删除的同类现象。
-        # 正确语义（监控器接管后）：
-        #   · 本房间不是当前的 SW 使用房间 -> 只做本房间收尾，【绝不杀 SW 进程】；
-        #   · 是本房间 -> 宿主已确认本命令排空，可以清场。
-        # 判断依据从"猜持有者死活"换成监控器的 sw.owner（只读镜像），
-        # 因为死后台账号/心跳残留再也不会影响谁在用 SW。
-        _owner_now = lk.get("owner")
-        _kill_ok = True
-        _kill_skip_reason = None
-        if _owner_now and _owner_now != name:
-            _kill_ok = False
-            _kill_skip_reason = (
-                "SW 当前的使用权在房间 [%s] 名下：--force 只做本房间收尾，"
-                "【不关闭 SW 进程】，以免抹掉它正在保存的零件。" % (_owner_now,))
-        if _kill_ok and _sw_running():
-            _sw_force_close()
-            killed = True
-        save_state(state)
-        _release_reason = ("--force 强制释放（原 owner=%s）" % (_had_owner or "无"))
-        if _kill_skip_reason:
-            _release_reason = _release_reason + "；" + _kill_skip_reason
-        # ── 【Bug-05 修复】强制释放分支同样要补登记（失败房间更常见漏登记）──
-        try:
-            _ar_f = _auto_register_room_artifacts(name)
-            if _ar_f.get("registered"):
-                print("[mode_gate] 【Bug-05】--force 收尾自动补登记 %d 件产物"
-                      % _ar_f["registered"])
-        except Exception:
-            pass
-        return True, killed, waited, _release_reason
-    # 【Bug1 的原始动机已消失】旧实现要处理"死房间留下锁永久占用"，
-    # 才需要 owner_dead 这条旁路。监控器接管后不存在"死在锁里的房间"：
-    # 没有在途命令就没有占用，宿主失联会冻结票据而不是留下脏锁。
     if not was_owner:
         # 明确告知为什么没释放（Bug-25/27：原实现只回 false 不说原因）
         if _owner_at_entry:
@@ -6941,7 +6745,7 @@ def _finalize_room(name, failed=False, force=False):
         lk["acquired_at"] = None
         # 本房间启动的 SW 必须完全关闭，下一个房间才能干净地开SW
         # 【bug修复】等待期间持续更新心跳，防止被误判为 stale
-        if lk.get("sw_by_room") and _sw_running():
+        if not force and lk.get("sw_by_room") and _sw_running():
             for _ in range(SW_HANDOVER_GRACE // 2):
                 if not _sw_running():
                     break
@@ -7669,9 +7473,10 @@ def _idem_save(d):
 
 
 def _idem_key(cmd, target, flags):
-    """幂等指纹：命令 + 目标 + 影响语义的 flag（顺序无关）。"""
-    _f = "|".join(sorted(str(x) for x in (flags or ())))
-    return "%s::%s::%s" % (str(cmd), str(target), _f)
+    """同一任务、同一轮房间、相同选项才允许重放。"""
+    room = (load_state().get("rooms") or {}).get(str(target)) or {}
+    return json.dumps([_current_workflow_task_id(), room.get("task_id"), room.get("started_at"),
+                       room.get("ended_at"), cmd, target, sorted(flags or ())], ensure_ascii=False)
 
 
 def idempotent_check(cmd, target, flags=None):
@@ -7685,7 +7490,7 @@ def idempotent_check(cmd, target, flags=None):
         age = time.time() - float(rec.get("ts") or 0)
     except Exception:
         return False, None
-    if age <= A13_IDEMPOTENT_WINDOW:
+    if rec.get("ok") is True and 0 <= age <= A13_IDEMPOTENT_WINDOW:
         return True, dict(rec, age_sec=round(age, 2))
     return False, None
 
@@ -7832,7 +7637,7 @@ def cmd_room_end(name, force=False, dry_run=False):
         try:
             _hit, _prev = idempotent_check(
                 "room-end", name, ["--force"] if force else [])
-            if _hit:
+            if _hit and not ((load_state().get("rooms") or {}).get(str(name)) or {}).get("active"):
                 _rec = load_state()
                 return {"ok": True, "room": name, "duplicate": True,
                         "duplicate_of": _prev,
@@ -7923,6 +7728,7 @@ def cmd_room_end(name, force=False, dry_run=False):
         _bom = _purchased_bom_gate(name)
         if not _bom.get("ok"):
             return _bom
+    if _is_purchased and not dry_run:
         # 豁免也要留痕（不是绕过，是"该房间按外购处理"这一事实本身要可审计）
         try:
             _bm = load_state()
@@ -7957,8 +7763,9 @@ def cmd_room_end(name, force=False, dry_run=False):
         try:
             import defense_gate as _dg
             if _dg.bypass_requested():
-                _dg.log_bypass("mode_gate.room-end:" + str(name),
-                               reason="DSH_DEFENSE_BYPASS=1", by="env")
+                if not dry_run:
+                    _dg.log_bypass("mode_gate.room-end:" + str(name),
+                                   reason="DSH_DEFENSE_BYPASS=1", by="env")
             else:
                 try:
                     _def = _dg.check_room_defense(name)
@@ -8069,12 +7876,7 @@ def cmd_room_end(name, force=False, dry_run=False):
             ("结束在途命令并归还使用权" if (_lk.get("owner") == str(name))
              else "本房间当前未占用 SW（无需归还）"),
         ]
-        if force:
-            _would.append(
-                "【--force】无条件释放 SW 锁（当前 owner=%s）%s"
-                % (_lk_owner or "无",
-                   "，并强制关闭正在运行的 SW 进程" if _sw_run else ""))
-        elif _lk_owner == str(name):
+        if _lk_owner == str(name):
             _would.append("释放 SW 锁（当前 owner 就是本房间）")
         else:
             _would.append("不释放 SW 锁（当前 owner=%s，不是本房间）"
@@ -8190,10 +7992,7 @@ def cmd_room_end(name, force=False, dry_run=False):
                 "以下产物未能置为只读（可能仍被 SolidWorks 独占或权限不足）："
                 + "、".join(_frz.get("readonly_failed") or []))
     if not was_owner:
-        _out["hint"] = ("若该房间确实已停、需要立刻让出 SW 给下一个房间，"
-                        "用: python mode_gate.py room-end \"%s\" --force"
-                        % name)
-    # 【A-20】把完整性结论如实挂到返回体（不阻断，但绝不静默）
+        _out["hint"] = _reason
     if isinstance(_integrity, dict):
         _out["gate_integrity"] = _integrity
         if _integrity.get("ok") is False:
@@ -8203,6 +8002,7 @@ def cmd_room_end(name, force=False, dry_run=False):
                 "经人工审阅。请核对 .defense/gate_integrity_log.jsonl 与 diff。")
     if _adv.get("advanced"):
         _out["workflow_advanced"] = True
+        _out["monitor_cleanup"] = _adv["monitor_cleanup"]
         # ── 【Bug-33 修复】提示语必须准确：自动 finished 只在"全部房间都有
         #    完成证据"时才发生；若还有未完成的波次，_maybe_advance 会返回
         #    未推进并带 unproven_rooms，这里据实告知，不再一律说"无需再调 select"。
@@ -8219,6 +8019,10 @@ def cmd_room_end(name, force=False, dry_run=False):
                         "门禁不会在缺少交付物的情况下宣告完成。"
                         % (_adv.get("reason") or ""))
         _out["message"] = msg + "；门禁未收尾（存在无完成证据的房间）"
+    elif _adv.get("delivery") or _adv.get("error"):
+        _out["workflow_advanced"] = False
+        _out["delivery"] = _adv.get("delivery") or {"ok": False, "error": _adv["error"]}
+        _out["message"] = msg + "；任务未归档，请处理交付检查提示后重试 workflow_gate.py select"
     return _out
 
 
@@ -8506,15 +8310,8 @@ def cmd_close_all(quit=False):
     except Exception as e:
         out["steps"].append({"step": "verify_exited", "ok": False,
                              "error": repr(e)})
-    # ══ 【2026-11-11 修复·P2】--quit（完整退出）时一并收掉后台监控 ═══════
-    # 语义耦合：--quit 表示"这台 SW 相关的后台代理都该停"。默认保活模式
-    #   （quit=False）【不动】监控 —— 那时别的房间还要用它刷新 sw_state。
-    # 只收 SW 监控，不动 sw_guard（看护随 SW 关闭/任务结束自行退出，另有命令）。
     if quit:
-        try:
-            out["monitor_cleanup"] = _stop_sw_monitor(quiet=True)
-        except Exception as _e_mon:
-            out["monitor_cleanup"] = {"ok": False, "error": repr(_e_mon)}
+        out["monitor_cleanup"] = _monitor_cleanup_status()
     return out
 
 

@@ -27,6 +27,7 @@
 import io
 import json
 import os
+from test_regression_room_delivery import seed_room
 import shutil
 import subprocess
 import sys
@@ -76,7 +77,7 @@ def main():
     state_dir = tempfile.mkdtemp(prefix="dsh-a2b3-")
     try:
         _run(["declare", "2"], state_dir)
-        _run(["room-start", "甲"], state_dir)
+        seed_room(state_dir, "甲")
 
         # ── A2：room-board --wait 阻塞模式 ────────────────────────────────
         print("\n=== A2 · room-board --wait 进程内阻塞 ===")
@@ -150,8 +151,7 @@ def main():
             env["DSH_BOARD_NO_PROGRESS_SEC"] = "1"
             subprocess.run([PY, os.path.join(HERE, "mode_gate.py"), "declare", "2"],
                            capture_output=True, text=True, env=env, timeout=120)
-            subprocess.run([PY, os.path.join(HERE, "mode_gate.py"), "room-start", "乙"],
-                           capture_output=True, text=True, env=env, timeout=120)
+            seed_room(stall_dir, "乙")
             # 房间不持锁 = 没有在途 SW 命令。监控器接管后 holds_sw 直接由
             #   sw_lock 镜像（source=sw_monitor）决定，未知来源一律视为不持锁，
             #   所以这里【不需要】再调一条释放命令（sw-release 现在要连监控器，

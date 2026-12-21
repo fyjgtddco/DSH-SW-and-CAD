@@ -25,6 +25,7 @@
 import io
 import json
 import os
+from test_regression_room_delivery import seed_room
 import shutil
 import sys
 import tempfile
@@ -61,7 +62,7 @@ def main():
         st = mg.load_state()
         st["mode"] = "2"
         mg.save_state(st)
-        mg.cmd_room_start("甲")
+        seed_room(state, "甲")
 
         print("=== ① ensure_room_heartbeat 静默超阈值才补跳 ===")
         hb = mg._heartbeat_path("甲")

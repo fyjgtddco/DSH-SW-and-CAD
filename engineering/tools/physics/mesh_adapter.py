@@ -15,6 +15,8 @@ mesh_adapter.py — STEP 导出与网格数据生成适配层
 import os
 import json
 import subprocess
+import sys
+import tempfile
 from typing import Any, Optional
 
 
@@ -30,13 +32,11 @@ def analytical_beam_cantilever(
     """悬臂梁解析解：端部集中力。
 
     Returns:
-        {max_stress_mpa, max_deflection_mm, safety_factor, volume_mm3}
+        {max_stress_mpa, max_deflection_mm, volume_mm3}
     """
-    L = length_mm / 1000.0  # m
-    b = width_mm / 1000.0
-    h = height_mm / 1000.0
-    F = force_n
-    E = E_mpa  # Pa = N/m²
+    # 两种梁均用 N、mm 和 MPa（N/mm²），与 feapy_solver 一致。
+    L, b, h = length_mm, width_mm, height_mm
+    F, E = force_n, E_mpa
 
     # 截面惯性矩 I = b*h³/12
     I = b * h**3 / 12.0
@@ -45,14 +45,14 @@ def analytical_beam_cantilever(
     # 最大弯矩 M = F*L（固定端）
     M = F * L
     # 最大应力 σ = M/W
-    sigma_max = M / W  # Pa
+    sigma_max = M / W  # MPa
     # 最大挠度 δ = F*L³/(3EI)
-    delta_max = F * L**3 / (3.0 * E * I)  # m
+    delta_max = F * L**3 / (3.0 * E * I)  # mm
 
     return {
         "method": "analytical_cantilever_beam",
-        "max_stress_mpa": round(sigma_max * 1e-6, 2),
-        "max_deflection_mm": round(delta_max * 1000, 4),
+        "max_stress_mpa": round(sigma_max, 2),
+        "max_deflection_mm": round(delta_max, 4),
         "volume_mm3": round(length_mm * width_mm * height_mm, 2),
         "notes": "first-order Euler-Bernoulli beam theory; ignore stress concentrations",
     }
@@ -66,11 +66,8 @@ def analytical_simply_supported_beam(
     E_mpa: float,
 ) -> dict[str, Any]:
     """简支梁解析解：跨中集中力。"""
-    L = span_mm / 1000.0
-    b = width_mm / 1000.0
-    h = height_mm / 1000.0
-    F = force_n
-    E = E_mpa
+    L, b, h = span_mm, width_mm, height_mm
+    F, E = force_n, E_mpa
 
     I = b * h**3 / 12.0
     W = b * h**2 / 6.0
@@ -80,8 +77,8 @@ def analytical_simply_supported_beam(
 
     return {
         "method": "analytical_simply_supported_beam",
-        "max_stress_mpa": round(sigma_max * 1e-6, 2),
-        "max_deflection_mm": round(delta_max * 1000, 4),
+        "max_stress_mpa": round(sigma_max, 2),
+        "max_deflection_mm": round(delta_max, 4),
         "volume_mm3": round(span_mm * width_mm * height_mm, 2),
     }
 
@@ -116,14 +113,8 @@ def build_truss_mesh(
 
 def check_gmsh_available() -> bool:
     """检查 Gmsh 是否已安装。"""
-    try:
-        result = subprocess.run(
-            ["gmsh", "--version"],
-            capture_output=True, text=True, timeout=5
-        )
-        return result.returncode == 0
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return False
+    import importlib.util
+    return importlib.util.find_spec("gmsh") is not None
 
 
 def export_step_from_swapi(part_path: str, step_path: str) -> dict[str, Any]:
@@ -189,42 +180,34 @@ def generate_mesh_gmsh(step_path: str, msh_path: str, order: int = 1) -> dict[st
     if not check_gmsh_available():
         return {"ok": False, "error": "Gmsh not found; install from https://gmsh.info"}
 
-    gmsh_script = f'''
-import gmsh
-import sys
-
+    # Gmsh 使用全局状态，独立进程运行。参数用 argv 传递，失败时保留旧网格。
+    script = """
+import gmsh, sys
 gmsh.initialize()
-gmsh.model.add("mesh")
-gmsh.merge(r"{step_path}")
-gmsh.model.mesh.generate(3)  # 3D mesh
-gmsh.option.setNumber("Mesh.Order", {order})
-gmsh.write(r"{msh_path}")
-gmsh.finalize()
-print(f"Mesh generated: {{msh_path}}")
-'''
-    script_file = os.path.join(tools_dir, "_tmp_gmsh.py") if 'tools_dir' in dir() else None
-    # Inline approach: write a temporary Python script
-    import tempfile
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False, encoding='utf-8') as f:
-        f.write(gmsh_script)
-        tmp_script = f.name
-
+try:
+    gmsh.open(sys.argv[1])
+    gmsh.model.mesh.generate(3)
+    gmsh.model.mesh.setOrder(int(sys.argv[3]))
+    if not any(len(ids) for ids in gmsh.model.mesh.getElements(3)[1]):
+        raise RuntimeError("No volume elements generated")
+    gmsh.write(sys.argv[2])
+finally:
+    gmsh.finalize()
+"""
     try:
-        result = subprocess.run(
-            [sys.executable, tmp_script],
-            capture_output=True, text=True, timeout=120
-        )
-        os.unlink(tmp_script)
-        if result.returncode != 0:
-            return {"ok": False, "error": result.stderr, "stdout": result.stdout}
-        if not os.path.exists(msh_path):
-            return {"ok": False, "error": "MSH file not created"}
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(msh_path))) as work:
+            output = os.path.join(work, "mesh.msh")
+            result = subprocess.run([sys.executable, "-c", script, step_path, output, str(order)],
+                                    capture_output=True, text=True, errors="replace", timeout=120)
+            if result.returncode != 0:
+                return {"ok": False, "error": result.stderr or result.stdout or "Gmsh failed"}
+            if not os.path.isfile(output) or not os.path.getsize(output):
+                return {"ok": False, "error": "MSH file not created"}
+            os.replace(output, msh_path)
         return {"ok": True, "msh_path": msh_path}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": str(exc)}
 
-
-# ==================== Level 3: SolidWorks Simulation API ====================
 
 def check_sw_simulation_available(sw_app) -> bool:
     """检查 SolidWorks Simulation 插件是否可用。"""

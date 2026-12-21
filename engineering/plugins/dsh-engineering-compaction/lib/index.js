@@ -73,7 +73,7 @@ try {
   }
 }
 import fs from 'node:fs';
-import { summarizeWithLlm } from './summarize.js';
+import { summarizeWithLlm, safeJson } from './summarize.js';
 import { extractFacts, renderFactsBlock, verifySummary, restoreFacts, mergeFacts, factsStats } from './facts.js';
 import { buildCompactionInstruction, LAYERS } from './prompt.js';
 import { appendCompaction, readHistory, readFacts, writeFacts, resolveStateDir,
@@ -177,15 +177,6 @@ function inputToText(input) {
     if (texts.length) chunks.push('[' + role + ']\n' + texts.join('\n'));
   }
   return chunks.join('\n\n');
-}
-
-function safeJson(v) {
-  try {
-    if (typeof v === 'string') return v;
-    return JSON.stringify(v);
-  } catch (e) {
-    return String(v);
-  }
 }
 
 /** 从历史账本里取上一次的 L1 / L2 文本（要求「只增不减」）。 */

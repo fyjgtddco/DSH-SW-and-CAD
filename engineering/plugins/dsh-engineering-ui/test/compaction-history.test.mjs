@@ -36,7 +36,7 @@ function inline(src, base = LIB) {
   //   data: URL 无法解析相对路径 → 整个测试文件 ERR_UNSUPPORTED_RESOLVE_REQUEST。
   //   递归基准必须是【该模块自己的目录】，否则 lib/run-log/x.mjs 里的 './y.mjs'
   //   会被当成 lib/y.mjs 而漏内联。
-  const re = /from '\.\/((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|mjs))'/g;
+  const re = /from '((?:\.\.?\/)(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|mjs))'/g;
   const names = new Set();
   let m;
   while ((m = re.exec(src)) !== null) names.add(m[1]);
@@ -44,7 +44,7 @@ function inline(src, base = LIB) {
     let body, own;
     try { own = new URL(name, base); body = readFileSync(own, 'utf8'); }
     catch { continue; }
-    out = out.split("from './" + name + "'")
+    out = out.split("from '" + name + "'")
       .join("from '" + url(inline(body, new URL('.', own))) + "'");
   }
   return out;

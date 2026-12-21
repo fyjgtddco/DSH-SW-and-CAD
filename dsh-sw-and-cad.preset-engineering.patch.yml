@@ -228,9 +228,11 @@
                   1.x 由总控只核实功能、工况、约束和验收。真人确认基线后，2.1 总控按依赖编排任务。
                   · 插件把问题写进 status.question 时，用 ask_user_question 原样问用户，
                     再用 action=capture 回填【宿主答复的消息 ID】；禁止用正文代替提问，禁止自拟用户答复；
-                  · ★所有向用户的问题一律只出选择题：原样透传 status.question.items 的 options（label/description 不改写、不增删），
+                  · ★实际参数题（question.designIntake=true）直接用 ask_user_question 自填，不加 options、档位或默认值，按原题一次提交。
+                    waitingForData=true 时说明缺项并停下等资料，用户准备好后再按题面提问，禁止代填和反复派工。
+                    其余选择题请原样透传 status.question.items 的 options（label/description 不改写、不增删），
                     禁止把带选项的题改成开放式填空，禁止自拟选项，禁止用正文列问题让用户手写答案；
-                    若 status.question 某题没有 options 或选项不合法，不要自行补题，回报插件错误等待修复；
+                    若非实际参数题没有 options 或选项不合法，不要自行补题，回报插件错误等待修复；
                   · 编程助手按受支持规则计算，设计工程师负责选型取舍。只有可比结果才派分析师。
                   · 全部问题存档后，插件派系统工程师独立复核功能、性能、风险和接口。退回时以 action=retry_cards
                     指定问题编号，现场输入变化用 action=revise 再收取真人答复。
@@ -480,9 +482,28 @@
 
           # ── 技能系统 ────────────────────────────────────────────────────────────────
           # 提供 CAD/SW 工作流的技能文件加载
+          #
+          # 【BUG-技能目录缺失修复】DSH 的 skill-filesystem 默认只扫描项目根与
+          # ~/.dsh/skills、~/.agents/skills 等固定根目录，不会去插件包里面找。
+          # npm 安装（dsh-sw-and-cad）时包内 engineering/skills 不在这两个位置，
+          # 而安装/清理流程可能清空 ~/.dsh/skills，导致 mode-selection 等 8 个
+          # 工程技能全部从会话技能目录里消失。
+          # 这里与官方 standard preset 一样用 customSkillDirs 显式挂上包内技能根：
+          # 从 baseUrl（profile 的 cordis.yml / 本 patch 所在位置）按 Node 解析规则
+          # 定位已安装的 dsh-sw-and-cad 包，再取 <包根>/engineering/skills。
+          # 包解析失败（例如开发布局/未安装）时安全降级为空数组，不连坐预设挂载；
+          # 此时仍会扫描 ~/.dsh/skills 等默认根。
 
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                # ⚠️ 这里每一项必须求值为【单个字符串路径】。表达式返回 [path] 会变成 [[path]]
+                # 嵌套数组，customSkillDirs 的 string[] schema 校验失败 → 整行无法激活 →
+                # 工程预设挂载失败（工程模式从列表消失）。
+                # 解析失败时返回一个明确不存在的占位目录（绝不能返回空串：resolve('') 会变成
+                # 当前工作目录，把 cwd 下任意一级带 SKILL.md 的目录误当技能根）。
+                - !!js "(() => { const p = process.getBuiltinModule('node:path'); try { const m = process.getBuiltinModule('node:module'); const root = p.dirname(m.createRequire(baseUrl).resolve('dsh-sw-and-cad/package.json')); return p.join(root, 'engineering', 'skills'); } catch { return p.join(process.cwd(), '.dsh-engineering-skills-unresolved'); } })()"
 
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'

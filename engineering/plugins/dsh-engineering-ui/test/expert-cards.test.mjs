@@ -278,21 +278,28 @@ test('草稿：非法输入如实拒绝（坏 JSON / 非法卡号 / 未知卡 / 
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test('降级：非 GET/POST → 405；索引缺失 → ok:false 且不返回假空列表；关系仍可读（旧 view=card 兼容）', async () => {
+test('降级：非 GET/POST → 405；索引缺失 → 未下载空白态（不伪造卡片）；旧 view=card 仍兼容', async () => {
   const f = fixture();
   try {
     const bad = withRecorder({ indexDir: () => path.join(f.root, 'missing'), sourceRoot: () => f.src, storeDir: () => f.store });
     await bad.handler({ method: 'PUT', url: '/' }, { setHeader() {} });
     assert.equal(bad.out.status, 405);
     assert.equal(bad.out.body.ok, false);
+    // 【2026-12-19】专家卡只认弹窗下载的卡包；索引目录不存在 = 未下载 → 列表返回空白态（installed:false、0 张），
+    //   单卡/写入操作如实返回 EXPERT_CARDS_NOT_INSTALLED，不伪造卡片、不去别处找数据。
     await bad.handler({ method: 'GET', url: '/?action=list' }, { setHeader() {} });
     assert.equal(bad.out.status, 200);
+    assert.equal(bad.out.body.ok, true);
+    assert.equal(bad.out.body.installed, false);
+    assert.equal(bad.out.body.total, 0);
+    assert.deepEqual(bad.out.body.items, []);
+    await bad.handler({ method: 'GET', url: '/?action=source&id=C-01' }, { setHeader() {} });
     assert.equal(bad.out.body.ok, false);
-    assert.equal(bad.out.body.code, 'EXPERT_CARDS_MISSING');
-    assert.equal(bad.out.body.items, undefined, '失败时不得下发空 items 冒充没有卡');
+    assert.equal(bad.out.body.installed, false);
+    assert.equal(bad.out.body.code, 'EXPERT_CARDS_NOT_INSTALLED');
     await call(bad, 'POST', { action: 'archive', id: 'C-01' });
     assert.equal(bad.out.body.ok, false);
-    assert.equal(bad.out.body.code, 'EXPERT_CARDS_MISSING');
+    assert.equal(bad.out.body.code, 'EXPERT_CARDS_NOT_INSTALLED');
 
     const h = withRecorder({ indexDir: () => f.idx, sourceRoot: () => f.src, storeDir: () => f.store });
     await call(h, 'GET', '/?view=card&id=C-01');
@@ -305,17 +312,19 @@ test('降级：非 GET/POST → 405；索引缺失 → ok:false 且不返回假�
 
 test('真实索引与总表（若本机存在）：7781 张、分类来自 xlsx、召回口径与工作流一致、不写原始数据', async () => {
   const os = await import('node:os');
-  // 桌面恢复的重新分类版（ChatGPT）优先；旧名兼容；都没有则跳过。
+  // 【2026-12-19】唯一数据源：弹窗下载到插件目录的专家卡包 dsh-sw-and-cad-card/数据与核对。
+  //   源码树未下载（或仅安装副本已下载）时，尝试定位已安装副本里的卡包；都没有则跳过。
+  const { fileURLToPath } = await import('node:url');
   const candidates = [
-    process.env.DSH_CARD_INDEX_DIR,
-    path.join(os.homedir(), 'Desktop', '机械设计专家卡_7781张_重新分类', '数据与核对'),
-    path.join(os.homedir(), 'Desktop', '机械设计专家卡_7781张_分类与依赖', '数据与核对'),
+    fileURLToPath(new URL('../dsh-sw-and-cad-card/数据与核对', import.meta.url)),
+    fileURLToPath(new URL('../node_modules/dsh-sw-and-cad-card/数据与核对', import.meta.url)),
+    path.join(os.homedir(), '.dsh', 'profiles', 'desktop', 'node_modules', 'dsh-sw-and-cad', 'engineering', 'plugins', 'dsh-engineering-ui', 'dsh-sw-and-cad-card', '数据与核对'),
   ].filter(Boolean);
   const realIdx = candidates.find((d) => existsSync(path.join(d, '全卡.jsonl')));
   if (!realIdx) return;
   const store = mkdtempSync(path.join(tmpdir(), 'dsh-expert-real-'));
   try {
-    const h = withRecorder({ indexDir: realIdx, sourceRoot: process.env.DSH_CARD_SOURCE_DIR || 'Z:/可', storeDir: store });
+    const h = withRecorder({ indexDir: realIdx, sourceRoot: path.join(realIdx, '..', '逐卡'), storeDir: store });
     const t0 = Date.now();
     await call(h, 'GET', '/?action=list&limit=30');
     assert.equal(h.out.body.ok, true);
@@ -374,7 +383,8 @@ test('企业可改清单与批量替换，使用临时工作副本', async t => 
       action:apply?'enterprise-batch':'enterprise-preview',items,confirmed
     })).body;
     const list=await get('limit=1');
-    if(list.code==='EXPERT_CARDS_MISSING'||list.meta?.standardError?.includes('ENOENT'))return t.skip('缺少本机卡库');
+    // 【2026-12-19】专家卡只读弹窗下载的卡包：本机未下载（或数据不完整）时跳过企业卡用例。
+    if(list.installed===false||list.code==='EXPERT_CARDS_MISSING'||list.meta?.standardError?.includes('ENOENT')||list.meta?.standardError?.includes('尚未下载')||list.meta?.standardError?.includes('数据不可用'))return t.skip('缺少弹窗下载的专家卡包');
     assert.equal(list.total,2595);
     assert.equal(list.items.length,1);
     assert.ok(list.items[0].standard.candidate);

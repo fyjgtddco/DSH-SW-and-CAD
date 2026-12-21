@@ -105,3 +105,22 @@ test('summarizeWithLlm: 指令作为最后一条 user 消息追加', async () =>
   assert.equal(last.content[0].text, 'MY-INSTRUCTION');
   assert.equal(captured.messages.length, 2, '回放消息 + 指令');
 });
+
+test('长工具参数和回执受分段预算约束', async () => {
+  const pieces = [];
+  const ctx={llm:{async *stream({messages}) {
+    for (const message of messages) {
+      if (message.role !== 'tool') continue;
+      const text = message.content[0].text;
+      assert.ok(text && text.length <= 8000);
+      pieces.push(text);
+    }
+    yield {type:'text-delta',index:0,text:'ok'};
+    yield {type:'finish',reason:{kind:'stop'}};
+  }}};
+  const data='z'.repeat(60000);
+  await mod.summarizeWithLlm(ctx,{chunkChars:8000},{messages:[{role:'tool',content:[
+    {type:'tool-call',name:'sample',arguments:{data}}, {type:'tool-result',content:data}
+  ]}]},fakeAgent(),undefined,'I');
+  assert.equal(pieces.join('').split('z').length-1,120000);
+});

@@ -254,6 +254,15 @@ function isPromptTooLong(err) {
     || (err && (err.code === 'CONTEXT_TOO_LONG' || err.code === 'PROMPT_TOO_LONG'));
 }
 
+export function safeJson(v) {
+  try {
+    if (typeof v === 'string') return v;
+    return JSON.stringify(v);
+  } catch (e) {
+    return String(v);
+  }
+}
+
 function messageChars(m) {
   try {
     if (!m || typeof m !== 'object') return 0;
@@ -264,8 +273,8 @@ function messageChars(m) {
       for (const b of c) {
         if (!b || typeof b !== 'object') continue;
         if (typeof b.text === 'string') n += b.text.length;
-        else if (b.type === 'tool-call') n += 64 + String(b.name || '').length;
-        else if (b.type === 'tool-result') n += 64 + String(b.content !== undefined ? b.content : b.output).length;
+        else if (b.type === 'tool-call') n += 64 + String(b.name || '').length + (safeJson(b.arguments) || '').length;
+        else if (b.type === 'tool-result') n += 64 + (safeJson(b.content !== undefined ? b.content : b.output) || '').length;
         else n += 64;
       }
       return n + String(m.role || '').length + 8;
@@ -297,14 +306,15 @@ function splitOversized(m, limit) {
       text = parts.join('\n');
     }
   } catch (e) { text = ''; }
+  const role = String((m && m.role) || 'user');
+  limit -= role.length + 8;
   if (text.length <= limit) return [m];
   const out = [];
-  const role = String((m && m.role) || 'user');
   let start = 0;
   while (start < text.length) {
     let end = Math.min(text.length, start + limit);
     if (end < text.length) {
-      const nl = text.lastIndexOf('\n', end);
+      const nl = text.lastIndexOf('\n', end - 1);
       if (nl > start + Math.floor(limit * 0.5)) end = nl + 1;
     }
     out.push({ role, content: [{ type: 'text', text: text.slice(start, end) }] });

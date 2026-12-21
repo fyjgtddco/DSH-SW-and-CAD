@@ -219,9 +219,16 @@
 
 # ── 技能系统 ────────────────────────────────────────────────────────────────
 # 提供 CAD/SW 工作流的技能文件加载
+# 【BUG-技能目录缺失修复】用 customSkillDirs 显式挂上包内 engineering/skills，
+# 不依赖 ~/.dsh/skills 这个会被安装/清理流程清空的用户目录；解析失败安全降级为空数组。
 
 - id: skill-filesystem
   name: '@deepseek-ai/dsh-skill-filesystem'
+  config:
+    customSkillDirs:
+      # ⚠️ 每项必须是单个字符串路径；返回数组会变成嵌套数组导致 string[] 校验失败。
+      # 解析失败时返回明确不存在的占位目录（空串会被 resolve 成 cwd，误扫工作目录）。
+      - !!js "(() => { const p = process.getBuiltinModule('node:path'); try { const m = process.getBuiltinModule('node:module'); const root = p.dirname(m.createRequire(baseUrl).resolve('dsh-sw-and-cad/package.json')); return p.join(root, 'engineering', 'skills'); } catch { return p.join(process.cwd(), '.dsh-engineering-skills-unresolved'); } })()"
 
 - id: tool-skill
   name: '@deepseek-ai/dsh-tool-skill'

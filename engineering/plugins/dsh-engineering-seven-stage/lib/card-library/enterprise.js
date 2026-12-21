@@ -4,45 +4,36 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
+import {resolveCardPackageDir} from './card-package.js';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const storeDefault=()=>process.env.DSH_CARD_STORE_DIR||join(homedir(),'.dsh','engineering-ui','expert-cards');
 let rows;
+let rulesSource=null;
 const boundaries=JSON.parse(fs.readFileSync(new URL('原卡边界.json',import.meta.url),'utf8'));
-// ══ 【2026-12-18 · 企标分类随插件分发 + 兼容桌面「重新分类」】══════════════════════════
-// 旧实现只认桌面手工目录「机械设计专家卡_7781张_标准与企标分类/七卷专家卡_标准与企标分类.jsonl」并锁死旧哈希，
-//   GitHub 分发给别人的机器上不存在该目录，企业卡功能直接 ENOENT。
-// 现在：DSH_CARD_STANDARD_DIR（显式指定优先）→ 桌面「机械设计专家卡_7781张_重新分类\数据与核对\标准与企标.jsonl」
-//   → 桌面旧目录旧文件名 → 插件自带 lib/card-library/data/标准与企标.jsonl（随包分发，任何机器可用）。
+// ══ 【2026-12-19 · 企标分类唯一数据源：弹窗下载的专家卡包】══════════════════════════
+// 只认首次启动弹窗第 2 步下载到插件目录的 dsh-sw-and-cad-card/数据与核对/标准与企标.jsonl，
+// 并校验锁定哈希；不再读桌面「机械设计专家卡_7781张_*」、不再回退到本包 lib/card-library/data，
+// 也不再接受 DSH_CARD_STANDARD_DIR 覆盖。未下载 → standards() 抛错，图鉴显示未下载/空白。
 const STANDARD_SOURCES = [
-  { file:'标准与企标.jsonl', sha:'db96e995eb64eb558b2450b68ddb457746fb6dd56cb1599f00e93f2572539d68' },
-  { file:'七卷专家卡_标准与企标分类.jsonl', sha:'a4f948d5eaffc794438036bcaca9e5d7ba827900422d0a6a57468b01296647b5' }
+  { file:'标准与企标.jsonl', sha:'db96e995eb64eb558b2450b68ddb457746fb6dd56cb1599f00e93f2572539d68' }
 ];
 function standards() {
-  if(!rows){
-    const here=fs.realpathSync(new URL('.',import.meta.url));
-    const desktop=join(homedir(),'Desktop');
-    const explicit=String(process.env.DSH_CARD_STANDARD_DIR||'').trim();
-    const dirs=[
-      ...(explicit?[explicit]:[]),
-      join(desktop,'机械设计专家卡_7781张_重新分类','数据与核对'),
-      join(desktop,'机械设计专家卡_7781张_标准与企标分类'),
-      join(here,'data')
-    ];
-    const tried=[];
-    for(const dir of [...new Set(dirs)]){
-      for(const {file,sha:pin} of STANDARD_SOURCES){
-        const path=join(dir,file);
-        try{
-          const raw=fs.readFileSync(path);
-          if(sha(raw)!==pin){ tried.push(path+' (版本不符)'); continue; }
-          rows=new Map(raw.toString('utf8').trim().split(/\r?\n/).map(l=>{const row=JSON.parse(l);return [row.id,row];}));
-          return rows;
-        }catch(e){ tried.push(path+' ('+(e.code||e.message)+')'); }
-      }
-    }
-    throw Error('企标分类数据不可用：已查找 '+tried.join('；')+'。可设置 DSH_CARD_STANDARD_DIR 指向含标准与企标.jsonl 的目录，或确认插件 lib/card-library/data 完整。');
+  const cardDir=resolveCardPackageDir();
+  const dir=cardDir?join(cardDir,'数据与核对'):null;
+  if(rows && rulesSource===dir)return rows;
+  rows=undefined; rules=undefined; rulesSource=dir;
+  if(!dir) throw Error('企标分类数据不可用：尚未下载专家卡。请在工程模式首次启动弹窗第 2 步下载专家卡包 dsh-sw-and-cad-card。');
+  const tried=[];
+  for(const {file,sha:pin} of STANDARD_SOURCES){
+    const path=join(dir,file);
+    try{
+      const raw=fs.readFileSync(path);
+      if(sha(raw)!==pin){ tried.push(path+' (版本不符)'); continue; }
+      rows=new Map(raw.toString('utf8').trim().split(/\r?\n/).map(l=>{const row=JSON.parse(l);return [row.id,row];}));
+      return rows;
+    }catch(e){ tried.push(path+' ('+(e.code||e.message)+')'); }
   }
-  return rows;
+  throw Error('企标分类数据不可用：已查找 '+tried.join('；')+'。请确认专家卡包 dsh-sw-and-cad-card 的「数据与核对/标准与企标.jsonl」完整（可在首次启动弹窗第 2 步重新下载）。');
 }
 function standard(id) {
   const row=standards().get(id);

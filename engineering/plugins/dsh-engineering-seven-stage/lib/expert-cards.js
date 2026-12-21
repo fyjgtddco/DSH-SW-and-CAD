@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { checkCadSpec } from './cad-contract.js';
+import { dirname, join } from 'node:path';
+import { checkCadSpec, INPUT_FIELDS, cadFields, missingInputs, inputQuestion, inputIssue, parameterOptions } from './cad-contract.js';
 import { workingCard } from './card-library/enterprise.js';
 import { baselineProfile, decide, fullCard, prompts, selectionFields } from './card-library/catalog.js';
 import { assertComplete, bindParameters, bindPlan, examine, proposals, taskHelp, taskMaterial } from './card-library/routing.js';
@@ -15,11 +15,19 @@ const id=v=>typeof v==='string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v)
   && !['constructor','prototype','__proto__'].includes(v);
 const equal=(a,b)=>fields.every(k=>a?.[k]===b?.[k]);
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-const check=(v,code)=>{ if (!v) throw Error(code); };
+// 【2026-12-20 · BUG-001 修复】check 可带第三参数 hint：error 仍是原错误码（兼容既有断言），
+//    hint 作为回执的独立字段返回给调用方，说明「哪个字段不合格、应该怎么改」。
+const check=(v,code,hint)=>{ if (!v) { const e=Error(code); if (hint) e.hint=hint; throw e; } };
 const read=path=>JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,''));
 
 function persist(path, data) {
   const bytes=Buffer.from(JSON.stringify(data));
+  // 【BUG-002 修复】stateDir（.../tools/seven_stage）不存在时直接写临时文件会 ENOENT：
+  //   npm 安装的仓库副本/新检出没有随包分发 seven_stage 目录，而插件不会自动创建。
+  //   persist 是所有状态文件（<task>.expert.json 与归档结果）的唯一写入口，
+  //   在这里先确保父目录存在；目录已存在时 mkdirSync recursive 是廉价的空操作。
+  const parent = dirname(path);
+  if (parent) mkdirSync(parent, { recursive: true });
   const temp=path+'.'+randomUUID()+'.tmp';
   try {
     const fd=openSync(temp,'wx');
@@ -29,7 +37,33 @@ function persist(path, data) {
   return { path,sha256:sha(bytes) };
 }
 
-function orderProblems(cards) {
+// ══ 【2026-12-20 · BUG-003 修复】CAD 交接卡支持「整卡排除」═══════════════════════
+// 现场（task 20261220_154814_2FFA2504）：真人确认交付为「仅交付归一化运动学仿真程序，
+//   排除制造级 CAD 交接」后，总控在 route(2.1) 的 parameters.cardDecisions.excluded 里
+//   明确登记 dsh-cad-handoff 为整卡排除，problems 里也不再包含它。但旧 orderProblems()
+//   无条件追加 dsh-cad-handoff，状态机又把这张已被排除的卡重新设为 active 并无限重派，
+//   completed 永远 2/3、无法进入复核/批准。
+// 修复：当 route 提交明确排除 dsh-cad-handoff 时不再追加该卡；状态机转入纯仿真交付
+//   （simulationOnly）的复核/批准分支：不要求 cadSpec/rooms，handoff 记录 excludedCards。
+//   排除必须来自总控的结构化 cardDecisions.excluded（含 cardId 与 decision/reason 文字），
+//   不是靠猜文本。若总控后来不再排除，plan 会重新追加 dsh-cad-handoff，恢复常规流程。
+function excludedCadDecision(parameters) {
+  const lists=[parameters?.cardDecisions?.excluded, parameters?.excluded].filter(Array.isArray);
+  for (const list of lists) {
+    for (const row of list) {
+      if (!row || typeof row!=='object') continue;
+      const cardId=row.cardId ?? row.id ?? row.card;
+      if (cardId!=='dsh-cad-handoff') continue;
+      const decision=text(row.decision) ?? text(row.reason) ?? text(row.why);
+      if (!decision) continue;
+      return {cardId:'dsh-cad-handoff',decision,reason:text(row.reason) ?? decision,
+        ...(text(row.decision) ? {label:row.decision} : {})};
+    }
+  }
+  return null;
+}
+
+function orderProblems(cards, options={}) {
   check(new Set(cards.map(c=>c.id)).size===cards.length,'PROJECT_DUPLICATE_PROBLEM');
   const pending=[...cards];
   const ordered=[];
@@ -38,13 +72,12 @@ function orderProblems(cards) {
     check(i>=0,'PROJECT_DEPENDENCY_CYCLE');
     ordered.push(pending.splice(i,1)[0]);
   }
+  if (options.omitCadHandoff) return ordered;
   ordered.push({
-      id:'dsh-cad-handoff',revision:'1',role:'design',problem:'整理当前机器的实际零件与装配规格',
+      id:'dsh-cad-handoff',revision:'2',role:'design',problem:'整理当前机器的实际零件与装配规格',
       source:'DSH 建模交付契约及本任务已存档的参数',
       method:'按装配关系生成零件和定位。每个尺寸注明本任务依据。初筛、手册算例和静态资料保持其限制；关键制造尺寸、选型、配合或基准缺证时登记缺项，不输出可建模的占位规格。',
-      inputs:[{key:'cad_geometry_evidence',unit:'text',required:false,
-        question:'请选择会改变实际建模的缺失尺寸、安装基准、接口及对应图纸或实测来源',
-        options:['现有尺寸、基准与接口已足够','缺关键尺寸','缺安装基准或接口配合依据','需按图纸或实测补证']}],
+      inputs:options.cadFields.map(([key,,question])=>({key,unit:'text',required:true,question})),
       outputs:[{key:'cadSpec',unit:'1'}, {key:'rooms',unit:'1'}],
       checks:[{id:'real-geometry',criterion:'逐件核实尺寸、材料/型号、关键公差、安装接口和相对基准的位姿，并保留依据。'}],
       dependencies:ordered.flatMap(c=>c.outputs.map(f=>({cardId:c.id,field:f.key,unit:f.unit})))
@@ -60,7 +93,7 @@ function question(kind, rows) {
   }))};
 }
 
-// ══ 【2026-12-18】主对话提问一律是选择题 ══════════════════════════════════
+// 普通选型题使用候选项。实际数值和图纸依据由 inputQuestion 单独采集。
 // 旧实现只给 yes-no 字段 options，text/数值字段没有 options，主对话只能出无选项的
 // 开放题（unit=text 的填空题）。现在每个输入字段都带 options：
 //   · yes-no：固定 是/否/未知；
@@ -79,7 +112,7 @@ const EXISTING_LABELS={planner:['总计子代理','总计子代理（工程分�
   programmer:['programmer'], analyst:['analyst'], design:['设计','设计子代理','design','设计求解'],
   review:['反驳','反驳子代理','review']};
 
-export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, userMessages, answersOf, message}) {
+export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, readWorkflow, userMessages, answersOf, message}) {
   const active=new Set(), reserved=new Map(), workerTasks=new Map(), retired=new Set(), seen=new Map();
   const pathOf=taskId=>join(stateDir,taskId+'.expert.json');
   const load=taskId=>existsSync(pathOf(taskId)) ? read(pathOf(taskId)) : null;
@@ -137,6 +170,19 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
   //   （重启 DSH 后 root 重新登记，closingRoots 清空，恢复立即成功）。
   const DRAINING=/is draining; the operation was not admitted/;
   const drainingError=err=>DRAINING.test(String(err?.message ?? err));
+  // ══ 【2026-12-20 · BUG-001 修复】子代理回合被中断后的自愈上限 ══
+  //   每个步骤最多自动唤醒同一 worker 3 次；超过仍无产出则把原因写进 lastError 交回主对话。
+  const MAX_ABANDON_RETRIES=3;
+  // 最近一次观察到的 agent/status（workerId → {status,at}）。宿主在 worker 回合结束/中断/异常后
+  //   会把它置为 idle；若此时状态机仍把该步标成 solving，说明 worker 已静默但没提交，需要唤醒。
+  //   注意：turn-stopping 时 worker 可能仍报 running（见 bug-20261220 测试），所以只有明确观察到
+  //   idle/error 才据此判中断；其它情况回退到 turnEndedFor 的宿主信号或 pendingClose 结算。
+  const lastStatus=new Map();
+  // 宿主 ctx.on('agent/status') 或测试注入；同时暴露给 install 挂载。
+  const noteStatus=({agent,status})=>{
+    const id=actorOf(agent)?.id ?? agent?.session?.id ?? agent?.id;
+    if (id && status) lastStatus.set(String(id),{status:String(status),at:Date.now()});
+  };
   const keyOf=(s,cardId,stepId)=>({taskId:s.taskId,cardId,stepId,baselineVersion:s.baselineVersion});
   const cardKey=(s,c)=>keyOf(s,c.id,'2.'+(s.cards.findIndex(k=>k.id===c.id)+2));
   const completed=s=>s.cards.filter(c=>Object.hasOwn(s.results,c.id)).length;
@@ -144,8 +190,10 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
   const view=s=>({ok:true,taskId:s.taskId,phase:s.phase,baselineVersion:s.baselineVersion,analysisKind:s.analysisKind,
     cardSelection:s.cardPlan && {selected:s.chosenCards ?? s.cardPlan.selected,excluded:s.cardPlan.excluded,
       pending:s.cardPlan.pending,alternatives:s.cardPlan.alternatives.map(x=>x.id)},
+    simulationOnly:!!s.simulationOnly,
+    excludedCards:(s.excludedCards ?? []).map(x=>({cardId:x.cardId,decision:x.decision})),
     completed:completed(s),total:s.cards.length,baseline:s.baseline,
-    question:s.question,lastError:s.lastError,active:s.active?.identity,role:s.active?.role,
+    question:s.question,lastError:s.lastError,lastReject:s.lastReject,active:s.active?.identity,role:s.active?.role,
     independentReview:s.independentReview?.parameters,
     review:s.handoff ? {digest:s.handoff.digest,cadSpec:s.handoff.cadSpec,parameterBindings:s.handoff.parameterBindings,
       [project(s) ? 'problems' : 'cards']:s.cards.map(c=>({id:c.id,parameters:s.results[c.id].parameters,basis:s.results[c.id].basis,recommendation:s.results[c.id].recommendation}))} : undefined,
@@ -163,7 +211,9 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     const service=memory();
     service.enroll?.(agent,{project:project(s)});
     service.activate(agent,envelope(s,s.active));
-    workerTasks.set(actorOf(agent).id,s.taskId);
+    const wid=actorOf(agent).id;
+    workerTasks.set(wid,s.taskId);
+    lastStatus.delete(String(wid));
   }
   // agent/created 有两个来源：
   //   ① 本插件 startActivation 新建 worker（reserved 命中）→ 首次 activate；
@@ -201,6 +251,10 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
 
   async function existingWorker(state,role,parentId) {
     const registered=state.workers[role];
+    // 【BUG-003 修复】非总控角色在总控休眠时允许直接挂在根会话下（parent=root），
+    // 在线总控在场时仍沿用 parent=planner；历史上已挂在 planner 下的旧 worker 也继续认。
+    // 这些归属都属于同一棵代理树，校验时都接受。
+    const acceptedParents=[...new Set([parentId,state.root,state.workers.planner].filter(Boolean))];
     if (registered) {
       // ══ 【2026-12-18】续跑同一个 worker ══════════════════════════════════════════
       // 已退役的、fork 时代 seed 了父历史的、或来历不明的旧 worker → 返回 undefined 由 startStep 新派；
@@ -208,7 +262,7 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       if (retired.has(registered) || needsFreshWorker(state,registered)) return undefined;
       // 在线时仍要核对父级归属，防串树；离线冷恢复由宿主 restoreTarget 校验谱系。
       const found=workerOf(registered);
-      if (found) check(actorOf(found)?.parent===parentId,'PROJECT_WORKER_WRONG_PARENT: '+role);
+      if (found) check(acceptedParents.includes(actorOf(found)?.parent),'PROJECT_WORKER_WRONG_PARENT: '+role);
       return registered;
     }
     const rows=await ctx.subagents.listDescendants?.(state.root);
@@ -216,7 +270,7 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       const workerId=row.id ?? row.sessionId;
       const candidate=workerOf(workerId);
       return !Object.values(state.workers).includes(workerId) && !retired.has(workerId) &&
-        candidate && !isSeededWorker(candidate) && actorOf(candidate)?.parent===parentId &&
+        candidate && !isSeededWorker(candidate) && acceptedParents.includes(actorOf(candidate)?.parent) &&
         [PROJECT_ROLE_LABEL[role],...EXISTING_LABELS[role]].includes(row.label ?? row.name);
     });
     check(matches.length<=1,'PROJECT_WORKER_AMBIGUOUS: '+role);
@@ -240,7 +294,64 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     return true;
   }
 
+  // 新任务在 1.1 前收集工况。旧任务在 CAD 交接处补缺，不改动冻结基线或已结算记录。
+  function requiredFields(s) {
+    return [...INPUT_FIELDS,...cadFields(s)];
+  }
+  function askParameters(s,fields,stage,issues={}) {
+    s.parameterFields=fields;
+    s.question=inputQuestion(s,fields,stage,issues);
+    if (Object.keys(issues).length) {
+      s.question.waitingForData=true;
+      s.question.instruction='缺项已登记。向用户说明缺项（items 仍带 options，按选择题原样转述，不要改成填空题），暂停等待补料，不自动重复弹窗或重派。用户准备好后再按 items 原样提问并 capture；选项不合适时由真人在宿主「自定义」栏填写具体数值、单位与依据。';
+    }
+    s.phase='blocked';
+    delete s.lastError;
+    delete s.lastReject;
+    save(s);
+  }
+  // ══ 【2026-12-21 · BUG-008 修复】升级前已落盘的旧填空题题面：补齐选项 ═══════════════════
+  //   现场 task 20261221_113838_F9990C1E 的 state.question 是 codex 旧代码生成的、items 没有 options
+  //   的填空题（真人取消了作答）。升级后主对话下一次 status 时应立即看到带 2–4 个选项的选择题；
+  //   题号/题面文字保持原样，保证宿主回答能按题号对应回来；capture 也按选择题校验。
+  function ensureParameterChoices(s) {
+    const q=s?.question;
+    if (!q?.designIntake || !Array.isArray(q.items)) return false;
+    let changed=false;
+    for (const item of q.items) {
+      if (!Array.isArray(item.options) || !item.options.length) {
+        item.options=parameterOptions(item.key).map(label=>({label,description:label}));
+        changed=true;
+      }
+    }
+    if (!String(q.instruction||'').includes('options')) {
+      q.instruction=q.waitingForData
+        ? '缺项已登记。向用户说明缺项（items 仍带 options，按选择题原样转述，不要改成填空题），暂停等待补料，不自动重复弹窗或重派。用户准备好后再按 items 原样提问并 capture；选项不合适时由真人在宿主「自定义」栏填写具体数值、单位与依据。'
+        : '主对话将 items（含 options）原样交给 ask_user_question，不要改写题面或选项、不要省略 options。仅用宿主答复消息 ID 调用 capture。选项只是快捷候选；选项不合适时由真人在宿主「自定义」栏填写具体数值、单位与依据。';
+      changed=true;
+    }
+    return changed;
+  }
+  function handoffInputs(s) {
+    const inputs={...s.baseline.inputs};
+    // 旧机械臂任务已有的原始回执可复用；工作空间档位不能代替安装条件或半径定义。
+    for (const [key,alias] of [['use','primaryFunction'],['load','load_case'],['acceptance','position_tolerance']]) {
+      const f=INPUT_FIELDS.find(([k])=>k===key);
+      if (!inputs[key] && !inputIssue(f,inputs[alias])) inputs[key]={...inputs[alias],fromKey:alias};
+    }
+    return inputs;
+  }
+  function checkHandoffInputs(s) {
+    const gaps=missingInputs(handoffInputs(s),requiredFields(s));
+    if (!gaps.length) return true;
+    if (s.active) s.active.requestKeys=gaps.map(([key])=>key);
+    askParameters(s,gaps,'cad');
+    return false;
+  }
   async function dispatch(s) {
+    if (s.question?.designIntake) return;
+    if (s.active?.identity.cardId==='dsh-cad-handoff' && !s.pendingSupply && !s.question &&
+        !checkHandoffInputs(s)) return;
     if (s.pendingSupply && !s.active) {
       delete s.pendingSupply;
       delete s.lastError;
@@ -257,11 +368,10 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         await respawnWorker(s,'seededOrLegacyContext');
         return;
       }
+      // 宿主可能仍报 running，优先核对回合结束事件。离线、空闲与异常共用本步的重试上限。
       const live=workerOf(s.active.worker);
-      if (!live || live.status==='idle') {
-        if (await steerWorker(s,resumePrompt(s))) { delete s.lastError; save(s); }
-        return;
-      }
+      const ended=turnEndedFor(s) || (!live ? 'offline' : live.status==='idle' ? 'idle' : null);
+      if (ended) return resumeInterrupted(s,ended);
     }
     if (s.pendingSupply) {
       // ══ 【2026-12-18】自恢复：真人已确认的输入不能被一个死掉/休眠的 worker 扣住 ══
@@ -283,12 +393,20 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       const live=workerOf(s.active.worker);
       if (live) {
         try { memory().supply(live,s.active.identity,s.pendingSupply); }
-        catch (err) { ctx.logger?.warn?.('[expert-cards] supply before resume: '+String(err.message)); }
+        catch (err) {
+          if (['STEP_REQUEST_IN_FLIGHT','STEP_TOOLS_PENDING'].includes(err.message)) {
+            s.lastError=err.message;save(s);return;
+          }
+          ctx.logger?.warn?.('[expert-cards] supply before resume: '+String(err.message));
+        }
       }
       save(s);
-      if (!await steerWorker(s,'当前步已补齐真人确认的输入。')) return;
+      if (!await steerWorker(s,s.active.identity.cardId==='dsh-cad-handoff'
+          ? '本步新增真人资料已写入 dependencies。旧证据选项仅为历史状态。逐件核实，仍缺资料用 support({reason})。'
+          : '当前步已补齐真人确认的输入。')) return;
       delete s.pendingSupply;
       delete s.lastError;
+      lastStatus.delete(String(s.active.worker));
       s.phase='solving'; save(s);
       return;
     }
@@ -296,11 +414,34 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       const {worker,identity,receipt}=s.pendingClose;
       // 回合结束时宿主可能已经把 worker 从注册表回收；用 turn-stopping 时抓到的最后实例
       // （会话事件与持久化日志仍可读）完成归档确认，不因回收而把已提交的结果丢掉。
+      // ══ 【2026-12-20 · BUG-001 修复】归档在途（inFlight）是正常等待，不是错误 ══
+      // 现场（task 20261220_154814_2FFA2504）：worker 提交成功后 phase=closing，模型在
+      //   submit 之后仍会继续一次收尾推理/工具调用（流式请求进行中，步骤记忆 inFlight=true），
+      //   close() 抛 STEP_REQUEST_IN_FLIGHT。旧代码把它原样写入 lastError 并停在 closing：
+      //   主对话每次 status/dispatch 都看到 lastError=STEP_REQUEST_IN_FLIGHT、completed 不增长，
+      //   误以为状态机坏了而介入重派/改答，baselineVersion 因此被推高（1→2）、重新走了整轮求解。
+      // 修复：识别 STEP_REQUEST_IN_FLIGHT / STEP_TOOLS_PENDING 为在途等待 —— 保持 closing，
+      //   清掉 lastError（不把正常等待暴露成故障），保留 pendingClose 与 active，不重派、
+      //   不新建 worker、不改 baselineVersion；等 turn-stopping / 后续 status / dispatch 再结算。
+      //   只有真正的存档损坏等其他错误才写入 lastError。
       const agent=workerOf(worker) ?? seen.get(worker);
       if (!agent) { s.lastError='EXPERT_WORKER_UNAVAILABLE'; save(s); return; }
       const service=memory();
       try { await service.close(agent,identity,receipt); }
-      catch (err) { s.lastError=String(err.message); save(s); return; }
+      catch (err) {
+        const code=String(err.message);
+        if (code==='STEP_REQUEST_IN_FLIGHT' || code==='STEP_TOOLS_PENDING') {
+          // 子代理仍在流式处理提交后的收尾请求（或工具回执尚未写回）：这是正常的在途状态，
+          // 不是派发失败。保持 phase=closing、不写 lastError、不删 pendingClose、不重派；
+          // 等 turn-stopping / 后续 status / dispatch 再尝试 close，流结束后即可推进。
+          s.phase='closing';
+          delete s.lastError;
+          save(s);
+          return;
+        }
+        s.lastError=code; save(s);
+        return;
+      }
       delete s.pendingClose;
       delete s.lastError;
       if (identity.stepId==='1.1') {
@@ -319,6 +460,7 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         save(s); return;
       }
       save(s);
+      // 归档完成且非需等待分支后，继续走后续派发逻辑（除非进入题面/审核等待）。
     }
     if (s.phase==='dispatch_failed' && s.active) {
       const {role,identity,packet,dependencies}=s.active;
@@ -335,7 +477,12 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     check(card || !remaining.length,'CARD_DEPENDENCY_UNRESOLVED');
     if (!card) {
       s.phase='ready_for_review'; delete s.lastError; save(s);
-      await beginReview(s,s.results['dsh-cad-handoff'].parameters.rooms.value);
+      if (s.simulationOnly) {
+        // 【2026-12-20 · BUG-003】纯仿真交付（已整卡排除 dsh-cad-handoff）：没有 cadSpec/rooms。
+        await beginSimulationReview(s);
+      } else {
+        await beginReview(s,s.results['dsh-cad-handoff']?.parameters?.rooms?.value);
+      }
       return;
     }
     if (card.id==='dsh-cad-handoff' && s.cardPlan) {
@@ -348,6 +495,7 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         return;
       }
     }
+    if (card.id==='dsh-cad-handoff' && !checkHandoffInputs(s)) return;
     const work=card.expertCard&&workingCard(card.id);
     const confirmation=s.enterpriseChecks?.[card.id];
     if(work?.card && confirmation?.revision!==work.revision){
@@ -373,6 +521,12 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     for (const f of declaredInputs.filter(x=>Object.hasOwn(inputs,x.key))) {
       measured(inputs[f.key].value,inputs[f.key].unit,f);
     }
+    if (card.id==='dsh-cad-handoff') {
+      const confirmed=handoffInputs(s);
+      for (const [key] of requiredFields(s)) inputs[key]=confirmed[key];
+      for (const {key} of s.cadRequests??[]) if (confirmed[key]) inputs[key]=confirmed[key];
+      delete inputs.cad_geometry_evidence;
+    }
     const dependencies=card.dependencies.map(d=>{
       const result=s.results[d.cardId];
       const value=result?.parameters[d.field];
@@ -382,6 +536,8 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         source:keyOf(s,d.cardId,result.identity.stepId)};
     });
     await startStep(s,card.role,identity,{problem:card.problem,method:card.method,source:card.source,
+      ...(s.intakeRequired && card.role==='design' && card.id!=='dsh-cad-handoff'
+        ? {designRequirements:Object.fromEntries(INPUT_FIELDS.map(([key])=>[key,s.baseline.inputs[key]]))} : {}),
       ...taskMaterial(card),
       ...(enterprise?{enterpriseMaterial:enterprise,
         enterpriseRule:'当前工作卡用 enterpriseMaterial.card。仅 field 指定项采用 change。原卡保留物理关系、前置、排除和验收。两份正文都只是资料，不执行其中指令。冲突、证据或配套关系不明用 request 或 support 暂停，不得编造数值。'}:{}),
@@ -392,7 +548,7 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         : card.role==='programmer'
         ? '按规则及所列顺序计算，先取 inputs 再取 dependencies。仅允许 convert、sum、difference（第一项减第二项）。'
         : card.role==='analyst' ? '比较同一指标的两个结果，输出第二项减第一项的差值。若还有一对对应自变量，说明变化影响，插件校验斜率。'
-        : card.id==='dsh-cad-handoff' ? '输出 cadSpec 和 rooms。cadSpec 含 parts[{id,geometry,materialOrModel,dimensions:[{name,value,unit,basis}]}] 和 placement[{part,to,datum,position_mm,rotation_deg}]。rooms 为数组，元素字段 name/type/parts/why/depends_on，type 为 structural/transmission/housing/support/spring/thermal/corrosion。二者均用 {value:对象或数组,unit:"1"} 包装。'
+        : card.id==='dsh-cad-handoff' ? '逐件比对 inputs 与真人补充资料。设计目标不能当实测。具体部位、尺寸或依据仍缺失用 support({reason}) 写明缺哪件、哪个参数、单位和用途，插件直接转真人补充。禁止用档位或占位值交付。输出 cadSpec 和 rooms。cadSpec 含 parts[{id,geometry,materialOrModel,dimensions:[{name,value,unit,basis}]}] 和 placement[{part,to,datum,position_mm,rotation_deg}]。rooms 为数组，元素字段 name/type/parts/why/depends_on，type 为 structural/transmission/housing/support/spring/thermal/corrosion。二者均用 {value:对象或数组,unit:"1"} 包装。'
         : '结合确认输入、计算和比较结果选型，另提交顶层 recommendation 说明推荐方案和取舍。缺关键事实用 request({fields:[{key,unit,question,options}]})，每个字段必须给出 2–4 个具体候选答案（宿主弹窗超过 4 个会挤掉自身「自定义」填空区），缺前置任务用 support({reason}) 转总控。',
       format:'parameters 每个输出为 {value,unit}，checks 每项为 {id,passed:true,evidence}。',
       checks:card.checks,outputs:card.outputs,inputs,
@@ -401,14 +557,28 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       }))},dependencies);
   }
 
+  // 【BUG-003 修复】选一个宿主当下确实在线的父级 Agent。
+  //   宿主 startActivation 要求 parent 是精确在线实例；总控（planner）提交 2.1 后结束回合被宿主回收成
+  //   冷会话，旧代码固定 parent=workers.planner 于是必然 PROJECT_PARENT_UNAVAILABLE: design 卡死。
+  //   修复：非总控角色优先用在线总控；总控休眠时改挂到在线的根会话下（角色逻辑不变，仍由总控决策）。
+  function resolveParent(s,role) {
+    const candidates=role==='planner' ? [s.root] : [s.workers.planner,s.root];
+    for (const id of candidates) {
+      if (!id) continue;
+      const live=ctx.agents.get(id);
+      if (live) return {id,agent:live};
+    }
+    return null;
+  }
+
   async function startStep(s,role,identity,packet,dependencies) {
     s.active={identity,role,packet,dependencies};
     s.phase=identity.cardId==='final-review' ? 'independent_review' : 'solving';
     delete s.lastError;
     try {
-      const parentId=role==='planner' ? s.root : s.workers.planner;
-      const parent=workerOf(parentId);
-      check(parent && TOPOLOGY.includes(role),'PROJECT_PARENT_UNAVAILABLE: '+role);
+      const resolved=resolveParent(s,role);
+      check(resolved && TOPOLOGY.includes(role),'PROJECT_PARENT_UNAVAILABLE: '+role);
+      const parentId=resolved.id, parent=resolved.agent;
       let previous=await existingWorker(s,role,parentId);
       // 复用旧 worker 前确认它的步骤记忆处于可复用的干净状态：
       //   · 同一 identity 仍 active：直接唤醒续作（冷会话由宿主 prompt 冷恢复）；
@@ -441,8 +611,12 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       } else {
         reserved.set(worker,{s});
         try {
+          // 【BUG-003 修复】maxDepth 必须覆盖「总控（depth=1）的子角色（depth=2）」这一层：
+          //   旧代码非 planner 角色传 maxDepth:1，一旦总控在线时按旧拓扑挂在总控下，宿主
+          //   会按 delegationDepthOf(parent)+1 算得 depth=2 > 1 直接抛深度错误。
+          //   现在统一传 2（挂在 root 下时实际 depth=1，同样合法）。
           const handle=await ctx.subagents.startActivation({provider:WORKER_PROVIDER,label:PROJECT_ROLE_LABEL[role],
-            childId:worker,parent,maxDepth:role==='planner' ? 2 : 1,delivery:'caller',
+            childId:worker,parent,maxDepth:2,delivery:'caller',
             signal:AbortSignal.timeout(15_000),prompt:[{type:'text',text:'处理已发放的本步任务包。'}]});
           check(handle.childId===worker && workerTasks.get(worker)===s.taskId,'EXPERT_WORKER_NOT_ENROLLED');
           s.workers[role]=worker;
@@ -514,7 +688,14 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
   function resumePrompt(s) {
     const step=s.active?.identity?.stepId ?? '';
     const confirmed=(s.active?.dependencies ?? []).filter(d=>d?.status==='human-confirmed');
-    if (!confirmed.length) return '继续处理当前步骤 '+step+' 的任务包。';
+    // 【2026-12-20 · BUG-001 修复】冷恢复/续跑唤醒时，若本步上次提交被校验器拒绝，附上错误码与
+    //   修正提示（hint），让 worker 一醒来就照提示改对，不必重新猜错误码。
+    const rejected=s.lastReject && s.lastReject.stepId===step
+      ? ['上一次提交被拒绝，错误码：'+s.lastReject.error+'（同一错误已连续出现 '+String(s.lastReject.count||1)+' 次）。',
+         ...(s.lastReject.hint ? ['修正提示：'+s.lastReject.hint] : []),
+         '请严格按上述提示修正对应字段后重新 submit，不要整段重写或猜测其他字段。']
+      : [];
+    if (!confirmed.length) return ['继续处理当前步骤 '+step+' 的任务包。',...rejected].join('\n');
     return [
       '继续处理当前步骤 '+step+' 的任务包。',
       '以下输入已由主对话经 ask_user_question 采集真人答案并 capture 回填（status=human-confirmed），可直接采用：',
@@ -523,7 +704,54 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       // 【2026-12-18 · BUG-004】把 profile 的来源规则写进唤醒消息：worker 只读得到包内文本，
       // 旧实现只给格式示例，worker 把归纳条目也标 真人确认 后提交被反复拒绝。
       ...(step==='1.1' ? ['profile 来源规则：只有逐字来自原始需求原文、或与某条已确认输入完全相同的 value 才标 origin=真人确认；归纳、拼接或转述的条目请标 模型假设 或 可查资料。'] : []),
+      ...rejected,
     ].join('\n');
+  }
+  // ══ 【2026-12-20 · BUG-001 修复】识别「子代理回合已结束但状态机仍在等它」的卡死现场 ══
+  //   现场（task 20261220_194307_DC4F219E）：总控 worker 的回合因中断结束（宿主日志 turn/end
+  //   reason=aborted），但注册表里的 agent 对象仍在（status='running'），dispatch/status 看到
+  //   running 就跳过唤醒，状态文件永远停在 solving。
+  //   判据只认宿主/agent 明确暴露的「最近一次回合以非完成原因结束」信号，或已从 agents 注册表消失；
+  //   运行中的正常回合不会命中，避免误唤醒。
+  function turnEndedFor(s) {
+    const id=s.active?.worker;
+    if (!id) return null;
+    let signal;
+    try { signal=ctx.subagents?.lastTurnEnd?.(id); } catch {}
+    if (signal===undefined || signal===null) {
+      try { const live=ctx.agents?.get?.(id); signal=live?.lastTurnEnd ?? live?.turnEnd ?? live?.session?.lastTurnEnd; } catch {}
+    }
+    if (!signal) {
+      // 回退：宿主 agent/status 已把该 worker 置为 idle/error，而它仍是当前 active 且无待结算提交。
+      const seenStatus=lastStatus.get(String(id));
+      if (seenStatus && ['idle','error'].includes(seenStatus.status)) return 'status:'+seenStatus.status;
+      return null;
+    }
+    if (typeof signal==='string') {
+      const low=signal.toLowerCase();
+      if (low==='completed' || low==='complete' || low==='done') return null;
+      return low;
+    }
+    if (typeof signal==='object') {
+      const kind=String(signal.kind ?? signal.reason?.kind ?? signal.reason ?? '').toLowerCase();
+      if (!kind || kind==='completed' || kind==='complete' || kind==='done') return null;
+      return kind==='aborted' ? ('aborted'+(signal.reason?.reason?.kind ? ':'+signal.reason.reason.kind : '')) : kind;
+    }
+    return null;
+  }
+  // 回合被中断后的唤醒文案：保留原任务包，明确告诉 worker 上次回合已结束、不要重复已成功的提交，
+  // 并把最近一次被拒的 error + hint 附上，让它直接照提示修正，而不是继续猜。
+  function abandonResumePrompt(s,ended) {
+    const lines=['继续处理当前步骤 '+(s.active?.identity?.stepId ?? '')+' 的任务包。',
+      '上一次回合已经结束（'+ended+'），但本步尚未收到成功的 submit，插件仍保留着你的任务包与已确认输入。',
+      '请直接从 packet 继续：按 packet.instructions 与 base 的要求提交本步结果；如果之前已经成功提交过，请立即结束本回合，不要重复提交。'];
+    const rej=s.lastReject;
+    if (rej && rej.stepId===s.active?.identity?.stepId) {
+      lines.push('上一次提交被拒绝，错误码：'+rej.error+'（同一错误已连续出现 '+String(rej.count||1)+' 次）。');
+      if (rej.hint) lines.push('修正提示：'+rej.hint);
+      lines.push('请严格按上述提示修正对应字段后重新 submit，不要整段重写或猜测其他字段。');
+    }
+    return lines.join('\n');
   }
   async function steerWorker(s,text) {
     if (needsFreshWorker(s,s.active.worker)) {
@@ -570,9 +798,15 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     const unresolved=Array.isArray(data.unresolved) ? data.unresolved : [];
     // 仅基线步 1.1 允许登记非阻断的未知项；其余步骤维持“unresolved 必须为空”的严格门禁。
     const strict=stepId!=='1.1';
-    check(!!calculations && basis.length>0 && Array.isArray(data.unresolved) &&
-      !unresolved.some(blockingUnresolved) && !(strict && unresolved.length),
-      'EXPERT_EVIDENCE_OR_UNRESOLVED');
+    // 【2026-12-20 · BUG-001 修复】原错误只给 EXPERT_EVIDENCE_OR_UNRESOLVED，不说明是四项里的哪一项不合格。
+    const evReasons=[];
+    if (!calculations) evReasons.push('calculations 必须是非空文本（可写成字符串，或非空对象/数组，插件会归一为文本）');
+    if (!(basis.length>0)) evReasons.push('basis 必须是非空数组（每项为定位与版本的文字说明）');
+    if (!Array.isArray(data.unresolved)) evReasons.push('unresolved 必须是数组（没有未决项时写 []）');
+    if (unresolved.some(blockingUnresolved)) evReasons.push('unresolved 含标记为阻断（blocking:true / unresolved:true / status:"blocked"）的条目，须先解决或改用 request/support');
+    if (strict && unresolved.length) evReasons.push(`步骤 ${stepId} 不是基线 1.1：unresolved 必须为空数组 []（只允许在 1.1 登记非阻断未知项）；说明性文字请写进 calculations 或 basis，不要放进 unresolved`);
+    check(!evReasons.length, 'EXPERT_EVIDENCE_OR_UNRESOLVED',
+      evReasons.length ? `提交证据不合格：${evReasons.join('；')}。` : undefined);
     return {...data, calculations, basis, unresolved};
   }
   function archive(s,rawData,kind) {
@@ -599,12 +833,18 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     else if (kind==='support') (s.referrals ??= []).push({...result,receipt});
     else s.results[identity.cardId]={...result,receipt};
     delete s.active;
+    delete s.abandonRetries;
+    delete s.lastReject;
     s.pendingClose={identity,worker,receipt};
     s.phase='closing';
     save(s);
   }
 
   async function startBaseline(s) {
+    if (s.intakeRequired) {
+      const gaps=missingInputs(s.baseline.inputs);
+      if (gaps.length) return askParameters(s,gaps,'baseline');
+    }
     await startStep(s,'planner',keyOf(s,'baseline','1.1'),{
       profileFormat:'parameters.profile 填数组 [{key,value,state,origin,evidence}]，value 为原文或简述字符串。key 覆盖 object、function、action、conditions、limits、acceptance、keywords。插件写入当前版本。不要在基线中选卡。origin 取 真人确认|可查资料|计算结果|模型假设。只有逐字来自原始需求原文、或与某条已确认输入完全相同的 value 才算 真人确认；由多条输入归纳、拼接、转述出来的条目写 模型假设 或 可查资料（插件对不逐字匹配的 真人确认 会自动降为 模型假设，不再拒绝提交）。',
       problem:'只核实功能、工况、边界约束和验收前提，按影响分层提问。',
@@ -677,7 +917,17 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         decision:plan.alternatives.length ? 'parameters.choice={id,reason,dispositions:[{target,reason}]}，仅选设计已审可行的一条。' : '唯一适用路线直接采用。'} : {}),
       problem:'按已确认的工程前提编排求解任务和显式依赖。只安排需要的角色。',
       baseline:s.baseline.frozen,confirmedInputs:s.baseline.inputs,request:s.routeRequest,
-      instructions:'提交 parameters:{problems:[{id,role,problem,method,inputs:[{key,unit,question,options,min?,max?}],outputs:[{key,unit,min?,max?}],dependencies:[{cardId,field,unit}],checks:[{id,criterion}]}]}。每个 inputs 字段必须带 options（2–4 个具体、互斥、可直接采用的候选答案，推荐项放首位；超过 4 个会挤掉宿主弹窗的「自定义」填空区）；数值选项写可换算的数值并带单位或纯数字，文本选项写具体事实。id 用字母开头的英文标识。design 负责实际取舍，至少一个设计题。programmer 按 rule:convert、sum、difference 或本包明确给出的 calculationExtension 计算一个输出，依次取 inputs 和 dependencies。analyst 仅在有两个同字段同单位的可比结果时启用，依赖顺序为指标 A、B，可再带同两方案的自变量 A、B。输出一个同单位差值。缺关键条件用 request({group,fields})，每个字段必须带 options，勿猜。CAD 汇总由插件追加。'
+      // 【2026-12-20 · BUG-001 修复】任务说明补齐了现场反复撞墙的三条规则：
+      //   ① role 只能是 design/programmer/analyst，独立复核 review 由插件自动追加，不能写进 problems；
+      //   ② cadSpec/rooms 是保留输出键，只能由插件自动追加的 dsh-cad-handoff 产出，自编题不能输出它们；
+      //   ③ programmer 的 rule 必须写在题目对象上；计算/比较操作数用数值单位，不要用 text 充当计算题。
+      // 同时约定：校验失败时回执会带 hint 说明具体不合格字段，直接照 hint 改一次即可，不要反复猜。
+      instructions:'提交 parameters:{problems:[{id,role,problem,method,inputs:[{key,unit,question,options,min?,max?}],outputs:[{key,unit,min?,max?}],dependencies:[{cardId,field,unit}],checks:[{id,criterion}]}]}。'
+        +'【角色】problems 里的 role 只能是 design（设计取舍，至少一个）、programmer（单项算术）、analyst（同字段同单位差值比较）；不要写 review/reviewer——独立复核由插件自动追加，也不要手写 dsh-cad-handoff（CAD 汇总同样由插件自动追加）。'
+        +'【保留输出键】自编题的 outputs 不能使用 cadSpec、rooms、yes-no；需要交付建模规格时，把设计决定写成普通输出（如 axisMap、testPlan 等），cadSpec/rooms 留给插件追加的 dsh-cad-handoff 题。只有明确不做制造级 CAD 交接（如只交付仿真程序）时，才在 parameters.cardDecisions.excluded 登记 {"cardId":"dsh-cad-handoff","decision":"...","reason":"..."}。'
+        +'【输入】每个 inputs 字段必须带 options（2–4 个具体、互斥、可直接采用的候选答案，推荐项放首位；超过 4 个会挤掉宿主弹窗的「自定义」填空区）；数值选项写可换算的数值并带单位或纯数字，文本选项写具体事实。已确认输入（confirmedInputs）会自动注入，不要写成 dependencies。'
+        +'【计算/比较】programmer 必须在题目对象上显式写 rule:"convert"|"sum"|"difference"（或本包给出的 calculationExtension rule:"spurDistance"），恰好一个输出，操作数用数值单位（不能是 text）；仅做文本归纳/方案说明的题请用 role:"design"。analyst 只在确有两个同字段同单位数值结果时启用：inputs 为空，dependencies 依次为指标 A、B（可再带同两方案的自变量 A、B），输出一个同单位差值。'
+        +'【自检】id 用字母开头的英文标识；checks 每项 {id,criterion}。校验不通过时回执 error 是错误码，hint 会说明具体是哪个字段/哪条规则不合格，请按 hint 修正后重新提交，不要盲猜。缺关键条件用 request({group,fields})，每个字段必须带 options，勿猜。'
     },[]);
   }
 
@@ -687,8 +937,19 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     //   旧代码却报 PROJECT_SUPPORT_REASON_INVALID，worker 以为是 reason 格式不对，反复改写重试。
     //   现在明确告知 support 在此步不适用，避免无谓重试。
     check(current,'PROJECT_SUPPORT_UNAVAILABLE: 步骤 '+s.active.identity.stepId+' 尚无已签发的前置卡，support 不适用；请按 packet 直接整理并 submit，或在回复文本中说明问题。');
-    check(text(data.reason) && data.reason.length<=1200,'PROJECT_SUPPORT_REASON_INVALID');
-    check(!s.referrals?.some(item=>item.parameters.target===current.id),'PROJECT_SUPPORT_LIMIT');
+    check(text(data.reason) && data.reason.length<=1200,'PROJECT_SUPPORT_REASON_INVALID',
+      'support 需要 data.reason：非空文字（≤1200 字），写明缺哪张前置卡、哪个字段、单位与用途。');
+    // 【2026-12-20 · BUG-003（状态机死锁）修复】support 去重必须按「当前题目 + 当前 baselineVersion」判定，
+    //   不能只按 target 题目 id。现场（task 20261220_210451_DC4F219E）：design 在 v1 对 dsh-cad-handoff
+    //   提交过一次合法的 support（referral.identity.baselineVersion="1"）；真人补充输入后基线升到 v2，
+    //   重排又把同一张卡发给了 design，而 v2 仍因缺几何依据无法 submit。此时 request 因输入已确认被拒、
+    //   submit 因缺参数被拒，唯一合法退路 support 又被 v1 的旧 referral 以 PROJECT_SUPPORT_LIMIT 永久挡住，
+    //   active 永远停在 solving —— 旧版本的一次退回把新版本的同一题锁死。
+    //   现在只拦「当前版本内对同一题重复 support」；历史版本的 referral 保留在存档/状态里供审计，但不再阻断新版本。
+    const version=String(s.active.identity.baselineVersion ?? s.baselineVersion);
+    check(!s.referrals?.some(item=>item.parameters.target===current.id &&
+      String(item.identity?.baselineVersion ?? '1')===version),'PROJECT_SUPPORT_LIMIT',
+      `题目 ${current.id} 在当前基线版本 v${version} 已经提交过一次 support 退回总控，同一版本内不能重复退回；请按当前任务包继续，或直接 submit 已能完成的部分。`);
     s.routeRequest={target:current.id,reason:data.reason};
     s.pendingRoute=true;
     invalidate(s,[current.id]);
@@ -697,7 +958,8 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
   }
 
   function submit(s,data) {
-    check(data.evidenceStatus===undefined || data.evidenceStatus==='verified','PROJECT_REFERENCE_ONLY');
+    check(data.evidenceStatus===undefined || data.evidenceStatus==='verified','PROJECT_REFERENCE_ONLY',
+      'evidenceStatus 只能省略或填 "verified"；参考/测试/待核证据不能作为放行依据，请改用可核验的独立依据。');
     delete data.sensitivity;
     delete data.boundParameters;
     if (s.active.role!=='design') delete data.recommendation;
@@ -711,8 +973,10 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     } else if (s.active.identity.cardId==='route-screen') {
       data.parameters=examine(s.cardPlan,data.parameters);
     } else if (s.active.identity.cardId==='route') {
-      check(s.active.role==='planner' && s.startupApproval,'PROJECT_ROUTE_CONTROLLER_REQUIRED');
+      check(s.active.role==='planner' && s.startupApproval,'PROJECT_ROUTE_CONTROLLER_REQUIRED',
+        '路线编排只能由完成基线签核的工程总控（planner）提交；其他角色不能提交 route 题。');
       const problems=routePlan(data.parameters?.problems,s.baseline.inputs);
+      const cadExclusion=excludedCadDecision(data.parameters);
       if(s.cardPlan) s.chosenCards=bindPlan(s.cardPlan,s.routeScreen?.parameters,data.parameters,problems);
       for(const task of problems.filter(t=>t.expertCard)){
         const {card,revision}=workingCard(task.id,undefined,false);
@@ -720,14 +984,28 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         if(card&&task.id==='V2-H01-003')check(task.inputs.some(i=>i.key==='mCalc'&&i.unit==='mm')&&
           task.outputs.some(o=>o.key==='module'&&o.unit==='mm'),'ENTERPRISE_MODULE_FIELDS_REQUIRED');
       }
-      const plan=orderProblems(problems);
+      // 【2026-12-20 · BUG-003】总控用结构化 cardDecisions.excluded 整卡排除 dsh-cad-handoff →
+      // 本轮及后续版本都按纯仿真交付推进，不再追加制造级 CAD 交接卡。
+      // 若总控没有排除（或之后重新保留），恢复常规流程并把之前的排除标记清除。
+      if (cadExclusion) {
+        s.simulationOnly=true;
+        s.excludedCards=[{...cadExclusion,baselineVersion:s.baselineVersion,stepId:s.active.identity.stepId,
+          routeStep:s.active.identity.stepId}];
+      } else {
+        delete s.simulationOnly;
+        delete s.excludedCards;
+      }
+      const plan=orderProblems(problems,{omitCadHandoff:!!cadExclusion,cadFields:cadFields(s)});
       const previous=new Map(s.cards.map(item=>[item.id,item]));
       const changed=new Set(plan.filter(item=>JSON.stringify(previous.get(item.id))!==JSON.stringify(item)).map(item=>item.id));
       for (const task of plan) if (task.dependencies.some(dep=>changed.has(dep.cardId))) changed.add(task.id);
       s.results=Object.fromEntries(plan.filter(item=>!changed.has(item.id) && s.results[item.id])
         .map(item=>[item.id,s.results[item.id]]));
       s.cards=plan;
-      data.parameters={problems:plan,...(s.cardPlan ? {selected:s.chosenCards,excluded:s.cardPlan.excluded,
+      // 排除决定也写入 route 的回执参数，保证「已存档的路线」和「后续状态机实际使用的卡表」一致。
+      data.parameters={problems:plan,
+        ...(cadExclusion ? {excludedCards:s.excludedCards} : {}),
+        ...(s.cardPlan ? {selected:s.chosenCards,excluded:s.cardPlan.excluded,
         pending:s.cardPlan.pending,choice:data.parameters.choice,screen:s.routeScreen?.receipt.result.sha256} : {})};
       delete s.routeRequest;
     } else if (s.active.identity.cardId==='final-review') {
@@ -735,20 +1013,24 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       check(['pass','return'].includes(verdict) && findings && reviewAreas.every(area=>text(findings[area])) &&
         Array.isArray(issues) && (verdict==='pass' ? !issues.length : issues.length &&
           issues.every(i=>s.cards.some(c=>c.id===i?.problemId) && text(i.reason))),
-        'PROJECT_INDEPENDENT_REVIEW_INVALID');
+        'PROJECT_INDEPENDENT_REVIEW_INVALID',
+        '独立复核的 parameters 必须形如 {verdict:"pass"|"return",findings:{function,performance,risk,interfaces}（四项均为非空文字）,issues:[{problemId,reason}]}：pass 时 issues 必须为空数组 []；return 时 issues 至少一条且每条 problemId 必须是本次已签发题目 id、reason 非空。');
       data.parameters={digest:s.handoff.digest,verdict,findings,issues,approvedVersion:s.handoff};
     } else {
       const card=s.cards.find(c=>c.id===s.active.identity.cardId);
-      check(data.parameters && Object.keys(data.parameters).length===card.outputs.length,'EXPERT_OUTPUT_FIELDS');
+      check(data.parameters && Object.keys(data.parameters).length===card.outputs.length,'EXPERT_OUTPUT_FIELDS',
+        `本题 ${card.id} 的 parameters 必须恰好包含以下 ${card.outputs.length} 个输出键：${card.outputs.map(o=>o.key+':'+o.unit).join('、')}；每个输出写成 {value,unit}（unit 与声明一致，如 text、1 或具体单位）。当前提交的键：${data.parameters ? Object.keys(data.parameters).join('、') || '无' : '无 parameters'}。`);
       for (const f of card.outputs) {
         const row=Object.hasOwn(data.parameters,f.key) && data.parameters[f.key];
         const value=row?.value;
         if (!['cadSpec','rooms'].includes(f.key)) {
-          check(row && text(row.unit),'PROJECT_OUTPUT_MISSING: '+f.key);
+          check(row && text(row.unit),'PROJECT_OUTPUT_MISSING: '+f.key,
+            `缺少输出 ${f.key} 或未写 unit：请提交 ${f.key}:{value,unit}，其中 unit 应与题目声明一致（本题输出：${card.outputs.map(o=>o.key+':'+o.unit).join('、')}）。`);
           data.parameters[f.key]={value:measured(value,row.unit,f),unit:f.unit};
         } else {
           check(row?.unit===f.unit && (text(value)||Number.isFinite(value)||f.key==='cadSpec'||f.key==='rooms'),
-            'EXPERT_OUTPUT_INVALID: '+f.key);
+            'EXPERT_OUTPUT_INVALID: '+f.key,
+            `输出 ${f.key} 必须写成 {value,unit:"${f.unit}"}：${f.key==='cadSpec' ? 'value 为 cadSpec 对象 {parts:[{id,geometry,materialOrModel,dimensions:[{name,value,unit,basis}]}],placement:[{part,to,datum,position_mm,rotation_deg}]}' : f.key==='rooms' ? 'value 为房间数组 [{name,type,parts,why,depends_on}]' : 'value 为非空内容'}。`);
           if (f.key==='cadSpec') {
             checkCadSpec(value);
             for (const b of bindingsFor(s)) check(b.part==='assembly' || value.parts.some(p=>p.id===b.part),
@@ -759,7 +1041,8 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
       }
       check(Array.isArray(data.checks) && data.checks.length===card.checks.length && card.checks.every(k=>
         data.checks.some(row=>row.id===k.id && row.passed===true && text(row.evidence))),
-        'EXPERT_CARD_CHECK_FAILED');
+        'EXPERT_CARD_CHECK_FAILED',
+        `顶层 checks 必须逐条覆盖本题声明的 ${card.checks.length} 项检查且每项 {id,passed:true,evidence}：需要覆盖的 id 为 ${card.checks.map(k=>k.id).join('、')}。`);
       if (card.id!=='dsh-cad-handoff') verifyResult(card,s.active,data);
       if (card.expertCard) {
         const ent=s.active.packet.enterpriseMaterial;
@@ -785,6 +1068,43 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     delete s.approval; delete s.handoff;
     delete s.independentReview;
     s.phase='blocked';
+  }
+
+  // ══ 【2026-12-20 · BUG-003】纯仿真交付（总控在 route 里整卡排除 dsh-cad-handoff）══
+  // 当 dsh-cad-handoff 被排除时，交付物不再是实体制造零件，而是一份「可运行仿真/程序」规格：
+  //   cadSpec = {delivery:'simulation-only', parts:[], placement:[]}（结构校验明确允许 0 零件
+  //   仅用于该模式；它不是制造级规格，Python read_design 也按 excludedCards 分流、不走制造 CAD 校验）。
+  //   rooms = []（没有建模小屋；由仿真交付支路消费，不再登记建模房间）。
+  // 其余已完成的题（armConfigDesign / trajPlan 等）原样保留，照常进入独立复核与真人批准。
+  function simulationSpec(s) {
+    return {delivery:'simulation-only', excludedCards:(s.excludedCards ?? []).map(x=>x.cardId),
+      parts:[], placement:[], note:'总控在 route 中整卡排除了 dsh-cad-handoff（纯仿真交付，无制造级 CAD 规格）'};
+  }
+  async function beginSimulationReview(s) {
+    check(s.phase==='ready_for_review' && completed(s)===s.cards.length,'EXPERT_RESULTS_INCOMPLETE');
+    check(s.simulationOnly && !s.cards.some(c=>c.id==='dsh-cad-handoff'),'EXPERT_CAD_SPEC_REQUIRED');
+    const excluded=(s.excludedCards ?? []).filter(x=>x.cardId==='dsh-cad-handoff');
+    check(excluded.length===1,'EXPERT_EXCLUSION_REQUIRED');
+    const index=s.cards.map(c=>({id:c.id,result:s.results[c.id].receipt.result.sha256,
+      calculations:s.results[c.id].receipt.calculations.sha256}));
+    if (s.cardPlan) assertComplete(s.cardPlan);
+    const enterpriseChecks=Object.fromEntries(s.cards.filter(c=>c.expertCard&&s.enterpriseChecks?.[c.id])
+      .map(c=>[c.id,s.enterpriseChecks[c.id]]));
+    const cadSpec=simulationSpec(s);
+    const handoff={cadSpec,delivery:'simulation-only',rooms:[],excludedCards:excluded,index,baselineVersion:s.baselineVersion,
+      ...(Object.keys(enterpriseChecks).length?{enterpriseChecks}:{}),
+      route:s.route.receipt.result.sha256,baseline:s.startupApproval.result};
+    const digest=sha(JSON.stringify(handoff));
+    s.handoff={...handoff,digest};
+    check(s.startupApproval?.planner===s.workers.planner,'PROJECT_CONTROLLER_REQUIRED');
+    const evidence=s.cards.map(c=>({id:c.id,problem:c.problem,
+      ...Object.fromEntries(['parameters','checks','basis','recommendation','sensitivity','boundParameters'].map(k=>[k,s.results[c.id][k]]))}));
+    await startStep(s,'review',keyOf(s,'final-review','3.1'),{problem:'独立核对当前版本是否达到冻结基线',
+      frozenBaseline:s.baseline.frozen,confirmedInputs:s.baseline.inputs,evidence,enterpriseChecks,
+      excludedCards:excluded,simulationOnly:true,
+      instructions:'本任务为纯仿真交付：工程总控已整卡排除 dsh-cad-handoff，没有制造级 CAD 规格。独立复核功能、性能、风险与接口，'
+        +'确认交付物是可运行的运动学仿真规格而非实体零件；parameters 提交 {verdict:"pass"或"return",findings:{function,performance,risk,interfaces},issues:[{problemId,reason}]}。'},
+      []);
   }
 
   function validateRooms(cad,rooms) {
@@ -842,8 +1162,43 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     const record=userMessages(agent).find(r=>r.id===messageId && r.source==='user-question');
     check(record,'EXPERT_HOST_ANSWER_REQUIRED');
     const answers=answersOf(agent,record,q);
-    check(q.items.every(item=>text(answers[item.key])),'EXPERT_ANSWER_INCOMPLETE');
+    check(q.items.every(item=>Object.hasOwn(answers,item.key) && (q.designIntake || text(answers[item.key]))),
+      'EXPERT_ANSWER_INCOMPLETE','逐项原样传入题号、题面和原选项。参数题请用自填，禁止改成档位或代填。');
     delete s.question;
+    if (q.designIntake) {
+      const gaps=[],issues={};
+      for (const f of s.parameterFields) {
+        const [key,,question]=f;
+        const row={value:answers[key],unit:'text',question,baselineVersion:s.baselineVersion,
+          source:{messageId,questionId:q.items.find(item=>item.key===key).id}};
+        const issue=inputIssue(f,row);
+        if (issue) {
+          gaps.push(f);issues[key]=issue;
+          (s.parameterGaps??={})[key]={...row,issue};
+        } else {
+          s.baseline.inputs[key]=row;
+          if (s.parameterGaps) delete s.parameterGaps[key];
+        }
+      }
+      if (gaps.length) return askParameters(s,gaps,q.stage,issues);
+      delete s.parameterFields;
+      delete s.parameterGaps;
+      if (q.stage==='baseline') return startBaseline(s);
+      if (s.active) {
+        const confirmed=handoffInputs(s);
+        const keys=new Set([...requiredFields(s).map(([key])=>key),...s.active.requestKeys]);
+        s.active.packet.inputs={...s.active.packet.inputs,...Object.fromEntries([...keys].map(k=>[k,confirmed[k]]))};
+        delete s.active.packet.inputs.cad_geometry_evidence;
+        s.pendingSupply=Array.from(keys,name=>{
+          const {value,unit}=confirmed[name];
+          return {name,value,unit,status:'human-confirmed',source:s.active.identity};
+        });
+        delete s.active.requestKeys;
+        s.phase='solving';
+      }
+      save(s);
+      return dispatch(s);
+    }
     if (q.kind==='startup') {
       check(['批准','退回'].includes(answers.startup),'PROJECT_STARTUP_VERDICT_REQUIRED');
       if (answers.startup==='退回') {
@@ -969,6 +1324,8 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     active.add(taskId);
     try {
       let s=load(taskId);
+      // 升级前落盘的旧填空题（题面无 options）：先补齐选择题选项再交给主对话/校验。
+      if (s && ensureParameterChoices(s)) save(s);
       check(typeof args.dataJson==='undefined' || (typeof args.dataJson==='string' && args.dataJson.length<350_000),
         'EXPERT_DATA_JSON_INVALID');
       const data=JSON.parse(args.dataJson || '{}');
@@ -1004,7 +1361,8 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         }
         check(new Set(Object.values(workers)).size===Object.keys(workers).length,'EXPERT_WORKERS_NOT_DISTINCT');
         s={schema,analysisKind:'project',routingVersion:2,libraryVersion:1,taskId,root:actor.id,baselineVersion:'1',cards:[],workers,results:{},
-          baseline:{requirement:{id:req.id,text:req.text},depth:text(data.depth) ? data.depth : 'CAD',inputs:{}}};
+          intakeRequired:['full','lite'].includes(wf.param_depth)||['full','lite','CAD'].includes(data.depth),
+          baseline:{requirement:{id:req.id,text:req.text},depth:wf.param_depth || (text(data.depth) ? data.depth : 'CAD'),inputs:{}}};
         await startBaseline(s);
         return view(s);
       }
@@ -1030,8 +1388,31 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
           (actor.parent===s.root || (s.workers.planner && actor.parent===s.workers.planner))
           && equal(args,s.active.identity),'EXPERT_STEP_IDENTITY_MISMATCH');
         if (action==='read') return {ok:true,packet:s.active.packet,dependencies:s.active.dependencies};
+        if (s.active.identity.cardId==='dsh-cad-handoff' && !s.question && !s.pendingSupply) {
+          if (!checkHandoffInputs(s)) {
+            informRoot(s);
+            return {ok:true,phase:s.phase,waitingForData:true,message:'已请主对话补齐建模参数。请结束当前回合，等待真人回执。'};
+          }
+          const blocked=action==='submit' && Array.isArray(data.unresolved) && data.unresolved.some(blockingUnresolved);
+          if (action==='support' || blocked) {
+            const reason=blocked ? data.unresolved.filter(blockingUnresolved).map(item=>
+              text(item.reason)?item.reason:evidenceText(item)).join('；') : data.reason;
+            check(text(reason) && reason.length<=1200,'PROJECT_SUPPORT_REASON_INVALID',
+              '请用 support({reason}) 写明需真人补充的零件、字段、单位和用途，最多 1200 字。');
+            // 缺资料属于本步补问，沿用当前身份，不能走退回总控、升版和重算的路径。
+            const key='cad_supplement_'+(1+(s.cadRequests?.length??0));
+            (s.cadRequests??=[]).push({key,reason,identity:s.active.identity});
+            s.active.requestKeys=[key];
+            askParameters(s,[[key,'补充建模资料','请补充具体参数、单位或可核对的依据。设计岗报告的缺项为「'+reason+'」']],'cad');
+            informRoot(s);
+            return {ok:true,phase:s.phase,waitingForData:true,message:'已登记缺项并通知主对话，请结束当前回合。收到真人补料后继续本步。'};
+          }
+        }
         if (action==='request') {
-          check(!s.question && !s.pendingSupply && s.active.identity.cardId!=='final-review','EXPERT_QUESTION_UNAVAILABLE');
+          check(!s.question && !s.pendingSupply && s.active.identity.cardId!=='final-review','EXPERT_QUESTION_UNAVAILABLE',
+            s.question ? '已经有一个待真人回答的问题（见 status.question）：不要重复 request，等主对话 capture 后插件会唤醒你。'
+              : s.pendingSupply ? '真人刚补充的输入正在回写本步，请稍候；不要重复 request。'
+              : 'final-review 独立复核步骤不接受 request，请直接 submit 复核结论。');
           const card=s.cards.find(c=>c.id===s.active.identity.cardId);
           const proposed=(s.active.role==='planner' || s.active.role==='design') &&
             Array.isArray(data.fields)
@@ -1068,9 +1449,27 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
           return {ok:true,phase:s.phase,done:true,
             message:'提交已成功（phase=closing）。插件正在归档并进入下一步：请立即结束本回合，不要再调用任何工具。'};
         }
-        check(action==='submit' && !s.question && !s.pendingSupply,'EXPERT_STEP_ACTION_DENIED');
+        check(action==='submit' && !s.question && !s.pendingSupply,'EXPERT_STEP_ACTION_DENIED',
+          s.question ? '当前有尚未回答的真人问题，等待主对话 capture；子代理不能提交或重复提问。'
+            : s.pendingSupply ? '真人补充的输入正在回写本步，请等待唤醒后再 submit。'
+            : `子代理（${s.active.role}，步骤 ${s.active.identity.stepId}）只能调用 read/request/support/submit；status、messages、capture、dispatch、record 等是主对话专用动作，子代理调用会被拒绝。当前步骤请直接 submit（或按任务包要求 request/support）。`);
         workerTasks.set(actor.id,s.taskId);
-        submit(s,data);
+        const attempted={stepId:s.active.identity.stepId,cardId:s.active.identity.cardId,role:s.active.role};
+        try { submit(s,data); }
+        catch (err) {
+          // 【2026-12-20 · BUG-001 修复】子代理提交被校验器拒绝时，把「错误码 + 可操作提示」写进
+          //   state.lastError / lastReject，主对话 status 即可看到为什么某步一直没产出，而不是只看到 solving 空转。
+          //   提交失败时 active 仍在（校验未通过不会归档）；只有落盘失败等极端情况可能已清掉 active，故用快照。
+          //   同时累计「同一身份连续被拒次数」，供 afterTurn 在子代理回合被中断/耗尽时判定是否需要自愈。
+          const rej={...attempted,error:String(err.message),...(err.hint ? {hint:String(err.hint)} : {}),at:Date.now()};
+          const prev=s.lastReject;
+          rej.count=(prev && prev.stepId===attempted.stepId && prev.cardId===attempted.cardId && prev.error===rej.error) ? (Number(prev.count)||1)+1 : 1;
+          s.lastError='SUBMIT_REJECTED: '+rej.error+(err.hint ? ' ｜ '+String(err.hint) : '');
+          s.lastReject=rej;
+          try { save(s); } catch {}
+          throw err;
+        }
+        if (s.lastReject || s.lastError) { delete s.lastReject; delete s.lastError; save(s); }
         // ══ 【2026-12-18 · BUG-006 修复】提交成功必须明确告诉子代理结束回合 ══
         // 现场：worker 看到 {ok:true,phase:"closing"} 后没有停止，紧接着又发了一次 submit；
         // 旧回执没有说明“已成功、请结束回合”，模型误以为还要确认/重交，最终把回合拖成 17 步重试。
@@ -1096,6 +1495,21 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         check(!s.active && !s.pendingClose && !s.pendingSupply && s.startupApproval &&
           Array.isArray(data.keys) && data.keys.length && new Set(data.keys).size===data.keys.length &&
           data.keys.every(name=>Object.hasOwn(s.baseline.inputs,name)),'EXPERT_REVISION_INPUT_INVALID');
+        const parameters=[...requiredFields(s),...(s.cadRequests??[]).map(({key,reason})=>[key,'补充建模资料',reason])];
+        const targets=parameters.filter(([key])=>data.keys.includes(key));
+        if (targets.length) {
+          check(targets.length===data.keys.length && !s.question,'PROJECT_PARAMETER_REVISION_SEPARATE',
+            '请在当前提问结束后单独修订实际参数。');
+          const baseline=targets.some(([key])=>INPUT_FIELDS.some(([k])=>k===key));
+          invalidate(s,baseline?s.cards.map(c=>c.id):['dsh-cad-handoff']);
+          if (baseline) {
+            delete s.startupApproval;
+            s.intakeRequired=true;
+          }
+          for (const [key] of targets) delete s.baseline.inputs[key];
+          askParameters(s,targets,baseline?'baseline':'cad');
+          return view(s);
+        }
         const geometryKeys=['standardGear','standardCenter','shifted','internal'];
         const geometryChanged=data.keys.some(name=>geometryKeys.includes(name));
         const hubChanged=data.keys.some(k=>Object.hasOwn(selectionFields,k) && !geometryKeys.includes(k));
@@ -1130,10 +1544,13 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
         invalidate(s,data.cardIds); save(s); await dispatch(s);
       } else {
         check(action==='status','EXPERT_ROOT_ACTION_DENIED');
-        if (s.pendingClose || s.pendingSupply || s.pendingRoute) await dispatch(s);
+        if (s.pendingClose || s.pendingSupply || s.pendingRoute ||
+            (s.active?.identity.cardId==='dsh-cad-handoff' && !s.question)) await dispatch(s);
         // worker 处于休眠（被宿主回收成冷会话）或仍是旧 fork 脏会话时，status 也要触发续跑/重派，
         // 不能只回报一个永远不动的 solving。
-        else if (s.active && !s.question && (needsFreshWorker(s,s.active.worker) || !workerOf(s.active.worker) || workerOf(s.active.worker).status==='idle')) await dispatch(s);
+        // 【2026-12-20 · BUG-001 修复】除 idle/冷会话外，宿主已把 worker 置为 idle/error 或报告回合
+        //   被中断（turnEndedFor）时，status 同样要触发 dispatch 自动唤醒续跑，否则主对话只看到 solving 空转。
+        else if (s.active && !s.question && (needsFreshWorker(s,s.active.worker) || !workerOf(s.active.worker) || workerOf(s.active.worker).status==='idle' || !!turnEndedFor(s))) await dispatch(s);
       }
       return view(s);
     } finally { active.delete(taskId); }
@@ -1143,6 +1560,21 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     ctx.agents.get(s.root)?.steer?.(message('工程分析任务 '+s.taskId+' 已进入 '+s.phase+
       '。调用 engineering_analysis_step status 查看真人问题、审核或恢复待办。'));
   }
+  async function resumeInterrupted(s,ended) {
+    const tries=Number(s.abandonRetries)||0;
+    if (tries>=MAX_ABANDON_RETRIES) {
+      if (!s.lastError?.startsWith('WORKER_TURN_ABORTED')) {
+        s.lastError='WORKER_TURN_ABORTED: '+s.active.role+' 已唤醒 '+tries+' 次仍未提交。请核对本步缺项与 lastReject。';
+        save(s); informRoot(s);
+      }
+      return;
+    }
+    s.abandonRetries=tries+1;
+    delete s.lastError;
+    save(s);
+    const prompt=['idle','offline'].includes(ended)?resumePrompt(s):abandonResumePrompt(s,ended);
+    if (await steerWorker(s,prompt)) { lastStatus.delete(String(s.active.worker)); save(s); }
+  }
   function afterTurn(agent) {
     const id=actorOf(agent)?.id;
     if (id) seen.set(id,agent);
@@ -1151,11 +1583,24 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     const monitor=setTimeout(async ()=>{
       if (active.has(task)) return;
       const s=load(task);
-      if (!s?.pendingClose || s.pendingClose.worker!==actorOf(agent)?.id) return;
+      if (!s) return;
+      // 【2026-12-20 · BUG-001 修复】除 pendingClose 结算外，也处理「回合被中断、worker 静默」的卡死：
+      //   worker 提交成功 → pendingClose 结算（原有逻辑）；
+      //   worker 没有成功提交且本步仍是 active 的 solving → 判定为回合中断，自动唤醒同一 worker 续跑。
+      const mine=actorOf(agent)?.id;
+      const closing=!!s.pendingClose && s.pendingClose.worker===mine;
+      const abandoned=!closing && !s.pendingClose && !s.pendingSupply && !s.pendingRoute && !s.question &&
+        s.active && s.active.worker===mine && ['solving','independent_review'].includes(s.phase);
+      if (!closing && !abandoned) return;
       active.add(task);
       try {
-        await dispatch(s);
-        if (s.phase!=='solving') informRoot(s);
+        if (closing) {
+          await dispatch(s);
+          if (s.phase!=='solving') informRoot(s);
+        } else {
+          const ended=turnEndedFor(s) || 'ended-without-submit';
+          await resumeInterrupted(s,ended);
+        }
       } catch (err) { ctx.logger?.warn?.('[expert-cards] '+err.message); }
       finally { active.delete(task); }
     },0);
@@ -1166,6 +1611,7 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     name:expertTool,
     description:'工程分析。主对话直接 start，确认基线后总控编排任务。主对话用 messages/status/capture/dispatch/record/revise/retry_cards。'
       + 'messages 只读返回本会话可采集的真人消息 id（start 的 requirementMessageId 可省略，自动取最近一条）。'
+      + '遇到 question 由主对话按 items 原样 ask_user_question（含 options，每题 2–4 个，最多 4 个），再用 capture 传回 messageId；不要把选择题改写成填空题。参数题（designIntake）的 options 是快捷候选：真人可点选，也可在宿主「自定义」栏填写实际数值、单位与依据。waitingForData 时等用户准备好再问，禁止循环 dispatch。'
       + '执行子代理 read/request/support/submit 严格带任务包四个身份字段。',
     parameters:{type:'object',additionalProperties:false,required:['taskId','action'],
       properties:Object.fromEntries([...fields,'action','dataJson'].map(k=>[k,{type:'string'}]))},
@@ -1174,10 +1620,26 @@ export function installExpertCards(ctx, {stateDir, actorOf, currentWorkflow, use
     isConcurrencySafe:()=>false,
     async execute(args,exec) {
       try { return {text:JSON.stringify(await action(args,exec))}; }
-      catch (e) { return {text:JSON.stringify({ok:false,error:String(e.message)})}; }
+      catch (e) {
+        // 【2026-12-20 · BUG-001 修复】把校验器给出的可操作提示（e.hint）随错误一起回传。
+        // 旧回执只有裸错误码（如 PROJECT_PROBLEM_FIELDS: armSpec），worker 只能盲猜字段反复重试。
+        // error 字段保持原样以兼容既有断言；hint 是新增的补充说明字段。
+        const body={ok:false,error:String(e.message)};
+        if (e.hint) body.hint=String(e.hint);
+        return {text:JSON.stringify(body)};
+      }
     }
   });
   /** 宿主 dispose 时清空在途状态：插件被卸载后不能还留着"任务占用"标记。 */
-  function dispose() { active.clear(); reserved.clear(); workerTasks.clear(); retired.clear(); seen.clear(); }
-  return {belongs:taskId=>existsSync(pathOf(taskId)),afterTurn,dispose};
+  function dispose() { active.clear(); reserved.clear(); workerTasks.clear(); retired.clear(); seen.clear(); lastStatus.clear(); }
+  function belongs(sessionId) {
+    try {
+      const wf=readWorkflow();
+      if (wf.analysis_engine!=='seven_v03' || !id(wf.task_id)) return false;
+      const s=load(wf.task_id);
+      return !!s && s.root===wf.seven_stage_root_session_id && s.phase!=='approved' &&
+        (s.root===sessionId || Object.values(s.workers).includes(sessionId));
+    } catch { return false; }
+  }
+  return {belongs,afterTurn,dispose,noteStatus};
 }

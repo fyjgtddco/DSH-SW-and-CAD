@@ -1,4 +1,5 @@
 """Real sync script with isolated source/profile/state; no installed DSH paths."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -7,6 +8,60 @@ import tempfile
 import unittest
 REPO=Path(__file__).resolve().parents[3]
 class SyncTests(unittest.TestCase):
+    def test_profile_metadata_and_downloaded_cards_survive_install_and_prune(self):
+        with tempfile.TemporaryDirectory(prefix='profile-sync-') as tmp:
+            root = Path(tmp)
+            dsh = root / 'home'
+            profile = dsh / 'profiles' / 'sample'
+            ui = 'dsh-engineering-ui'
+            card = profile / 'node_modules' / ui / 'dsh-sw-and-cad-card' / '逐卡' / 'R1.md'
+            card.parent.mkdir(parents=True)
+            card.write_text('keep')
+            downloaded = card.with_name('R2.md')
+            downloaded.write_text('download only')
+            pkg = profile / 'package.json'
+            original = {'name': 'sample', 'version': '1.0.0', 'private': False,
+                        'scripts': {'test': 'local'}, 'dsh': {'profile': {'custom': [1, 2],
+                        'bundles': ['@deepseek-ai/dsh-web-app', 'existing']}},
+                        'dependencies': {ui: '1.2.3', 'other': 'latest'}}
+            for script in ['sync-to-dsh.ps1', 'install.ps1']:
+                shutil.copy2(REPO / script, root / script)
+            for name in ['agent.cordis.yml', 'preset.yml', 'install-plugin.ps1', 'tools/swapi.py',
+                         'tools/sw_bridge.py', 'tools/physics/material_db.py', 'tools/physics/gb_materials.json',
+                         'tools/trace/private.jsonl', 'tools/run-log-archive/sample.json', 'skills/demo/SKILL.md',
+                         'plugins/' + ui + '/lib/index.js', 'plugins/' + ui + '/dsh-sw-and-cad-card/逐卡/R1.md']:
+                path = root / 'engineering' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('source')
+            env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
+            env['DSH_HOME'] = str(dsh)
+            def run(script, *args):
+                p = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                                    str(root / script), '-Profile', 'sample', *args],
+                                   env=env, capture_output=True, timeout=45)
+                self.assertEqual(p.returncode, 0, (p.stdout + p.stderr).decode(errors='replace'))
+            pkg.write_text(json.dumps(original))
+            run('install.ps1', '-DryRun')
+            self.assertFalse((dsh / '.agent-presets').exists())
+            self.assertEqual(json.loads(pkg.read_text()), original)
+            run('sync-to-dsh.ps1', '-Prune')
+            self.assertIn('dsh-engineering-seven-stage', json.loads(pkg.read_text())['dependencies'])
+            self.assertFalse((dsh / '.agent-presets/engineering/tools/trace').exists())
+            self.assertFalse((dsh / '.agent-presets/engineering/tools/run-log-archive').exists())
+            self.assertEqual(json.loads(next(profile.glob('package.json.bak-sync-*')).read_text()), original)
+            run('install.ps1')
+            installed = json.loads(pkg.read_text(encoding='utf8'))
+            for key in ('scripts', 'version', 'private'):
+                self.assertEqual(installed[key], original[key])
+            self.assertEqual(installed['dependencies'][ui], '1.2.3')
+            self.assertEqual(installed['dsh']['profile']['custom'], [1, 2])
+            self.assertEqual(installed['dsh']['profile']['bundles'], ['@deepseek-ai/dsh-web-app', ui, 'existing'])
+            run('sync-to-dsh.ps1', '-Register', '-Prune')
+            self.assertEqual(json.loads(pkg.read_text(encoding='utf8')), installed)
+            self.assertEqual(card.read_text(), 'keep')
+            self.assertEqual(downloaded.read_text(), 'download only')
+            self.assertEqual(len(list(profile.glob('package.json.bak-sync-*'))), 2)
+
     def test_runtime_exclusion_dryrun_backups_hash_and_rollback(self):
         with tempfile.TemporaryDirectory(prefix='s07-sync-') as tmp:
             root=Path(tmp);source=root/'source';source.mkdir(); dsh=root/'dsh';state=dsh/'.agent-presets'/'engineering'/'tools';state.mkdir(parents=True)

@@ -409,7 +409,7 @@ def solve_analytical(load_case: dict, mesh_stats: dict) -> dict[str, Any]:
 
     mat = load_case.get("material", {})
     E = mat.get("youngs_modulus_mpa", 200000)
-    sigma_y = mat.get("yield_strength_mpa", 250)
+    sigma_y = mat.get("yield_strength_mpa")
     domain = load_case.get("design_domain", {}).get("bounds", {})
     loads = load_case.get("loads", [])
     acceptance = load_case.get("acceptance", {})
@@ -563,7 +563,9 @@ def solve_analytical(load_case: dict, mesh_stats: dict) -> dict[str, Any]:
     _min_sf = acceptance.get("min_safety_factor", 2.0)
     _max_sf = acceptance.get("target_safety_factor_max", 5.0)
     _over_design = False
-    if safety_factor < _min_sf:
+    if safety_factor is None:
+        sf_status = "N/A"
+    elif safety_factor < _min_sf:
         sf_status = "FAIL"
     elif safety_factor > _max_sf:
         sf_status = "OVER_DESIGN"     # 结构安全，但材料利用率低（非缺陷）
@@ -575,11 +577,12 @@ def solve_analytical(load_case: dict, mesh_stats: dict) -> dict[str, Any]:
     gates = {
         "SAFETY_FACTOR": {
             "status": sf_status,
-            "actual": round(safety_factor, 2),
+            "actual": round(safety_factor, 2) if safety_factor is not None else None,
             "required_min": _min_sf,
             "required_max": _max_sf,
             "over_design": _over_design,
-            "note": ("结构安全，安全系数高于目标上限 —— 属【过度设计/材料利用率低】，"
+            "note": ("缺少强度基准，须补齐材料数据后复核" if safety_factor is None else
+                     "结构安全，安全系数高于目标上限 —— 属【过度设计/材料利用率低】，"
                      "不是缺陷；如需轻量化可减小截面/换薄壁"
                      if _over_design else
                      ("强度不足，必须加强" if sf_status == "FAIL" else "落在目标区间")),
@@ -607,7 +610,7 @@ def solve_analytical(load_case: dict, mesh_stats: dict) -> dict[str, Any]:
         "ok": True,
         "method": "analytical",
         "backend": "closed_form_beam_theory",
-        "safety_factor": round(safety_factor, 2),
+        "safety_factor": round(safety_factor, 2) if safety_factor is not None else None,
         "max_von_mises_mpa": round(sigma_max, 2),
         "max_displacement_mm": round(delta_max, 4),
         "volume_mm3": round(volume_mm3, 2),
@@ -1019,72 +1022,10 @@ def solve_feapy(load_case: dict, output_dir: Optional[str] = None) -> dict[str, 
         import traceback
         return {"ok": False, "error": str(e), "traceback": traceback.format_exc()}
 
-def _write_cfx_input(step_path: str, load_case: dict, output_dir: str) -> str:
-    """生成 CalculiX 输入文件（简化版）。
-
-    注意：这是简化实现，完整版本需要解析 STEP 几何、提取面/边ID。
-    """
-    mat = load_case.get("material", {})
-    E = mat.get("youngs_modulus_mpa", 200000)
-    nu, _ = _resolve_poisson(mat)      # 【PH-01】缺省/None 时按家族兜底
-    rho = mat.get("density_kg_m3", 7850)
-
-    loads = load_case.get("loads", [])
-    bcs = load_case.get("boundary_conditions", [])
-
-    # 生成 .inp 文件内容（简化）
-    inp_content = f"""*HEADING
-DSH Physics-in-the-Loop FEA Input
-*preprint, yes
-*NODE
-1, 0.0, 0.0, 0.0
-2, {load_case.get('design_domain', {}).get('bounds', {}).get('x_max', 200)}, 0.0, 0.0
-*ELEMENT, TYPE=C3D8R, ELSET=ALL
-1, 1, 2, 3, 4, 5, 6, 7, 8
-*ELSET, ELSET=ALL
-1
-*SECTION, TYPE=SOLID, SECTION=1
-*SECTION PROPERTY, SECTION=1, ELSET=ALL
-{E}, {nu}
-*BOUNDARY
-1, 1, 6, 0
-*DSLOAD
-2, GRAV, {rho}, 0., 0., -1.
-*STATIC
-*END
-"""
-    inp_path = os.path.join(output_dir, "model.inp")
-    with open(inp_path, "w", encoding="utf-8") as f:
-        f.write(inp_content)
-    return inp_path
-
-
 def run_calculix(step_path: str, msh_path: str, output_dir: str) -> dict[str, Any]:
-    """运行 CalculiX 求解器。"""
-    if not SOLVER_BACKENDS.get("calculix"):
-        return {"ok": False, "error": "CalculiX not found"}
-
-    inp_path = _write_cfx_input(step_path, {}, output_dir)
-    results_dir = os.path.join(output_dir, "results")
-    os.makedirs(results_dir, exist_ok=True)
-
-    try:
-        result = subprocess.run(
-            ["ccx", "-i", inp_path, "-o", os.path.join(results_dir, "output")],
-            capture_output=True, text=True, timeout=300
-        )
-        if result.returncode != 0:
-            return {"ok": False, "error": result.stderr or "ccx failed"}
-
-        # 解析 results 文件
-        frd_path = os.path.join(results_dir, "output.frd")
-        if os.path.exists(frd_path):
-            return {"ok": True, "results_dir": results_dir, "frd_path": frd_path}
-        return {"ok": True, "results_dir": results_dir}
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "CalculiX timed out after 300s"}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    """保留原入口，真实工况与结果校验接通前不得使用示例模型签发结论。"""
+    return {"ok": False, "backend": "calculix", "code": "BACKEND_UNAVAILABLE",
+            "error": "CalculiX 不可用，尚未接入真实网格、载荷、约束及 FRD 结果校验"}
 
 
 # ==================== 统一求解接口 ====================
@@ -1134,9 +1075,7 @@ def solve_fea(
     elif backend == "feapy":
         return _attach_fatigue(load_case, solve_feapy(load_case, output_dir))
     elif backend == "calculix":
-        if mesh_path and os.path.exists(mesh_path):
-            return _attach_fatigue(load_case, run_calculix(mesh_path, mesh_path, output_dir))
-        return {"ok": False, "error": "CalculiX requires mesh file; use mesh_adapter first"}
+        return run_calculix(step_path, mesh_path, output_dir)
     else:
         return {"ok": False, "error": f"unsupported backend: {backend}"}
 

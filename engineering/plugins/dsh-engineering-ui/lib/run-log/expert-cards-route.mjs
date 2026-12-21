@@ -5,10 +5,14 @@
  *   「卡片归纳为『工程设计分析』插件的目录下，不用新开一个内容库；在右边能看到
  *    卡片，文字可以改，也能归档、恢复；按七卷分类总表检索和分类。」
  *
- * 数据分层（源数据一律只读，用户改动另存草稿层）：
- *   原始索引 <DSH_CARD_INDEX_DIR>/全卡.jsonl、关系.jsonl   ← 只读，不写一个字节
- *   原始正文 <DSH_CARD_SOURCE_DIR>/<locations 路径>       ← 只读
- *   用户草稿层 <DSH_CARD_STORE_DIR>/cards/<id>.json        ← 本插件自己的数据目录
+ * 数据分层（【2026-12-19 · 唯一数据源：首次启动弹窗第 2 步下载的专家卡包 dsh-sw-and-cad-card】）：
+ *   只读 <dsh-engineering-ui 插件根>/dsh-sw-and-cad-card/：
+ *     数据与核对/全卡.jsonl、关系.jsonl、复核线索.json、验证报告.json、标准与企标.jsonl ← 只读，不写一个字节
+ *     逐卡/<层级>/第N卷/<卡号>.md（单卡 Markdown，正文与分类摘要）                  ← 只读
+ *     01_七卷专家卡分类总表.xlsx
+ *   用户草稿层 <DSH_CARD_STORE_DIR>/cards/<id>.json 或 ~/.dsh/engineering-ui/expert-cards ← 本插件自己的数据目录
+ *   不再读桌面「机械设计专家卡_7781张_*」、不再读 Z:/可、不回退到七阶段包内自带 data/；
+ *   未下载时列表返回空白态 installed:false（0 张），单卡/写入返回 EXPERT_CARDS_NOT_INSTALLED。
  *     { id, text, title?, updatedAt, archivedAt?, original? }
  *     · 保存：写 text（可含标题等修改），保留 original 摘要供「还原原文」
  *     · 归档：只标记 archivedAt，不删文字；归档后默认列表不显示，可切到「已归档」查看
@@ -39,6 +43,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
+import { resolveDownloadedCardDir } from '../first-run.mjs';
 
 const MAX_LIMIT = 100;
 const DEFAULT_LIMIT = 30;
@@ -50,48 +55,41 @@ const MAX_BODY_BYTES = 2_000_000;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const INDEX_FILE = '全卡.jsonl';
 const RELATIONS_FILE = '关系.jsonl';
-// ══ 【2026-12-18】桌面恢复的重新分类版在「机械设计专家卡_7781张_重新分类\数据与核对」；
-// 旧名「机械设计专家卡_7781张_分类与依赖」仍作兼容；再回退到本插件包内随附的只读索引副本。
-const DEFAULT_INDEX_DIRNAMES = [
-  ['Desktop', '机械设计专家卡_7781张_重新分类', '数据与核对'],
-  ['Desktop', '机械设计专家卡_7781张_分类与依赖', '数据与核对'],
-];
+// ══ 【2026-12-19 · 专家卡唯一数据源】══════════════════════════════════════
+// 只读「首次启动弹窗第 2 步下载」到插件目录的专家卡包：
+//     <dsh-engineering-ui 插件根>/dsh-sw-and-cad-card/
+//       ├─ 数据与核对/全卡.jsonl、关系.jsonl、复核线索.json、验证报告.json、标准与企标.jsonl
+//       ├─ 逐卡/<层级>/第N卷/<卡号>.md（单卡 Markdown 正文）
+//       └─ 01_七卷专家卡分类总表.xlsx
+// 不再读桌面「机械设计专家卡_7781张_*」、不再读原文 Z:/可、不再回退到七阶段包内自带的
+// lib/card-library/data 副本，也不再接受 DSH_CARD_INDEX_DIR / DSH_CARD_SOURCE_DIR 覆盖。
+// 没下载（或下载不完整）→ 返回空数据，由前端显示空白/未下载状态。
 const WORKBOOK_FILE = '01_七卷专家卡分类总表.xlsx';
 const EXCERPT_MAX_LINES = 400;
 const EXCERPT_MAX_CHARS = 48000;
 
-/** 缺省索引目录（每次调用求值，环境变量可覆盖）。 */
-export function defaultExpertCardIndexDir() {
-  const env = String(process.env.DSH_CARD_INDEX_DIR || '').trim();
-  if (env) return env;
-  let home = '';
-  try { home = os.homedir(); } catch (e) { home = ''; }
-  if (home) {
-    for (const parts of DEFAULT_INDEX_DIRNAMES) {
-      const dir = path.join(home, ...parts);
-      if (fs.existsSync(path.join(dir, INDEX_FILE))) return dir;
-    }
-  }
-  // 插件包内随附的只读索引副本（GitHub 分发到别人机器也能用）。
+/** 弹窗下载的专家卡包目录；未下载返回 null。 */
+function downloadedCardDir() {
   try {
-    const here = path.dirname(fileURLToPath(import.meta.url));
-    const bundled = path.join(here, '..', '..', '..', 'dsh-engineering-seven-stage', 'lib', 'card-library', 'data');
-    if (fs.existsSync(path.join(bundled, INDEX_FILE))) return bundled;
-  } catch (e) {}
-  // 最后兜底：旧名桌面目录（可能缺文件），由调用方如实报错。
-  if (home) {
-    for (const parts of DEFAULT_INDEX_DIRNAMES) {
-      const dir = path.join(home, ...parts);
-      if (fs.existsSync(dir)) return dir;
-    }
-  }
-  return home ? path.join(home, ...DEFAULT_INDEX_DIRNAMES[0]) : '';
+    const d = resolveDownloadedCardDir();
+    return d && fs.existsSync(d) ? d : null;
+  } catch (e) { return null; }
 }
 
-/** 缺省原文根。 */
+/** 缺省索引目录：只认弹窗下载的专家卡包内「数据与核对」。 */
+export function defaultExpertCardIndexDir() {
+  const cardDir = downloadedCardDir();
+  if (!cardDir) return '';
+  const dir = path.join(cardDir, '数据与核对');
+  return fs.existsSync(path.join(dir, INDEX_FILE)) ? dir : '';
+}
+
+/** 缺省原文根：只认弹窗下载的专家卡包内「逐卡」。 */
 export function defaultExpertCardSourceRoot() {
-  const env = String(process.env.DSH_CARD_SOURCE_DIR || '').trim();
-  return env || 'Z:/可';
+  const cardDir = downloadedCardDir();
+  if (!cardDir) return '';
+  const dir = path.join(cardDir, '逐卡');
+  return fs.existsSync(dir) ? dir : '';
 }
 
 /** 缺省草稿层目录（用户可写；与只读索引分离）。 */
@@ -402,8 +400,15 @@ function makeStatCache(sourceRoot) {
   };
 }
 
-/** 卡片修改时间：优先原文正文文件的 mtime；索引文件不算原文修改。 */
-function sourceMtimeOf(card, statOf) {
+/** 卡片修改时间：优先原文正文文件的 mtime；索引文件不算原文修改。
+ *  【2026-12-19】弹窗下载的专家卡包：正文在 <逐卡>/<层级>/第N卷/<卡号>.md，
+ *  index 里的 locations 仍指向原始资料 Z:/可 的相对路径（不用于读取）。
+ *  这里优先找下载包内的逐卡 Markdown；找不到再按旧逻辑检查 sourceRoot 下的 locations。 */
+function sourceMtimeOf(card, statOf, sourceRoot) {
+  try {
+    const md = findCardMarkdown(sourceRoot, card && card.id);
+    if (md) { const st = fs.statSync(md); return st.mtimeMs; }
+  } catch (e) { /* 继续旧逻辑 */ }
   let content = null;
   let any = null;
   for (const loc of parseCardLocations(card)) {
@@ -413,6 +418,34 @@ function sourceMtimeOf(card, statOf) {
     if (!loc.isIndex && (content === null || s.mtimeMs > content)) content = s.mtimeMs;
   }
   return content !== null ? content : any;
+}
+
+/* ───────────────── 下载专家卡包：逐卡 Markdown 定位（只读） ───────────────── */
+let cardMdMapCache = null; // { root, map: Map<id, absPath> }
+function findCardMarkdown(sourceRoot, id) {
+  if (!sourceRoot || !id) return null;
+  const root = path.resolve(sourceRoot);
+  if (!cardMdMapCache || cardMdMapCache.root !== root) {
+    const map = new Map();
+    try {
+      const stack = [root];
+      while (stack.length) {
+        const dir = stack.pop();
+        let entries = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { continue; }
+        for (const ent of entries) {
+          const abs = path.join(dir, ent.name);
+          if (ent.isDirectory()) { stack.push(abs); continue; }
+          if (!ent.isFile()) continue;
+          if (!/\.md$/i.test(ent.name) || ent.name === '先读我.md') continue;
+          const cid = ent.name.slice(0, -3);
+          if (!map.has(cid)) map.set(cid, abs);
+        }
+      }
+    } catch (e) { /* 目录不可读 → 空 map */ }
+    cardMdMapCache = { root, map };
+  }
+  return cardMdMapCache.map.get(String(id)) || null;
 }
 
 function clampInt(raw, min, max, fallback) {
@@ -613,6 +646,15 @@ export function createExpertCardsHandler(deps = {}) {
     return { id: card.id, title, vol: card.vol, layer: card.layer, domain: card.domain, kind: card.kind, force: card.force, use: card.use, topic: card.topic, draft };
   }
 
+  /** 未下载专家卡包时的统一应答（空白态，不报错、不伪造卡片）。 */
+  function notInstalledReply() {
+    return {
+      ok: true, view: 'list', installed: false, total: 0, offset: 0, limit: DEFAULT_LIMIT, items: [], facets: { vols: [], layers: [], domains: [], kinds: [], forces: [], uses: [] },
+      meta: { cards: 0, indexMtime: null, relations: 0, archived: 0, active: 0, catalogSource: 'jsonl', catalogError: '',
+        status: 'active', sort: 'index', recallCount: 0, eligible: 0, standardError: '', groups: {}, installed: false },
+    };
+  }
+
   const enterprise=()=>import('../../../dsh-engineering-seven-stage/lib/card-library/enterprise.js');
   async function handleGet(q, idx) {
     const view = String(q.get('action') || q.get('view') || 'list');
@@ -700,7 +742,7 @@ export function createExpertCardsHandler(deps = {}) {
           standard:rule && !rule.lock && !d?.archivedAt ?
             {decision:rule.decision,candidate:rule.candidate,codes:rule.codes,routed:rule.routed}:null,
           id: c.id, title: eff.title, vol: c.vol, layer: c.layer, domain: c.domain, kind: c.kind, force: c.force, use: c.use, topic: c.topic,
-          mtime: sourceMtimeOf(c, statOf) || null,
+          mtime: sourceMtimeOf(c, statOf, rootOf()) || null,
           archived: !!(d && d.archivedAt), edited: !!(d && d.edited), updatedAt: d && d.updatedAt || null,
           draftTitle: d && d.title || null,
           recall: recall.has(id) ? { score: recall.get(id).score, matches: recall.get(id).matches, reason: recall.get(id).reason } : null,
@@ -726,7 +768,7 @@ export function createExpertCardsHandler(deps = {}) {
       facets.vols = sortFacet(counters.vols, true); facets.layers = sortFacet(counters.layers, false); facets.domains = sortFacet(counters.domains, false);
       facets.kinds = sortFacet(counters.kinds, false); facets.forces = sortFacet(counters.forces, false); facets.uses = sortFacet(counters.uses, false);
       return {
-        ok: true, view: 'list', total: matched.length, offset, limit, items, facets,
+        ok: true, view: 'list', installed: true, total: matched.length, offset, limit, items, facets,
         meta: {
           cards: idx.cards.size, indexMtime: idx.indexMtime, relations: idx.relations.length,
           archived: archivedCount, active: idx.cards.size - archivedCount,
@@ -757,12 +799,28 @@ export function createExpertCardsHandler(deps = {}) {
         if (q.get('loc') !== null && q.get('loc') !== '') locIndex = clampInt(q.get('loc'), 0, locs.length - 1, 0);
         else { const firstContent = locs.findIndex((l) => !l.isIndex); if (firstContent >= 0) locIndex = firstContent; }
         const loc = locs[locIndex];
+        // 【2026-12-19】优先读弹窗下载的专家卡包内逐卡 Markdown（<逐卡>/<层级>/第N卷/<卡号>.md）。
+        //   下载包里的逐卡文件就是该卡正文与分类摘要的只读副本；不再去 Z:/可 或桌面找原文。
+        const mdAbs = findCardMarkdown(rootOf(), id);
+        if (mdAbs) {
+          try {
+            const rawMd = fs.readFileSync(mdAbs, 'utf8').replace(/^\uFEFF/, '');
+            const stMd = fs.statSync(mdAbs);
+            const mdLines = rawMd.split(/\r?\n/);
+            sd = { format: 'markdown', text: rawMd.replace(/\s+$/, ''), startLine: 1, endLine: mdLines.length, totalLines: mdLines.length, truncated: false, mtimeMs: stMd.mtimeMs, size: stMd.size };
+            const rel = path.relative(path.resolve(rootOf()), mdAbs).replace(/\\/g, '/');
+            srcMeta = { relPath: rel, fileName: path.basename(mdAbs), line: 1, mtimeMs: sd.mtimeMs, size: sd.size };
+          } catch (e) {
+            return { ok: false, code: 'SOURCE_FILE_UNAVAILABLE', error: '专家卡包内逐卡文件当前不可读取：' + String((e && e.code) || (e && e.message) || e) };
+          }
+        } else {
         const abs = resolveInsideRoot(rootOf(), loc.relPath);
         if (!abs) return { ok: false, code: 'SOURCE_PATH_DENIED', error: '原文位置不在允许的只读目录内' };
         try { sd = excerptFor(card, loc, abs); } catch (e) {
           return { ok: false, code: 'SOURCE_FILE_UNAVAILABLE', error: '原文文件当前不可读取：' + String((e && e.code) || (e && e.message) || e) };
         }
         srcMeta = { relPath: loc.relPath, fileName: loc.fileName, line: loc.line, mtimeMs: sd.mtimeMs, size: sd.size };
+        }
       }
       let standard;
       try { standard=(await enterprise()).enterpriseInfo(id,store); }
@@ -791,7 +849,7 @@ export function createExpertCardsHandler(deps = {}) {
         return { ...r, title: t ? String(t.title || t.id) : '（索引未收录该卡号）' };
       };
       return {
-        ok: true, view: 'card', card, locations: locs, sourceMtime: sourceMtimeOf(card, statOf), indexMtime: idx.indexMtime,
+        ok: true, view: 'card', card, locations: locs, sourceMtime: sourceMtimeOf(card, statOf, rootOf()), indexMtime: idx.indexMtime,
         relations: { out: (idx.outMap.get(id) || []).map(decorate), in: (idx.inMap.get(id) || []).map(decorate) },
         meta: { cards: idx.cards.size, relations: idx.relations.length },
       };
@@ -913,11 +971,23 @@ export function createExpertCardsHandler(deps = {}) {
     try {
       if (method === 'GET') {
         const q = getQuery(req);
-        const idx = loadExpertCardIndex(dirOf());
+        const view = String(q.get('action') || q.get('view') || 'list');
+        const dir = dirOf();
+        if (!dir || !fs.existsSync(path.join(dir, INDEX_FILE))) {
+          // 专家卡包未下载（或下载不完整）：列表返回空白态；单卡/关系查询如实说未安装。
+          if (view === 'list') return send(res, 200, notInstalledReply());
+          if (view === 'enterprise-map') return send(res, 200, { ok: true, installed: false, items: [] });
+          return send(res, 200, { ok: false, installed: false, code: 'EXPERT_CARDS_NOT_INSTALLED', error: '专家卡尚未下载。请打开工程模式首次启动弹窗第 2 步下载专家卡。' });
+        }
+        const idx = loadExpertCardIndex(dir);
         return send(res, 200, await handleGet(q, idx));
       }
       const parsed = await readJsonBody(req);
       if (!parsed.ok) return send(res, 400, { ok: false, code: 'BAD_REQUEST', error: parsed.error });
+      const dirP = dirOf();
+      if (!dirP || !fs.existsSync(path.join(dirP, INDEX_FILE))) {
+        return send(res, 200, { ok: false, installed: false, code: 'EXPERT_CARDS_NOT_INSTALLED', error: '专家卡尚未下载，无法执行该操作。请先完成首次启动弹窗第 2 步。' });
+      }
       return send(res, 200, await handlePost(req, parsed.body));
     } catch (error) {
       const missing = !!(error && error.code === 'ENOENT');
@@ -926,8 +996,8 @@ export function createExpertCardsHandler(deps = {}) {
         code: missing ? 'EXPERT_CARDS_MISSING' : 'EXPERT_CARDS_UNAVAILABLE',
         error: String((error && error.message) || error),
         hint: missing
-          ? '没有找到专家卡索引（全卡.jsonl）。可在环境变量 DSH_CARD_INDEX_DIR 指定「数据与核对」目录。'
-          : '专家卡索引读取失败，请检查索引目录是否完整、格式是否正确。',
+          ? '专家卡包内没有找到索引（全卡.jsonl）。请在首次启动弹窗第 2 步重新下载专家卡。'
+          : '专家卡索引读取失败，请检查专家卡包是否完整、格式是否正确。',
       });
     }
   };

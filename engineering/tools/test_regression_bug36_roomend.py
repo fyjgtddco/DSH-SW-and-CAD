@@ -125,25 +125,26 @@ except Exception as e:
 
 # 场景2：--force 路径
 w(mg.STATE_PATH, {"rooms":{"传动机构":{"active":True,"started_at":1.0}},
-                  "subagents":{}, "sw_lock":{"owner":"别的房间","queue":[],"acquired_at":1.0,"sw_by_room":False}})
+                  "subagents":{}, "sw_lock":{"owner":"传动机构","queue":[],"acquired_at":1.0,"sw_by_room":False}})
 try:
     r = mg.cmd_room_end("传动机构", force=True)
     check("cmd_room_end --force 不抛异常", True)
-    check("--force 释放锁", r.get("sw_lock_released") is True)
+    check("--force 释放本房间的锁", r.get("sw_lock_released") is True and r.get("sw_killed") is False)
 except Exception as e:
     check("cmd_room_end --force 不抛异常", False, "%r" % e)
 
-# 场景3：非 owner 且非 force（原 3 值分支 —— Bug-36 的触发路径）
-# 注意：owner="别的房间" 且无任何存活证据 → _lock_owner_alive 判其已死
-#   → _owner_dead=True → 走"释放"分支（sw_lock_released=True，无 reason）。
-#   这正是 Bug-36 报错的那条路径，只要不抛 ValueError 即算修复。
+# 场景3：强制收尾也不得清掉其他房间的锁或关闭共享进程。
 w(mg.STATE_PATH, {"rooms":{"壳体机架":{"active":True,"started_at":1.0}},
                   "subagents":{}, "sw_lock":{"owner":"别的房间","queue":[],"acquired_at":1.0,"sw_by_room":False}})
 try:
     # ★ 加 force=True：本场景要验的是【Bug-36 的返回值契约】（4 元组解包），
     #   若不 force，会被上游门禁（看图门/三大防线）提前拦下并 return，
     #   根本走不到 _finalize_room 的解包处 —— 那样测不到 Bug-36 本身。
-    r = mg.cmd_room_end("壳体机架", force=True)
+    from unittest.mock import patch
+    with patch.object(mg, "_sw_running", return_value=True), patch.object(mg, "_sw_force_close") as close:
+        r = mg.cmd_room_end("壳体机架", force=True)
+        close.assert_not_called()
+    check("保留其他房间的锁", not r["sw_lock_released"] and mg.load_state()["sw_lock"]["owner"] == "别的房间")
     check("非 owner 路径不抛异常（Bug-36 触发路径）", True)
     check("返回含 4 元组解包后的字段", "sw_lock_released" in r and "sw_killed" in r,
           {k:r.get(k) for k in ("sw_lock_released","sw_killed","sw_lock_release_reason")})

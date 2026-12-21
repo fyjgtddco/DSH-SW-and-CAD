@@ -1,24 +1,20 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { resolveCardIndexDir, readCardMarkdown, parseCardMarkdown } from './card-package.js';
 
-const here = dirname(fileURLToPath(import.meta.url));
 const json = name => JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const prompts = json('角色提示词.json');
 const pins = json('原卡边界.json');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-// ══ 【2026-12-18 · 专家卡库随插件分发 + 可读桌面重新分类版】══════════════════════════
-// 现场：任务 20261218_210316_956DF08B 在基线批准后进入 2.1，catalog() 读桌面旧目录
-//   Desktop\机械设计专家卡_7781张_分类与依赖\数据与核对\全卡.jsonl 报 ENOENT，status/capture 全部失败。
-// 两个问题一起修：
-//   ① 旧目录是作者本机手工放的，GitHub 分发给别人的机器上根本没有 → 把核对过的数据打进插件
-//      lib/card-library/data/，作为便携回退，别人 clone/安装即可用；
-//   ② ChatGPT 恢复/重新分类后的数据在桌面「机械设计专家卡_7781张_重新分类\数据与核对」，
-//      全卡 19799797 字节、关系 19097 条、暂停 99 张、前置关系 5017 条，哈希与旧锁定值不同。
-// 查找顺序：DSH_CARD_INDEX_DIR（显式指定优先）→ 桌面「重新分类」→ 桌面旧名「分类与依赖」→ 插件自带 data/。
-// 每个候选目录要么四份文件齐全且哈希命中其锁定值，要么整体跳过换下一个；错误信息列出所有找过的位置。
+// ══ 【2026-12-19 · 专家卡唯一数据源：弹窗下载的专家卡包】══════════════════════════════
+// 只认工程模式首次启动弹窗第 2 步下载并解压到插件目录的 dsh-sw-and-cad-card：
+//   <卡包>/数据与核对/{全卡.jsonl,关系.jsonl,复核线索.json,验证报告.json}
+//   <卡包>/逐卡/<层级>/第N卷/<卡号>.md（单卡 Markdown，含原卡正文与修订行）
+// 不再读桌面「机械设计专家卡_7781张_*」、不再读原文 Z:/可、不再回退到本包 lib/card-library/data，
+// 也不再接受 DSH_CARD_INDEX_DIR / DSH_CARD_SOURCE_DIR 覆盖。未下载 → catalog()/fullCard() 抛错，
+// 图鉴路由则返回空白态（installed:false）。
+// 索引仍逐个校验哈希与统计（7781 张等）后才启用；逐卡正文仍校验 pin.sha256。
 const INDEX_FILES = ['全卡.jsonl','关系.jsonl','复核线索.json','验证报告.json'];
 const INDEX_SETS = {
   // 重新分类版（ChatGPT 恢复，桌面「机械设计专家卡_7781张_重新分类\数据与核对」）
@@ -48,18 +44,10 @@ const layers = ['基础原则','按需设计'];
 const prerequisites = new Set(['前置字段','条件前置']);
 export function requireCard(ok,code) { if (!ok) throw Error(code); }
 
-/** 按优先级列出候选索引目录（导出供测试）。 */
+/** 列出候选索引目录（导出供测试）。只认弹窗下载的专家卡包内「数据与核对」。 */
 export function cardIndexCandidates() {
-  const out = [];
-  const explicit = String(process.env.DSH_CARD_INDEX_DIR || '').trim();
-  if (explicit) out.push(explicit);
-  const desktop = join(homedir(),'Desktop');
-  for (const set of Object.values(INDEX_SETS)) {
-    for (const dir of set.dirs) out.push(join(desktop,dir,'数据与核对'));
-  }
-  // 插件自带便携数据（随 GitHub 分发；任何机器都能用）。
-  out.push(join(here,'data'));
-  return [...new Set(out)];
+  const dir = resolveCardIndexDir();
+  return dir ? [dir] : [];
 }
 
 let cached;
@@ -105,20 +93,23 @@ export function catalog() {
     cached={cards,stats,paused,cycles,unresolved,edges,audit,folder,format:picked};
     return cached;
   }
-  throw Error('CARD_INDEX_NOT_FOUND: 找不到可用的专家卡索引（全卡.jsonl/关系.jsonl/复核线索.json/验证报告.json）。已查找：'+tried.join('；')+'。可设置 DSH_CARD_INDEX_DIR 指向「数据与核对」目录，或确认插件 lib/card-library/data 完整。');
+  throw Error('CARD_INDEX_NOT_FOUND: 找不到可用的专家卡索引（全卡.jsonl/关系.jsonl/复核线索.json/验证报告.json）。已查找：'+(tried.join('；')||'（无）')+'。专家卡只读取首次启动弹窗第 2 步下载到插件目录的专家卡包 dsh-sw-and-cad-card；尚未下载或下载不完整时请重新打开弹窗下载。');
 }
 // 只有逐段定位且内容版本吻合的正文可以进入工作包。索引、勘误和相邻段落绝不拼接。
 export function fullCard(id) {
   const db=catalog(), pin=pins[id], row=db.cards.get(id);
   requireCard(row && !db.paused.has(id),'CARD_PAUSED_OR_UNKNOWN: '+id);
   requireCard(pin && row.locations.includes(pin.location),'CARD_BODY_UNREVIEWED: '+id);
-  const [path,start]=pin.location.split('#L');
-  const lines=readFileSync(join(process.env.DSH_CARD_SOURCE_DIR || 'Z:/可',path),'utf8')
-    .replace(/^\uFEFF/,'').split(/\r?\n/);
-  const body=lines.slice(Number(start)-1,pin.end);
-  const revisions=pin.revisionLines.map(n=>lines[n-1]);
-  requireCard(body[0]?.includes(id) && revisions.every(line=>line?.includes(id)) &&
-    sha([...body,...revisions].join('\n'))===pin.sha256,'CARD_BODY_VERSION_CHANGED: '+id);
+  // 【2026-12-19】正文只从下载卡包的「逐卡/<层级>/第N卷/<卡号>.md」解析（不再读 Z:/可）。
+  const md=readCardMarkdown(id);
+  requireCard(md,'CARD_BODY_NOT_IN_PACKAGE: '+id+'（专家卡包内缺少这张卡的逐卡 Markdown，请重新下载专家卡）');
+  const parsed=parseCardMarkdown(md.raw);
+  requireCard(parsed.hasBody && parsed.bodyLines.length>0,'CARD_BODY_NOT_IN_PACKAGE: '+id+'（逐卡 Markdown 没有原卡正文段）');
+  const body=parsed.bodyLines;
+  const revisions=pin.revisionLines.map(n=>parsed.byOriginalLine.get(n));
+  requireCard(body[0]?.includes(id) && revisions.every(line=>typeof line==='string' && line.includes(id)),
+    'CARD_BODY_VERSION_CHANGED: '+id+'（逐卡正文/修订行与锁定边界不一致）');
+  requireCard(sha([...body,...revisions].join('\n'))===pin.sha256,'CARD_BODY_VERSION_CHANGED: '+id);
   return {id,layer:row.layer,title:row.title,location:pin.location,end:pin.end,sha256:pin.sha256,
     revisionLines:pin.revisionLines,revisions,body:body.join('\n'),status:row.status,
     evidence:'资料待独立复核，仅供设计推理，不得作为验收凭据'};

@@ -113,7 +113,7 @@ import { classifyModelError, backoffMsOf } from './model-errors.js';
 //   单独成文件是为了把与并行改动的冲突面从"几百行"压到"一条 import"：
 //   lib/index.js 曾被另一路 agent 整份 write 覆盖过两次，判定逻辑放外面才保得住。
 //   ⚠️ 必须写成【单行 import】：多处测试用 /^import .*$/gm 剥 import 头。
-import { hasStandaloneMarker, collectWaitingEvidence, isAnalystAgent as turnGuardIsAnalystAgent, readAnalystSessionId, latestContextWindow, resolveCompactionThreshold, explainCompactionLimit, describePendingJobs, isExpertStateFilename, expertCardsOwnSession, COMPACTION_THRESHOLD_RATIO, ENG_COMPACTION_CONFIG } from './turn-guard.js';
+import { hasStandaloneMarker, collectWaitingEvidence, isAnalystAgent as turnGuardIsAnalystAgent, readAnalystSessionId, latestContextWindow, resolveCompactionThreshold, explainCompactionLimit, describePendingJobs, isExpertStateFilename, expertCardsOwnSession, COMPACTION_THRESHOLD_RATIO, COMPACTION_THRESHOLD_FALLBACK, ENG_COMPACTION_CONFIG } from './turn-guard.js';
 // 【Webots 仿真 · 只读宿主门】配置阶段接入；MCP 行默认禁用，见 preset-engineering.patch.yml。
 //   只做「上下文归属校验 + 报告/证据只读路由」，不启动 Webots、不碰 SolidWorks。
 import { installWebots } from './webots.js';
@@ -127,7 +127,7 @@ import { memGuardEnabled, maxActiveSubagents, reclaimThresholdPct, reclaimInterv
 // 【首次启动弹窗】两页向导的后端：环境修复提示词复用 /env-check 与 /env-prompt；
 //   第二页专家卡下载/解压到插件目录 + 首次流程完成状态，见 lib/first-run.mjs。
 //   ⚠️ 保持单行 import：测试会剥掉 import 头后在 vm 里求值。
-import { createFirstRunController, CARD_PACKAGE, CARD_REGISTRY, resolvePackageRoot } from './first-run.mjs';
+import { createFirstRunController, CARD_PACKAGE, CARD_REGISTRY, resolvePackageRoot, resolveDownloadedCardDir, resolveBundledToolsDir, resolveBundledSkillsDir } from './first-run.mjs';
 
 // 纯本地兜底：最后一次 agent-preset/selected，否则 header.agentPreset。
 function resolvePresetFallback(header, events) {
@@ -1134,6 +1134,9 @@ export function apply(ctx) {
     push(dshHome && path.join(dshHome, 'engineering', 'tools'));
     push(home && path.join(home, '.dsh', '.agent-presets', 'engineering', 'tools'));
     push(home && path.join(home, '.dsh', 'engineering', 'tools'));
+    // ①b 插件自身随包分发的 tools（npm 包 dsh-sw-and-cad 内 engineering/tools，或旧式插件目录内 tools）
+    //     从本文件位置向上回溯定位，不写死任何绝对路径；仅当目录里确有 env_check.py 等核心脚本才认。
+    try { push(resolveBundledToolsDir()); } catch (e) {}
     // ② 工作区副本（未安装时的回退）
     try {
       const eng = process.env.DSH_ENGINEERING_ROOT;
@@ -1688,7 +1691,8 @@ export function apply(ctx) {
   function modelChainApplies(agent) {
     try {
       const cfg = readModelChainConfig();
-      if (!cfg.enabled || !cfg.entries.length) return false;
+      if (!cfg.enabled) return false;
+      if (!cfg.entries.length) return false;
       const direct = syncPresetOf(agent);
       if (direct) return direct === GUARD_PRESET;
       // ① 与守卫同口径
@@ -2373,12 +2377,19 @@ export function apply(ctx) {
     try {
       const { agent, failure, turn } = payload;
       const initialCfg = readModelChainConfig();
+      const _diag = (event, detail = '') => {
+        if (!/^(1|true|yes)$/i.test(process.env.DSH_ENG_MODEL_DIAG || '')) return;
+        const isChild = !!parentSessionId(agent);
+        console.warn('[dsh-engineering-ui][model-chain]', isChild ? '子代理' : '主对话', event, detail);
+      };
       if (!agent?.id || !initialCfg.enabled || !initialCfg.entries.length || userRequestedStop(agent)) return next();
       if (!modelChainApplies(agent) && !syncPresetOf(agent)) {
         await warmAncestors(parentSessionId(agent) || chainSessionId(agent));
       }
-      if (!modelChainApplies(agent)) return next();
-
+      if (!modelChainApplies(agent)) {
+        _diag('NOT_APPLIES', '未确认工程预设');
+        return next();
+      }
       const cfg = readModelChainConfig();
       const st = modelChainStateOf(agent, turn);
       const modern = supportsModelSelect(agent);
@@ -2397,7 +2408,10 @@ export function apply(ctx) {
         || /empty response|no content|invalid response|decode/i.test(message);
       const contextError = /compaction still above threshold|no context capacity|context (?:window|length).*exceed/i.test(message);
       if (!MODEL_CHAIN_SWITCH_CODES.has(code) && !error.switchNow && !broken && !contextError
-          && count < MODEL_CHAIN_MAX_SAME_FAILS) return next();
+          && count < MODEL_CHAIN_MAX_SAME_FAILS) {
+        _diag('NOT_SWITCH_WORTHY', error.class);
+        return next();
+      }
 
       const now = Date.now();
       const providerFailure = error.class === 'quota' || error.class === 'auth';
@@ -2428,6 +2442,7 @@ export function apply(ctx) {
       const candidate = pick.entry;
       const sid = chainSessionId(agent);
       if (!candidate) {
+        _diag('NO_CANDIDATE_LEFT', pick.reason);
         if (modern) rememberPending(sid, null);
         st.switched = false;
         console.warn('[dsh-engineering-ui] 模型接替停止 · ' + pick.reason
@@ -2441,7 +2456,11 @@ export function apply(ctx) {
         + (error.code ? ' · ' + error.code : ''));
       if (modern) {
         rememberPending(sid, { key, fromKey: current, needTokens: st.needTokens, resumeCount: st.resumeCount });
-        maybeAutoResume(agent, st, payload, candidate);
+        _diag('SELECT_WRITTEN', key);
+        // 现代宿主已用 model.select 写入下一轮路由，绝不返回 {kind:'retry'}。旧版宿主走下方兼容分支。
+        if (!maybeAutoResume(agent, st, payload, candidate) && cfg.autoResume !== false) {
+          console.warn('[dsh-engineering-ui] 模型接替已写入但无法自动续跑，请在当前会话继续。');
+        }
         // 宿主已捕获本步的路由，接替在下一次尝试生效。
         return next();
       }
@@ -2462,6 +2481,8 @@ export function apply(ctx) {
   disposers.push(ctx.on('agent/disposed', (payload) => {
     try {
       const id = chainSessionId(payload?.agent);
+      const st = modelChainState.get(id);
+      if (st?.resumeTimer) clearTimeout(st.resumeTimer);
       if (id) modelChainState.delete(id);
     } catch (e) {}
   }));
@@ -5517,6 +5538,20 @@ export function apply(ctx) {
     const env = Object.assign({}, process.env);
     env.PYTHONIOENCODING = 'utf-8';
     env.PYTHONUTF8 = '1';
+    // 【2026-12-19】把宿主解析出的工程根（含 tools/ 的那一级）与技能目录注入 Python 子进程，
+    //   让 _root.py / _store.py 等与宿主认定同一个目录，不再依赖写死的 ~/.dsh/.agent-presets。
+    //   仅在外部未显式设置时注入，不覆盖用户/部署方指定的值。
+    try {
+      if (!env.DSH_ENGINEERING_ROOT) {
+        const td = resolveBundledToolsDir();
+        if (td) {
+          const root = path.dirname(td);
+          if (fs.existsSync(path.join(td, 'mode_gate.py')) && fs.existsSync(path.join(td, 'workflow_gate.py'))) {
+            env.DSH_ENGINEERING_ROOT = root;
+          }
+        }
+      }
+    } catch (e) {}
     // 【2026-11-16 修复】把宿主真实端口喂给子进程。
     //   优先级说明：DSH_SW_MONITOR_HOST 是显式覆盖（测试/多实例用），
     //   已存在就不动；否则用宿主实测端口覆盖 DSH_WEB_URL。
@@ -7023,28 +7058,22 @@ export function apply(ctx) {
   // 拦截是【软闸门】：它不改宿主配置，关掉 DSH_ENG_MEM_GUARD=0 就恢复原样。
 
   /** 工程模式作用域判定（比 modelChainApplies 更宽：不要求链里有模型）。 */
-  function isEngineeringScope(agent) {
+  async function isEngineeringScope(agent) {
     try {
-      if (!agent) return false;
-      if (isGuardSession(agent)) return true;
-      const h = agent && agent.session && agent.session.header;
-      if (h && String(h.agentPreset || '') === GUARD_PRESET) return true;
-      if (agent && String(agent.agentPreset || '') === GUARD_PRESET) return true;
-      // 子代理：有父会话即视为继承父作用域（父级是不是工程模式由 fork 决定）
+      const direct = syncPresetOf(agent) ?? agent.session?.header?.agentPreset ?? agent.agentPreset
+        ?? agent.session?.agentPreset ?? agent.preset ?? await readPreset(agent.sessionId || agent.id);
+      if (direct) return direct === GUARD_PRESET;
       const pid = parentSessionId(agent);
-      if (pid) {
-        const cached = presetCache.get(String(pid));
-        if (cached === GUARD_PRESET) return true;
-        if (cached && isKnownPreset(cached) && cached !== GUARD_PRESET) return false;
-        return true;   // 父级未知 → 保守按工程模式处理（同 modelChainApplies 的口径）
-      }
-      return false;
-    } catch (e) {
+      if (!pid) return false;
+      const parent = ctx.agents?.get?.(String(pid));
+      const preset = (parent && syncPresetOf(parent)) ?? await readPreset(String(pid));
+      return preset === GUARD_PRESET;
+    } catch {
       return false;
     }
   }
 
-  /** 找到 root 会话 id（并发名额挂在 root 的 pool 上）。 */
+  /** 沿父会话找到工程并发名额所属的根。 */
   function rootSessionIdOf(agent) {
     try {
       let cur = agent;
@@ -7126,7 +7155,7 @@ export function apply(ctx) {
       if (name !== 'subagent' && name !== 'subagent_fork') return next();
       try {
         const agent = exec && exec.agent;
-        if (!agent || !isEngineeringScope(agent)) return next();
+        if (!agent || !(await isEngineeringScope(agent))) return next();
         const rootId = rootSessionIdOf(agent);
         if (!rootId) return next();
         let rows = [];
@@ -7818,30 +7847,24 @@ export function apply(ctx) {
     handler: createExpertCardsHandler({
       send,
       queryOf,
+      // 【2026-12-19 · 唯一数据源】只读首次启动弹窗第 2 步下载到插件目录的专家卡包
+      //   <插件根>/dsh-sw-and-cad-card/数据与核对、逐卡。未下载 → 返回空，绝不回退桌面 / Z:/可 / 内置副本。
       indexDir: () => {
-        const explicit = String(process.env.DSH_CARD_INDEX_DIR || '').trim();
-        if (explicit) return explicit;
-        const home = process.env.USERPROFILE || process.env.HOME || '';
-        // 【2026-12-18】优先桌面「重新分类」版（ChatGPT 恢复的新索引），旧名兼容，最后回退到安装副本自带 data。
-        if (home) {
-          for (const parts of [['Desktop','机械设计专家卡_7781张_重新分类','数据与核对'],['Desktop','机械设计专家卡_7781张_分类与依赖','数据与核对']]) {
-            const dir = path.join(home, ...parts);
-            try { if (fs.existsSync(path.join(dir, '全卡.jsonl'))) return dir; } catch {}
-          }
-        }
-        // 插件包内随附的只读索引副本（GitHub 分发到别人机器也能用）。
-        // ⚠️ 不得写 import.meta：p0-gate-contract 测试会剥掉注释/字符串后断言其不存在
-        //    （vm/CJS 上下文里是语法错误）。用 first-run.mjs 的 resolvePackageRoot() 回退。
         try {
-          const _root = resolvePackageRoot() || (HERE_LIB_DIR ? path.join(HERE_LIB_DIR, '..') : null);
-          if (_root) {
-            const bundled = path.join(_root, '..', 'dsh-engineering-seven-stage', 'lib', 'card-library', 'data');
-            if (fs.existsSync(path.join(bundled, '全卡.jsonl'))) return bundled;
-          }
-        } catch {}
-        return home ? path.join(home, 'Desktop', '机械设计专家卡_7781张_重新分类', '数据与核对') : '';
+          const cardDir = resolveDownloadedCardDir();
+          if (!cardDir) return '';
+          const dir = path.join(cardDir, '数据与核对');
+          return fs.existsSync(path.join(dir, '全卡.jsonl')) ? dir : '';
+        } catch (e) { return ''; }
       },
-      sourceRoot: () => String(process.env.DSH_CARD_SOURCE_DIR || '').trim() || 'Z:/可',
+      sourceRoot: () => {
+        try {
+          const cardDir = resolveDownloadedCardDir();
+          if (!cardDir) return '';
+          const dir = path.join(cardDir, '逐卡');
+          return fs.existsSync(dir) ? dir : '';
+        } catch (e) { return ''; }
+      },
       storeDir: () => {
         const explicit = String(process.env.DSH_CARD_STORE_DIR || '').trim();
         if (explicit) return explicit;

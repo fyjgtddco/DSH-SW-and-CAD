@@ -25,12 +25,24 @@ process.env.DSH_STATE_DIR = dir;
 const { appendLedgerEntry, readLedger } = await import('../lib/ledger.js');
 
 // ══════════════════════════════════════════════════════════════════
-// 直接用 identityOf 的等价输入验证语义（identityOf 未导出，走账本端到端）
 console.log('\n=== 账本按 target 分链 ===');
 
 const ROOT = 'session-root-aaaa';
 const CHILD1 = 'session-child-1';
 const CHILD2 = 'session-child-2';
+
+const { apply, identityOf } = await import('../lib/guarded.js');
+const calls = [];
+await apply({ plugin() {}, inject() {}, sessionPersistence: {
+  async stat(id) {
+    calls.push(id);
+    return { header: { parentSession: id === CHILD1 ? ROOT : null } };
+  }
+}}, {});
+const child = {session: {id: CHILD2, header: {parentSession: CHILD1}}};
+const ids = await Promise.all([identityOf(child), identityOf(child)]);
+assert.ok(ids.every(id => id.root === ROOT && id.parent === CHILD1));
+assert.deepEqual(calls, [CHILD1, ROOT]);
 
 // 主对话：target=root, root=root（无父会话时这是正确的）
 appendLedgerEntry({ at: 1, target: ROOT, root: ROOT, label: '主对话' });

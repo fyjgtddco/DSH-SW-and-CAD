@@ -927,6 +927,7 @@ def wait_window_stable(model, timeout=None, polls=None):
         out["reason"] = "拿不到主窗口 HWND，跳过窗口稳定检查"
         return out
     # ── ① 主动最大化（未最大化时第一张图必然是错的取景）──────────────
+    tmo = WINDOW_STABLE_TIMEOUT_SEC if timeout is None else float(timeout)
     if MAXIMIZE_BEFORE_SHOT:
         try:
             out["was_zoomed"] = bool(user32.IsZoomed(hwnd))
@@ -943,7 +944,6 @@ def wait_window_stable(model, timeout=None, polls=None):
         except Exception as e:
             out["maximized"] = None
             out["maximize_error"] = repr(e)
-    tmo = WINDOW_STABLE_TIMEOUT_SEC if timeout is None else float(timeout)
     need = WINDOW_STABLE_POLLS if polls is None else int(polls)
     t0 = time.time()
     last = None
@@ -951,17 +951,21 @@ def wait_window_stable(model, timeout=None, polls=None):
     while time.time() - t0 < tmo:
         try:
             rc = wintypes.RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(rc))
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                out["reason"] = "无法读取窗口尺寸"
+                return out
             cur = (rc.left, rc.top, rc.right, rc.bottom)
         except Exception:
             break
         if cur == last:
             same += 1
             if same >= need:
-                out["stable"] = True
+                out["size_stable"] = True
+                out["stable"] = not MAXIMIZE_BEFORE_SHOT or out["maximized"] is True
                 out["rect"] = list(cur)
                 out["waited_s"] = round(time.time() - t0, 2)
-                out["reason"] = "窗口尺寸已连续 %d 次不变" % need
+                out["reason"] = ("窗口尺寸已连续 %d 次不变" % need if out["stable"]
+                                 else "窗口尺寸已稳定，但未确认最大化")
                 return out
         else:
             same = 0

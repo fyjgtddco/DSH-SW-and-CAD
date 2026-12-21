@@ -42,7 +42,7 @@ $ErrorActionPreference = 'Stop'
 
 $Root    = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
-$Stamp   = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Stamp   = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 
 # Runtime state: never copy these from the source workspace (session live data).
 $RuntimeNames = @(
@@ -65,7 +65,8 @@ $RuntimeNames = @(
     'webots_jobs.sqlite3-shm', 'webots_instance.lock'
 )
 $RuntimeDirs = @('reports', 'heartbeats', 'load_cases', 'physics_runs', 'seven_stage',
-                 'mode_logs', '.defense', '__pycache__', 'output', 'webots_runs')
+                 'mode_logs', '.defense', '__pycache__', 'output', 'webots_runs',
+                 'trace', 'run-log-archive', 'dsh-sw-and-cad-card', '.ui-preview')
 
 function Say($m, $c = 'Gray') { Write-Host $m -ForegroundColor $c }
 
@@ -94,19 +95,19 @@ function Should-Skip([string]$Name) {
 
 function Copy-Tree([string]$Src, [string]$Dst, [string]$Label) {
     if (-not (Test-Path $Src)) { Say ("  [WARN] source missing: " + $Src) 'Yellow'; return }
-    if (-not (Test-Path $Dst)) { New-Item -ItemType Directory -Path $Dst -Force | Out-Null }
+    if (-not $DryRun -and -not (Test-Path $Dst)) { New-Item -ItemType Directory -Path $Dst -Force | Out-Null }
     $files = Get-ChildItem -Path $Src -Recurse -File -Force -ErrorAction SilentlyContinue
     $n = 0
     foreach ($f in $files) {
         $rel = $f.FullName.Substring($Src.Length).TrimStart('\')
         $parts = $rel -split '\\'
         $inRuntime = $false
-        foreach ($p in $parts) { if ($RuntimeDirs -contains $p) { $inRuntime = $true } }
+        foreach ($p in $parts) { if ($RuntimeDirs -contains $p -or $p -like '.dsh-card-*') { $inRuntime = $true } }
         if ($inRuntime) { $script:Stats.skipped++; continue }
         if (Should-Skip $f.Name) { $script:Stats.skipped++; continue }
         $target = Join-Path $Dst $rel
         $tdir = Split-Path $target -Parent
-        if (-not (Test-Path $tdir)) { New-Item -ItemType Directory -Path $tdir -Force | Out-Null }
+        if (-not $DryRun -and -not (Test-Path $tdir)) { New-Item -ItemType Directory -Path $tdir -Force | Out-Null }
         if (Test-Path $target) {
             $same = $false
             try {
@@ -170,7 +171,7 @@ function Remove-Orphans([string]$Src, [string]$Dst, [string]$Label) {
         # (3) never inside a data directory
         $parts = $rel -split '\\'
         foreach ($p in $parts) {
-            if ($RuntimeDirs -contains $p) { return }
+            if ($RuntimeDirs -contains $p -or $p -like '.dsh-card-*') { return }
             if ($PruneProtectedDirs -contains $p) { return }
         }
         if ($DryRun) {
@@ -193,6 +194,53 @@ Say "================================================" Cyan
 Say ("source workspace : " + $Root)
 Say ("DSH_HOME         : " + $DshHome)
 Say ""
+
+# Modify only our own dependencies and bundle. Preserve all unrelated profile settings.
+function Update-EngineeringProfile([string]$Path, $Package) {
+    $ui = 'dsh-engineering-ui'
+    $deps = @('dsh-engineering-compaction', 'dsh-engineering-memory-guarded', 'dsh-engineering-seven-stage')
+    if ($Register) { $deps += $ui }
+    if ($null -eq $Package.dependencies) {
+        $Package | Add-Member -NotePropertyName dependencies -NotePropertyValue ([pscustomobject]@{}) -Force
+    }
+    if ($Package.dependencies -isnot [pscustomobject]) { throw "Invalid dependencies in $Path" }
+    $changed = $false
+    foreach ($dep in $deps) {
+        if (-not $Package.dependencies.PSObject.Properties[$dep]) {
+            $Package.dependencies | Add-Member -NotePropertyName $dep -NotePropertyValue ('file:./node_modules/' + $dep)
+            $changed = $true
+        }
+    }
+    if ($Register) {
+        $section = $Package
+        foreach ($key in @('dsh', 'profile')) {
+            if ($null -eq $section.$key) {
+                $section | Add-Member -NotePropertyName $key -NotePropertyValue ([pscustomobject]@{}) -Force
+            }
+            $section = $section.$key
+            if ($section -isnot [pscustomobject]) { throw "Invalid $key in $Path" }
+        }
+        if ($null -ne $section.bundles -and $section.bundles -isnot [array]) { throw "Invalid bundles in $Path" }
+        if ($section.bundles -notcontains $ui) {
+            $bundles = [System.Collections.ArrayList]@()
+            foreach ($item in $section.bundles) { [void]$bundles.Add($item) }
+            $i = $bundles.IndexOf('@deepseek-ai/dsh-web-app')
+            if ($i -lt 0) { $i = $bundles.Count - 1 }
+            $bundles.Insert($i + 1, $ui)
+            $section | Add-Member -NotePropertyName bundles -NotePropertyValue $bundles.ToArray() -Force
+            $changed = $true
+        }
+    }
+    if (-not $changed) { return }
+    if ($DryRun) { Say ("  [dry] would update " + $Path) 'DarkGray'; return }
+    $json = ConvertTo-Json -InputObject $Package -Depth 100 -WarningAction Stop
+    $temp = $Path + '.tmp-' + [guid]::NewGuid()
+    [System.IO.File]::WriteAllText($temp, $json, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::Replace($temp, $Path, ($Path + '.bak-sync-' + $Stamp))
+    $script:Stats.backed++
+    $script:Stats.copied++
+    Say ("  [OK] updated " + $Path) Green
+}
 
 # ---- 1. tools/ -> <DSH_HOME>\.agent-presets\engineering\tools --------------
 Say "---- 1. tools/ (gates / physics / SW bridge) ----" Yellow
@@ -246,80 +294,14 @@ if (-not (Test-Path $UiSrc)) {
         $nm = Join-Path (Join-Path $ProfilesDir $prof) 'node_modules'
         $dst = Join-Path $nm 'dsh-engineering-ui'
         $pkg = Join-Path (Join-Path $ProfilesDir $prof) 'package.json'
-        $declared = $false
-        if (Test-Path $pkg) {
-            try {
-                $txt = [System.IO.File]::ReadAllText($pkg)
-                if ($txt -match 'dsh-engineering-ui') { $declared = $true }
-            } catch { $declared = $false }
+        $obj = $null
+        if (Test-Path -LiteralPath $pkg) {
+            $obj = [System.IO.File]::ReadAllText($pkg) | ConvertFrom-Json
+            if ($obj -isnot [pscustomobject]) { throw "Invalid profile: $pkg" }
         }
-        # ---- auto-register (needed when handing the preset to someone else) ----
-        # A profile that does not declare the plugin will NOT load it, so the
-        # engineering UI would be missing even though files were copied.
-        # This was a real delivery gap: the 'web' profile did not declare it,
-        # while install-plugin.ps1 targeted only 'web'.
-        # -Register makes sync install + declare the plugin in every profile.
-        if (-not $declared -and $Register) {
-            $script:Stats.copied++
-            Say ("  [register] profile '" + $prof + "' (adding dependency + bundle)") 'Green'
-            if (-not $DryRun) {
-                try {
-                    Copy-Item $pkg ($pkg + '.bak-sync-' + $Stamp) -Force
-                    $script:Stats.backed++
-                    $raw = [System.IO.File]::ReadAllText($pkg)
-                    $obj = $raw | ConvertFrom-Json
-                    $deps = [ordered]@{}
-                    foreach ($p in $obj.dependencies.PSObject.Properties) { $deps[$p.Name] = $p.Value }
-                    if (-not $deps.Contains('dsh-engineering-ui')) {
-                        $deps['dsh-engineering-ui'] = 'file:./node_modules/dsh-engineering-ui'
-                    }
-                    # Compaction engine: dependency only, NEVER a bundle entry.
-                    #   The preset resolves it by package name from the profile's
-                    #   node_modules; listing it under dsh.profile.bundles would
-                    #   mount it at the host layer and duplicate ctx.compaction.
-                    if (-not $deps.Contains('dsh-engineering-compaction')) {
-                        $deps['dsh-engineering-compaction'] = 'file:./node_modules/dsh-engineering-compaction'
-                    }
-                    # [2026-11-16] the guarded backend the preset now references.
-                    if (-not $deps.Contains('dsh-engineering-memory-guarded')) {
-                        $deps['dsh-engineering-memory-guarded'] = 'file:./node_modules/dsh-engineering-memory-guarded'
-                    }
-                    # [2026-11-18] seven-stage: dependency only (preset child row).
-                    if (-not $deps.Contains('dsh-engineering-seven-stage')) {
-                        $deps['dsh-engineering-seven-stage'] = 'file:./node_modules/dsh-engineering-seven-stage'
-                    }
-                    $bundles = @()
-                    if ($obj.dsh -and $obj.dsh.profile -and $obj.dsh.profile.bundles) {
-                        foreach ($b in $obj.dsh.profile.bundles) { $bundles += $b }
-                    }
-                    if ($bundles -notcontains 'dsh-engineering-ui') {
-                        $idx = [array]::IndexOf($bundles, '@deepseek-ai/dsh-web-app')
-                        if ($idx -lt 0) { $bundles += 'dsh-engineering-ui' }
-                        else {
-                            $before = @($bundles[0..$idx])
-                            $after = @()
-                            if ($idx + 1 -lt $bundles.Count) {
-                                $after = @($bundles[($idx + 1)..($bundles.Count - 1)])
-                            }
-                            $bundles = $before + @('dsh-engineering-ui') + $after
-                        }
-                    }
-                    $out = [ordered]@{}
-                    $out['name'] = $obj.name
-                    $out['private'] = $true
-                    if ($obj.pnpm) { $out['pnpm'] = $obj.pnpm }
-                    $out['dependencies'] = $deps
-                    $out['dsh'] = [ordered]@{ profile = [ordered]@{ bundles = $bundles } }
-                    [System.IO.File]::WriteAllText($pkg,
-                        ($out | ConvertTo-Json -Depth 12),
-                        (New-Object System.Text.UTF8Encoding($false)))
-                    $declared = $true
-                } catch {
-                    Say ("  [WARN] register failed for '" + $prof + "': " + $_.Exception.Message) 'Yellow'
-                }
-            }
-        }
-        if (-not $declared -and -not (Test-Path $dst)) {
+        $declared = $obj.dependencies.'dsh-engineering-ui' -or
+                    $obj.dsh.profile.bundles -contains 'dsh-engineering-ui'
+        if (-not $declared -and -not (Test-Path $dst) -and -not ($Register -and $obj)) {
             Say ("  [skip] profile '" + $prof + "' does not declare the plugin (use -Register)") 'DarkGray'
             continue
         }
@@ -341,52 +323,7 @@ if (-not (Test-Path $UiSrc)) {
             Copy-Tree $SevenSrc (Join-Path $nm 'dsh-engineering-seven-stage') ('seven@' + $prof)
         }
 
-        # ---- dependency declaration backfill (always, not only with -Register) ----
-        # 现场（2026-11-16）：文件已经铺进 node_modules，但 profile 的
-        #   package.json 里没有 'dsh-engineering-memory-guarded'，于是 preset 那行
-        #   按包名解析失败 → 整个 engineering 预设加载失败（表现就是工程模式消失）。
-        #   旧实现只在 -Register 分支里补依赖，日常同步不会补 —— 这是一个静默缺口。
-        #   现在改成：只要文件铺成功就核对一遍依赖，缺则补（原始文件先备份）。
-        $needDeps = @()
-        if (Test-Path $pkg) {
-            $ptxt = [System.IO.File]::ReadAllText($pkg)
-            foreach ($depName in @('dsh-engineering-compaction', 'dsh-engineering-memory-guarded', 'dsh-engineering-seven-stage')) {
-                if ($ptxt -notmatch [regex]::Escape('"' + $depName + '"')) { $needDeps += $depName }
-            }
-        }
-        if ($needDeps.Count -gt 0) {
-            if ($DryRun) {
-                Say ("  [dry] would declare dependency: " + ($needDeps -join ', ')) 'DarkGray'
-            } else {
-                try {
-                    Copy-Item $pkg ($pkg + '.bak-sync-' + $Stamp) -Force
-                    $script:Stats.backed++
-                    $raw = [System.IO.File]::ReadAllText($pkg)
-                    $obj2 = $raw | ConvertFrom-Json
-                    $deps2 = [ordered]@{}
-                    foreach ($q in $obj2.dependencies.PSObject.Properties) { $deps2[$q.Name] = $q.Value }
-                    foreach ($depName in $needDeps) {
-                        $deps2[$depName] = 'file:./node_modules/' + $depName
-                    }
-                    $bundles2 = @()
-                    if ($obj2.dsh -and $obj2.dsh.profile -and $obj2.dsh.profile.bundles) {
-                        foreach ($b2 in $obj2.dsh.profile.bundles) { $bundles2 += $b2 }
-                    }
-                    $out2 = [ordered]@{}
-                    $out2['name'] = $obj2.name
-                    $out2['private'] = $true
-                    if ($obj2.pnpm) { $out2['pnpm'] = $obj2.pnpm }
-                    $out2['dependencies'] = $deps2
-                    $out2['dsh'] = [ordered]@{ profile = [ordered]@{ bundles = $bundles2 } }
-                    [System.IO.File]::WriteAllText($pkg,
-                        ($out2 | ConvertTo-Json -Depth 12) + "`n",
-                        (New-Object System.Text.UTF8Encoding($false)))
-                    Say ("  [OK] declared dependency: " + ($needDeps -join ', ')) 'Green'
-                } catch {
-                    Say ("  [WARN] dependency backfill failed for '" + $prof + "': " + $_.Exception.Message) 'Yellow'
-                }
-            }
-        }
+        if ($obj) { Update-EngineeringProfile $pkg $obj }
     }
 }
 

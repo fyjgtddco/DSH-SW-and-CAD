@@ -1322,9 +1322,18 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
                 "how": ["真实根会话：engineering_analysis_step action=start 开工；",
                         "按 status 提问，用 action=capture 回填真人答复的消息 ID；",
                         "全部问题求解并通过系统工程师独立复核后，请真人批准当前版本。"]}
-    _norm = _normalize_rooms_from_design(draft.get("rooms"), draft.get("rationale"))
-    if not _norm.get("ok"):
-        return _norm
+    # ══ 【2026-12-20 · BUG-003】纯仿真交付：总控在 route 中整卡排除 dsh-cad-handoff ══
+    # 这类任务的已批准交付物是可运行的归一化运动学仿真程序，没有实体零件，也就没有
+    # 建模房间。旧代码在这里强制要求 rooms 非空（至少 1 间）→ 纯仿真批准后仍被拒。
+    # 现在：simulation-only 凭证登记为「零建模房间」的仿真交付编制——不创建任何建模小屋、
+    # 不登记监控器；但凭证本身仍要通过 read_design 的全部校验（真人批准/存档哈希/独立复核）。
+    _sim = bool(draft.get("simulation_only")) and str(draft.get("delivery") or "") == "simulation-only"
+    if _sim:
+        _norm = {"ok": True, "rooms": [], "auto_added_final_rooms": None}
+    else:
+        _norm = _normalize_rooms_from_design(draft.get("rooms"), draft.get("rationale"))
+        if not _norm.get("ok"):
+            return _norm
     rooms = _norm["rooms"]
     plan = load_plan(work_dir)
     if plan.get("_load_error"):
@@ -1342,6 +1351,9 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
         "scope": draft.get("scope"),
         "design_inputs": draft["design_inputs"],
         "cad_spec": draft["cad_spec"],
+        **({"delivery": "simulation-only", "simulation_only": True,
+            "excluded_cards": draft.get("excluded_cards") or [],
+            "skip_modeling": True} if _sim else {}),
         **({"parameter_bindings": draft["parameter_bindings"]} if draft.get("parameter_bindings") else {}),
         "registered_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "registered_by": actor or "root",
@@ -1353,6 +1365,8 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
         "scope": draft.get("scope"),
         "count": len(rooms),
         "rooms": rooms,
+        **({"delivery": "simulation-only", "simulation_only": True, "skip_modeling": True,
+            "excluded_cards": draft.get("excluded_cards") or []} if _sim else {}),
         "seven_stage_ticket": ticket,
         "seven_stage_revision": revision,
         "analyst_session_id": analyst,
@@ -1362,7 +1376,8 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
     plan["subagent_config"] = {
         "rooms": _snap,
         "total_rooms": len(_snap),
-        "rooms_source": "工程分析 read_design（已批准的建模编制）",
+        "rooms_source": ("工程分析 read_design（纯仿真交付：总控已整卡排除制造级 CAD 交接，不建建模房间）"
+                         if _sim else "工程分析 read_design（已批准的建模编制）"),
         "rooms_rationale": str(draft.get("rationale")).strip(),
         "room_parts": {r["name"]: r.get("parts") or [] for r in rooms},
         "room_types_normalized": [{"room": r["name"], "raw": r.get("type_raw"),
@@ -1371,6 +1386,7 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
         "synced_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "synced_from": "expert_cards",
         "task_id": _tid,
+        **({"simulation_only": True, "delivery": "simulation-only"} if _sim else {}),
     }
     save_plan(plan, work_dir)
     if include_records and draft.get("design_record") is not None:
@@ -1392,8 +1408,13 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
             "rooms_snapshot": _snap,
             "auto_added_final_rooms": _norm.get("auto_added_final_rooms"),
             "plan_file": plan_path(work_dir),
-            "note": ("编制已落盘并登记工程分析凭证（ticket/revision/analyst）。"
-                     "建模小屋必须严格按此编制创建，数量不得固定。")}
+            **({"simulation_only": True, "delivery": "simulation-only", "skip_modeling": True,
+                "excluded_cards": draft.get("excluded_cards") or []} if _sim else {}),
+            "note": (("本任务为纯仿真交付（已整卡排除 dsh-cad-handoff）：编制已登记为 0 个建模房间，"
+                      "不创建任何建模小屋、不调用 SW 建模；请按已批准的仿真规格生成并交付可运行仿真程序。")
+                     if _sim else
+                     ("编制已落盘并登记工程分析凭证（ticket/revision/analyst）。"
+                      "建模小屋必须严格按此编制创建，数量不得固定。"))}
 
 
 def recheck_design(work_dir=None, saved_ticket=None, include_records=False):
@@ -1477,6 +1498,45 @@ def question_report(work_dir=None, final=False):
 # ═══════════════════════════════════════════════════════════════════════════
 # 八、交付前总闸
 # ═══════════════════════════════════════════════════════════════════════════
+def plan_matches_design(plan, design, task_id):
+    """与 register_design_plan 使用同一规范化规则，拒绝跨任务与被改动的编制。"""
+    if not (task_id and design.get("ok") and design.get("ticket")
+            and plan.get("task_id") == task_id == design.get("task_id")
+            and plan.get("decided_by") == SUBPLAN_AUTHORITY
+            and plan.get("seven_stage_ticket") == design["ticket"]
+            and plan.get("seven_stage_revision") == design.get("revision")):
+        return False
+    if design.get("simulation_only") is True:
+        return (plan.get("simulation_only") is True and design.get("delivery") == "simulation-only"
+                and plan.get("rooms") == design.get("rooms") == [] and plan.get("count") == 0)
+    norm = _normalize_rooms_from_design(design.get("rooms"), design.get("rationale"))
+    return (norm.get("ok") and not plan.get("simulation_only")
+            and plan.get("rooms") == norm["rooms"] and plan.get("count") == len(norm["rooms"]))
+
+
+def _simulation_blocker(work_dir, design):
+    """核对仿真验收记录，归档时不执行交付脚本。"""
+    base = _plan_dir(work_dir)
+    try:
+        with open(os.path.join(base, "reports", "simulation_acceptance.json"), encoding="utf-8-sig") as f:
+            record = json.load(f)
+        if not isinstance(record, dict) or any(record.get(k) != design.get(k) for k in ("task_id", "ticket")):
+            return "仿真验收记录与当前任务或批准版本不符。"
+        scripts = os.path.realpath(os.path.join(base, "scripts"))
+        entry = os.path.realpath(os.path.join(base, record["entry"]))
+        if (os.path.commonpath([scripts, entry]) != scripts or not os.path.isfile(entry)
+                or not os.path.getsize(entry)):
+            return "请提供任务 scripts/ 目录内的非空仿真入口文件。"
+        with open(entry, "rb") as f:
+            if hashlib.sha256(f.read()).hexdigest() != record.get("sha256"):
+                return "仿真入口与验收记录不一致，请重新运行并更新 sha256。"
+        if (record.get("passed") is not True or not isinstance(record.get("summary"), str)
+                or not record["summary"].strip()):
+            return "请补齐仿真实测说明并确认验收通过。"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return "无法核对 reports/simulation_acceptance.json 及仿真入口：%s" % exc
+
+
 def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=True,
                        require_primes=None):
     """宣告任务完成之前的**强制总闸**。任一不满足 → ok=False，禁止交付。
@@ -1525,21 +1585,31 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
     # ── ③ 监控器统一核实 ───────────────────────────────────────────────
     # 每次【重算】，不采信任何落盘结论：验收之后若模型/凭据/台账被改动，
     # 这里必须立刻变 stale 并拒绝交付。
+    simulation = _ss.get("ok") and _ss.get("simulation_only") is True
+    if _ss.get("ok") and sp and not plan_matches_design(sp, _ss, current_task_id(work_dir)):
+        blockers.append("编制与当前任务或批准的房间不符，请重新登记。")
+    if simulation:
+        blocker = _simulation_blocker(work_dir, _ss)
+        if blocker:
+            blockers.append(blocker)
     _pv = None
-    if require_monitor:
+    if require_monitor and not simulation:
         try:
             import sw_monitor_client as _mc_vt
             _pv = _mc_vt.call("verify-task", {})
         except Exception as e:
             blockers.append("监控器统一核实失败：%s（按 fail-closed 拒绝结束）" % (e,))
-        if _pv is not None and _pv.get("passed") is not True:
+        if not isinstance(_pv, dict):
+            blockers.append("监控器未返回有效的验收结果。")
+            _pv = None
+        elif _pv.get("passed") is not True:
             blockers.append("★ 监控器【尚未通过统一核实】—— 证据不足，禁止结束任务：")
             for _b in (_pv.get("blockers") or [])[:8]:
                 blockers.append("    · %s" % _b)
 
     # ── ④ ★ 交付前必须有一份汇总 docx ───────────────────────────────
     _docx = None
-    if require_monitor:
+    if require_monitor and not simulation:
         _docx = _check_docx_deliverable(work_dir=work_dir,
                                         registry_work_dir=registry_work_dir)
         if not _docx.get("ok"):
@@ -1559,6 +1629,7 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
                    "error": "强放行记录读取失败：%r（按不可信处理）" % (_e_byp,)}
     _banned = ["三防线全部签发", "三防线均已签发", "全部签发", "三道防线全部通过"]
     return {"ok": not blockers, "blockers": blockers, "checked": True,
+            "simulation_only": bool(simulation),
             "analysis_engine": ANALYSIS_ENGINE,
             # ── 【A8】强放行披露（交付文案的强制输入）──────────────────────
             "bypass": _bypass,

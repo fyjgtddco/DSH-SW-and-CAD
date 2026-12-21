@@ -34,8 +34,15 @@
 //   [目录 11.4%]  子代理列表
 //   [详情 28.6%]  子代理对话流（气泡 / 思考引用框 / 工具卡 / 交互提问）
 // ==========================================================================
+// 【客户端模块 id · 2026-12-19】
+// DSH 的 client-modules 用【npm 包名】作为客户端模块 id（WebBootEntry.id == package name）。
+// 本文件作为 npm 包 dsh-sw-and-cad 的客户端入口（根 package.json exports["./client"]），
+// 加载 URL 形如 /plugins/dsh-sw-and-cad/client.js（或 ??dsh-sw-and-cad/client.js 组合脚本），
+// 所以注册 id 必须是 'dsh-sw-and-cad'；写成 'dsh-engineering-ui' 会报：
+//   client-modules: could not load "dsh-sw-and-cad": ... loaded without registering "dsh-sw-and-cad"
+// ==========================================================================
 window.__ModuleLoader__.load({
-  id: 'dsh-engineering-ui',
+  id: 'dsh-sw-and-cad',
   factory: function (require) {
     var module = { exports: {} };
     var exports = module.exports;
@@ -10112,6 +10119,14 @@ window.__ModuleLoader__.load({
               LS.code === 'HOST_NOT_RELOADED'
                 ? '专家卡目录暂时读不到：宿主还没有加载 /expert-cards 端点。请完全退出并重开 DSH 后再试。'
                 : (LS.err || '未知原因') + (LS.hint ? ' ' + LS.hint : '')),
+            h('button', { type: 'button', className: 'eng-cards-btn primary', onClick: bumpReload }, h(EngCatalogIcon, { name: 'refresh', size: 13 }), '重新读取')));
+      } else if (listData && listData.installed === false) {
+        // 【2026-12-19】专家卡包尚未下载：显示空白态，不伪造卡片，也不去别处找数据。
+        body = h('div', { className: 'eng-cards-empty' },
+          h('div', { className: 'eng-cat-state eng-cards-state', role: 'status', 'aria-live': 'polite' },
+            h('span', { className: 'eng-cat-state-ico' }, h(EngCatalogIcon, { name: 'layers', size: 22 })),
+            h('p', { className: 'eng-cat-state-title' }, '专家卡尚未下载'),
+            h('p', { className: 'eng-cat-state-text' }, '请在工程模式首次启动弹窗第 2 步下载专家卡；下载完成后这里才会显示卡片。'),
             h('button', { type: 'button', className: 'eng-cards-btn primary', onClick: bumpReload }, h(EngCatalogIcon, { name: 'refresh', size: 13 }), '重新读取')));
       } else if (listData) {
         var toolbar = h('div', { className: 'eng-cards-toolbar' },

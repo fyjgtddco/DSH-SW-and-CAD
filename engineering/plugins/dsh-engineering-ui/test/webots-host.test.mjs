@@ -115,6 +115,9 @@ test('actual host apply keeps connection and read-only routes available without 
  const createExpertCardsHandler=()=>async()=>{};
  // 【2026-12-19】首次启动弹窗控制器 import 被剥掉，补桩；其正确性由 first-run 测试覆盖。
  const createFirstRunController=()=>({handle:async()=>{},status:()=>({}),startInstall:()=>{},publicJob:()=>({})});
+ const resolvePackageRoot=()=>null;
+ const resolveBundledToolsDir=()=>null;
+ const resolveBundledSkillsDir=()=>null;
  const CARD_PACKAGE='dsh-sw-and-cad-card';
  const CARD_REGISTRY='https://registry.npmmirror.com';
  const CONFIG_NAME='sw_monitor.json';
@@ -139,7 +142,7 @@ test('actual host apply keeps connection and read-only routes available without 
   memGuardEnabled,maxActiveSubagents,reclaimThresholdPct,reclaimIntervalMs,evaluateConcurrency,
   countOccupiedChildren,memorySnapshot,createReclaimer,createMonitorLogHandler,
   createRunLogHandler,createRunLogAssetHandler,createRunControl,createEngineeringCatalogHandler,engineeringCatalog,
-  createExpertCardsHandler,createFirstRunController,CARD_PACKAGE,CARD_REGISTRY,
+  createExpertCardsHandler,createFirstRunController,resolvePackageRoot,resolveBundledToolsDir,resolveBundledSkillsDir,CARD_PACKAGE,CARD_REGISTRY,
   childRunMonitor:()=>({dispose(){}}),monitorService:()=>({}),
   DefenseSigner:class{writeRuntime(){}startGuard(){}stopGuard(){}},process:{env:{...env},platform:process.platform,cwd:()=>temp},console:{log(){},warn(){},error(){}},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},URL,URLSearchParams};
  vm.runInNewContext(source+'\nthis.boot=apply;',sandbox);const dispose=sandbox.boot(ctx2);

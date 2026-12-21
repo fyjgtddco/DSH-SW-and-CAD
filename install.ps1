@@ -92,86 +92,16 @@ if (-not (Test-Path $UiSrc)) {
     Say ("[X] plugin source missing: " + $UiSrc) Red
     exit 1
 }
-$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
-# ---- 1. register plugin in every profile ------------------------------------
-Rule "1/2  register plugin in profiles"
-$regCount = 0
-foreach ($prof in $targets) {
-    $pd  = Join-Path $ProfilesDir $prof
-    $pkg = Join-Path $pd 'package.json'
-    if (-not (Test-Path $pkg)) {
-        Say ("  [skip] " + $prof + " : no package.json") DarkGray
-        continue
-    }
-    $obj = ([System.IO.File]::ReadAllText($pkg)) | ConvertFrom-Json
-
-    $deps = [ordered]@{}
-    foreach ($p in $obj.dependencies.PSObject.Properties) { $deps[$p.Name] = $p.Value }
-    $needDep = -not $deps.Contains('dsh-engineering-ui')
-
-    $bundles = @()
-    if ($obj.dsh -and $obj.dsh.profile -and $obj.dsh.profile.bundles) {
-        foreach ($b in $obj.dsh.profile.bundles) { $bundles += $b }
-    }
-    $needBundle = ($bundles -notcontains 'dsh-engineering-ui')
-
-    if (-not $needDep -and -not $needBundle) {
-        Say ("  [same] " + $prof + " : already registered") DarkGray
-        continue
-    }
-    if ($DryRun) {
-        Say ("    [dry] " + $prof + " : would register (dep=" + $needDep +
-             " bundle=" + $needBundle + ")") DarkGray
-        $regCount++
-        continue
-    }
-
-    if ($needDep) {
-        $deps['dsh-engineering-ui'] = 'file:./node_modules/dsh-engineering-ui'
-    }
-    if ($needBundle) {
-        # Insert right before the web-app bundle so the UI shell the plugin
-        # extends is loaded first; append when the anchor is absent.
-        $idx = [array]::IndexOf($bundles, '@deepseek-ai/dsh-web-app')
-        if ($idx -lt 0) {
-            $bundles += 'dsh-engineering-ui'
-        } else {
-            $before = @($bundles[0..$idx])
-            $after  = @()
-            if ($idx + 1 -lt $bundles.Count) {
-                $after = @($bundles[($idx + 1)..($bundles.Count - 1)])
-            }
-            $bundles = $before + @('dsh-engineering-ui') + $after
-        }
-    }
-
-    $out = [ordered]@{}
-    $out['name']    = $obj.name
-    $out['private'] = $true
-    if ($obj.pnpm) { $out['pnpm'] = $obj.pnpm }
-    $out['dependencies'] = $deps
-    $out['dsh'] = [ordered]@{ profile = [ordered]@{ bundles = $bundles } }
-
-    Copy-Item $pkg ($pkg + '.bak-sync-' + $Stamp) -Force
-    [System.IO.File]::WriteAllText($pkg,
-        ($out | ConvertTo-Json -Depth 12),
-        (New-Object System.Text.UTF8Encoding($false)))
-    Say ("  [OK] " + $prof + " : registered") Green
-    $regCount++
-}
-
-# ---- 2. sync code (delegates to the maintained sync script) -----------------
-Rule "2/2  sync engineering code"
+# Keep dependency registration and profile backups in one place.
+Rule "register profiles and sync engineering code"
 $Sync = Join-Path $Root 'sync-to-dsh.ps1'
 if (-not (Test-Path $Sync)) {
     Say ("  [X] sync-to-dsh.ps1 not found next to install.ps1: " + $Sync) Red
     exit 1
 }
-$syncArgs = @()
-if ($DryRun) { $syncArgs += '-DryRun' }
-if ($Profile.Count -gt 0) { $syncArgs += @('-Profile') + $Profile }
-& powershell -NoProfile -ExecutionPolicy Bypass -File $Sync @syncArgs
+& $Sync -Profile $targets -Register -DryRun:$DryRun
+if ($DryRun) { return }
 
 # ---- 3. verify --------------------------------------------------------------
 Rule "verify"
@@ -195,7 +125,7 @@ foreach ($prof in $targets) {
 
 # ---- done -------------------------------------------------------------------
 Rule "done"
-Say ("  registered profiles : " + $regCount) Gray
+Say ("  selected profiles : " + $targets.Count) Gray
 Say ("  verification errors : " + $bad) Gray
 Say ""
 Say "  NEXT STEPS" Yellow

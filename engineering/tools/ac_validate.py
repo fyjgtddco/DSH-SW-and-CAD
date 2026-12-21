@@ -17,6 +17,7 @@ ac_validate.py — DXF / AutoCAD 图纸几何验证引擎
   5. WALL_TOO_THIN       — 平行墙间距低于最小厚度
   6. MISSING_ELEMENTS    — 房间缺少门/窗
   7. DIMENSION_MISMATCH  — 标注值与实际几何不符
+  另检查图层命名及必需图层
 
 依赖：
   - ezdxf（用于 DXF 解析，可选：没有时回退到直接读取 AutoCAD）
@@ -66,6 +67,14 @@ class Issue:
 # ==================== 规则加载 ====================
 
 _RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ac_rules.json")
+
+# 只提取明确的主尺寸，公差和数量各自匹配。复杂 MTEXT 交给人工复核。
+_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)"
+_DIMENSION_TEXT = re.compile(
+    rf"(?:[1-9]\d*\s*[×x]\s*)?(?:[Ø⌀ΦR]|%%c)?\s*(?P<value>[+-]?{_NUMBER})"
+    rf"(?:\s*(?:±|%%p|\+/-)\s*{_NUMBER}|\s*[+-]{_NUMBER}\s*/\s*[+-]{_NUMBER})?"
+    r"\s*(?:mm|°|%%d)?", re.IGNORECASE,
+)
 
 _DEFAULT_RULES = {
     "min_room_area_sqm": 9.5,
@@ -133,11 +142,17 @@ def _load_rules(rules: str = "mechanical") -> dict:
 class DXFAnalyzer:
     """基于 ezdxf 的 DXF 文件验证引擎。"""
 
+    _CHECKS = {"UNCLOSED_POLYLINE", "OVERLAPPING_GEOMETRY", "ROOM_TOO_SMALL",
+               "ROOM_ASPECT_RATIO", "WALL_THICKNESS", "MISSING_ELEMENTS",
+               "DIMENSION_MISMATCH", "LAYER_NAMING"}
+
     def __init__(self, dxf_path: str, rules: str = "mechanical"):
         self.dxf_path = dxf_path
         self.rules = _load_rules(rules)
         self.scale = self.rules.get("unit_scale", 1.0)
         self.issues: List[Issue] = []
+        self._executed = set()
+        self._undetermined = {}
         self._counter = 0
         self._doc = None
         self._msp = None
@@ -227,6 +242,7 @@ class DXFAnalyzer:
         for ent in self._msp:
             if ent.dxftype() != "LWPOLYLINE":
                 continue
+            self._executed.add("UNCLOSED_POLYLINE")
             if ent.closed:
                 continue
             pts = list(ent.get_points(format="xy"))
@@ -266,31 +282,35 @@ class DXFAnalyzer:
 
     def check_overlapping_geometry(self):
         """检测重叠的墙体/轮廓线。"""
+        wall_layers = {"WALLS", "WALL", "WALLS-EXT", "WALLS-INT", "A-WALL",
+                       "OUTLINE", "THIN"}
+        contours = [e for e in self._msp if e.dxf.layer.upper() in wall_layers
+                    and e.dxftype() in ("LINE", "LWPOLYLINE")]
+        if len(contours) < 2:
+            return
         try:
             from shapely.geometry import LineString, Polygon
-            from shapely.ops import unary_union
-        except ImportError:
-            return  # shapely 未安装，跳过此检查
+        except ImportError as exc:
+            self._undetermined["OVERLAPPING_GEOMETRY"] = str(exc)
+            return
 
-        wall_layers = {"WALLS", "WALL", "WALLS-EXT", "WALLS-INT", "A-WALL",
-                        "OUTLINE", "THIN"}
         wall_geoms = []
-
-        for ent in self._msp:
-            if ent.dxf.layer.upper() not in wall_layers:
-                continue
+        for ent in contours:
             if ent.dxftype() == "LINE":
                 s, e = ent.dxf.start, ent.dxf.end
                 wall_geoms.append((ent, LineString([(s.x, s.y), (e.x, e.y)])))
             elif ent.dxftype() == "LWPOLYLINE":
                 try:
                     pts = [(p[0], p[1]) for p in ent.get_points(format="xy")]
-                    if len(pts) >= 2:
-                        geom = LineString(pts) if not ent.closed else Polygon(pts)
-                        wall_geoms.append((ent, geom))
-                except Exception:
-                    pass
+                    if len(pts) < 2:
+                        raise ValueError("轮廓缺少顶点")
+                    geom = LineString(pts) if not ent.closed else Polygon(pts)
+                    wall_geoms.append((ent, geom))
+                except Exception as exc:
+                    self._undetermined["OVERLAPPING_GEOMETRY"] = str(exc)
 
+        if len(wall_geoms) >= 2:
+            self._executed.add("OVERLAPPING_GEOMETRY")
         for i in range(len(wall_geoms)):
             for j in range(i + 1, len(wall_geoms)):
                 e1, g1 = wall_geoms[i]
@@ -325,8 +345,8 @@ class DXFAnalyzer:
                             entity_layer=e1.dxf.layer,
                             suggested_fix="检查线条是否意图交叉或需断开",
                         ))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._undetermined["OVERLAPPING_GEOMETRY"] = str(exc)
 
     # ------------------------------------------------------------------
     # 检查 3 & 4：房间面积与长宽比
@@ -337,26 +357,25 @@ class DXFAnalyzer:
         max_ratio = self.rules.get("max_room_aspect_ratio", 3.0)
         room_layers = {"ROOMS", "ROOM", "A-ROOM", "SPACE"}
 
-        try:
-            from shapely.geometry import Polygon
-        except ImportError:
-            return
-
         for ent in self._msp:
             if ent.dxf.layer.upper() not in room_layers:
                 continue
             if ent.dxftype() != "LWPOLYLINE" or not ent.closed:
                 continue
             try:
+                from shapely.geometry import Polygon
                 pts = [(p[0], p[1]) for p in ent.get_points(format="xy")]
                 if len(pts) < 3:
-                    continue
+                    raise ValueError("房间轮廓缺少顶点")
                 poly = Polygon(pts)
+                if not poly.is_valid:
+                    raise ValueError("房间轮廓无效")
                 area_sqm = self._to_sqm(poly.area)
                 bounds = poly.bounds
                 width_m = (bounds[2] - bounds[0]) * self.scale / 1000
                 height_m = (bounds[3] - bounds[1]) * self.scale / 1000
 
+                self._executed.add("ROOM_TOO_SMALL")
                 if area_sqm < min_area:
                     cx, cy = poly.centroid.x, poly.centroid.y
                     self.issues.append(Issue(
@@ -374,6 +393,7 @@ class DXFAnalyzer:
                     ))
 
                 if width_m > 0 and height_m > 0:
+                    self._executed.add("ROOM_ASPECT_RATIO")
                     ratio = max(width_m, height_m) / min(width_m, height_m)
                     if ratio > max_ratio:
                         cx, cy = poly.centroid.x, poly.centroid.y
@@ -389,8 +409,9 @@ class DXFAnalyzer:
                             actual=f"{ratio:.1f}",
                             suggested_fix="调整房间比例使其更均衡",
                         ))
-            except Exception:
-                pass
+            except Exception as exc:
+                self._undetermined["ROOM_TOO_SMALL"] = str(exc)
+                self._undetermined["ROOM_ASPECT_RATIO"] = str(exc)
 
     # ------------------------------------------------------------------
     # 检查 5：墙体厚度
@@ -435,6 +456,7 @@ class DXFAnalyzer:
                 dist_mm = math.sqrt((mx2 - proj_x)**2 + (my2 - proj_y)**2) * self.scale
                 if dist_mm > 600:
                     continue
+                self._executed.add("WALL_THICKNESS")
                 cx = (x1 + x4) / 2
                 cy = (y1 + y4) / 2
                 if 10 < dist_mm < min_thick:
@@ -486,16 +508,19 @@ class DXFAnalyzer:
                 mx, my = self._entity_midpoint(ent)
                 windows.append((mx, my))
 
+        if not rooms or not (doors or windows):
+            return
         try:
             from shapely.geometry import Polygon
-        except ImportError:
+        except ImportError as exc:
+            self._undetermined["MISSING_ELEMENTS"] = str(exc)
             return
 
         for ent in rooms:
             try:
                 pts = [(p[0], p[1]) for p in ent.get_points(format="xy")]
                 if len(pts) < 3:
-                    continue
+                    raise ValueError("房间轮廓缺少顶点")
                 poly = Polygon(pts)
                 buffered = poly.buffer(500 * self.scale)  # 500mm 缓冲
                 cx, cy = poly.centroid.x, poly.centroid.y
@@ -508,6 +533,7 @@ class DXFAnalyzer:
                     Polygon([(wx-1, wy-1), (wx+1, wy-1), (wx+1, wy+1), (wx-1, wy+1)])
                 ) for wx, wy in windows) if windows else True
 
+                self._executed.add("MISSING_ELEMENTS")
                 if not has_door and doors:
                     self.issues.append(Issue(
                         id=self._next_id(),
@@ -528,8 +554,8 @@ class DXFAnalyzer:
                         entity_handle=ent.dxf.handle,
                         suggested_fix="添加窗户以满足通风要求（≥10% 地板面积）",
                     ))
-            except Exception:
-                pass
+            except Exception as exc:
+                self._undetermined["MISSING_ELEMENTS"] = str(exc)
 
     # ------------------------------------------------------------------
     # 检查 7：标注一致性
@@ -539,43 +565,47 @@ class DXFAnalyzer:
         for ent in self._msp:
             if ent.dxftype() != "DIMENSION":
                 continue
+            text = (ent.dxf.get("text") or "").strip()
+            if text in ("", "<>"):
+                continue
+            mx, my = self._entity_midpoint(ent)
             try:
-                text_override = ent.dxf.get("text", "")
-                if not text_override or text_override.strip() in ("", "<>"):
-                    continue
-                try:
-                    displayed = float(re.sub(r"[^\d.]", "", text_override))
-                except ValueError:
-                    continue
-                # 实际测量值
-                try:
-                    measurement = ent.dxf.get("actual_measurement", None)
-                    if measurement is None:
-                        continue
-                    tolerance = max(abs(measurement) * 0.02, 1.0)
-                    if abs(displayed - measurement) > tolerance:
-                        mx, my = self._entity_midpoint(ent)
-                        self.issues.append(Issue(
-                            id=self._next_id(),
-                            check="DIMENSION_MISMATCH",
-                            severity="CRITICAL",
-                            message=f"标注显示 {displayed}，实际几何为 {measurement:.1f}",
-                            location_x=mx, location_y=my,
-                            entity_handle=ent.dxf.handle,
-                            expected=f"{measurement:.1f}",
-                            actual=f"{displayed}",
-                            suggested_fix="更新标注值以匹配实际几何，或调整几何",
-                        ))
-                except Exception:
-                    pass
-            except Exception:
-                pass
+                match = _DIMENSION_TEXT.fullmatch(text)
+                if not match:
+                    raise ValueError("无法识别主尺寸")
+                displayed = float(match["value"])
+                # actual_measurement 是可选缓存，编辑几何后也可能过期。
+                measurement = float(ent.get_measurement())
+                if ent.dimtype in (0, 1, 3, 4):
+                    measurement *= abs(ent.override().get("dimlfac", 1.0))
+                if not math.isfinite(displayed) or not math.isfinite(measurement) or measurement <= 0:
+                    raise ValueError("没有有效的几何量测值")
+            except Exception as exc:
+                self._undetermined["DIMENSION_MISMATCH"] = str(exc)
+                self.issues.append(Issue(
+                    id=self._next_id(), check="DIMENSION_UNDETERMINED", severity="WARNING",
+                    message=f"标注 {text!r} 无法自动核对，请人工复核（{exc}）",
+                    location_x=mx, location_y=my, entity_handle=ent.dxf.handle,
+                    entity_layer=ent.dxf.layer, actual=text,
+                    suggested_fix="核实标注格式及尺寸定义点",
+                ))
+                continue
+            self._executed.add("DIMENSION_MISMATCH")
+            if abs(displayed - measurement) > measurement * 0.02:
+                self.issues.append(Issue(
+                    id=self._next_id(), check="DIMENSION_MISMATCH", severity="CRITICAL",
+                    message=f"标注显示 {displayed}，实际量测为 {measurement:g}",
+                    location_x=mx, location_y=my, entity_handle=ent.dxf.handle,
+                    entity_layer=ent.dxf.layer, expected=str(measurement), actual=str(displayed),
+                    suggested_fix="更新标注值以匹配实际几何，或调整几何",
+                ))
 
     # ------------------------------------------------------------------
     # 检查 8：图层命名规范
     # ------------------------------------------------------------------
 
     def check_layer_naming(self):
+        self._executed.add("LAYER_NAMING")
         existing = set(self._all_layers())
         pattern = self.rules.get("layer_name_pattern", "")
         required = self.rules.get("required_layers", [])
@@ -628,7 +658,15 @@ class DXFAnalyzer:
 
     def validate(self) -> List[Issue]:
         self.issues.clear()
+        self._executed.clear()
+        self._undetermined.clear()
         self._counter = 0
+        if len(self._msp) == 0:
+            self.issues.append(Issue(
+                id=self._next_id(), check="EMPTY_DRAWING", severity="CRITICAL",
+                message="模型空间没有实体，无法验收图纸",
+                suggested_fix="核实导出范围及模型空间内容",
+            ))
         self.check_unclosed_polylines()
         self.check_overlapping_geometry()
         self.check_room_areas()
@@ -647,9 +685,12 @@ class DXFAnalyzer:
             "critical": critical,
             "warning": warning,
             "info": info,
-            "status": "FAILED" if critical > 0 else ("REVIEW" if warning > 0 else "PASSED"),
+            "status": "FAILED" if critical else ("REVIEW" if warning or self._undetermined else "PASSED"),
             "drawing": self.dxf_path,
-            "checks_run": 7,
+            "checks_run": len(self._executed),
+            "checks_executed": sorted(self._executed),
+            "checks_skipped": sorted(self._CHECKS - self._executed - self._undetermined.keys()),
+            "checks_undetermined": dict(self._undetermined),
             "layers": list(self._all_layers()),
         }
 

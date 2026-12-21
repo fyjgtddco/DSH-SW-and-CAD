@@ -3820,9 +3820,10 @@ def cmd_run(sw, script_path, extra_args, room=None):
         if "timed out" in _emsg.lower() or "TimeoutExpired" in type(e).__name__:
             _lock_info = None
             try:
-                _lock_info = cmd_sw_status()
-            except Exception:
-                _lock_info = None
+                import mode_gate
+                _lock_info = mode_gate.cmd_sw_status()
+            except Exception as lock_error:
+                _lock_info = {"ok": False, "error": str(lock_error)}
             # ── 【R4 修复·取证】超时要能回答"执行到第几步"，而不是盲猜 ──────
             _prog = _read_run_progress(script_abs)
             _timeout_msg = ("脚本执行超时：%s。本超时上限 %.0fs（来源：%s），"

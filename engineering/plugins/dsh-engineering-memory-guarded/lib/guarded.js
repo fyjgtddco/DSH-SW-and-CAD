@@ -162,7 +162,7 @@ export function setParentResolver(fn) {
   parentResolver = typeof fn === 'function' ? fn : null;
 }
 
-function identityOf(agent) {
+export async function identityOf(agent) {
   const out = { target: '', root: '', label: '', preset: '' };
   try {
     const session = agent && agent.session;
@@ -211,16 +211,7 @@ function identityOf(agent) {
         let cur = parentId; const seen = new Set([cur]);
         for (let i = 0; i < 32; i++) {
           let up = '';
-          try { up = String(look(cur) || ''); } catch (e) { up = ''; }
-          // ══ 【2026-11-28】查不到 ≠ 没有父会话 ══════════════════════════
-          // 现场：二级及以下的记录 root 停在【直接父级】，于是同一条链上的
-          //   记录 root 各不相同（31da68c4 / f4fdb8a7 / session-4466…），
-          //   面板按 root 聚合时它们散成好几组，二级子代理根本看不见。
-          // 根因：反查表（parentMap）靠异步预热填充，落账那一刻常常还没轮到
-          //   这个会话；旧实现把"查不到"当成"没有父会话"直接 break，
-          //   于是 root 永远停在第一层父级。
-          // 口径：查不到时不再静默截断 —— 用特殊标记触发下面的一次同步兜底
-          //   （从 agent 的对象引用往上爬），爬不到才真的停。
+          try { up = String(await look(cur) || ''); } catch (e) { up = '__UNKNOWN__'; }
           if (up === '__UNKNOWN__') {
             // 同步兜底：沿对象引用上溯（能爬多高爬多高）
             let o = p.parent || p.parentAgent || null;
@@ -229,7 +220,7 @@ function identityOf(agent) {
               g2 += 1;
               const pid2 = String((o.session && o.session.id) || o.id || '');
               if (!pid2) break;
-              rootId = pid2;
+              if (!seen.has(pid2)) rootId = pid2;
               o = o.parent || o.parentAgent || null;
             }
             break;
@@ -440,7 +431,7 @@ export class GuardedCompaction extends BasicCompactionEngine {
       consumed: [...new Set([...state.consumed, ...state.pending.consumed])],
       pins: [...state.pins, pin],
     });
-    this.#recordLedger(entry, pin);
+    await this.#recordLedger(entry, pin);
     return true;
   }
 
@@ -450,9 +441,9 @@ export class GuardedCompaction extends BasicCompactionEngine {
    * fail-open：记账失败绝不影响压缩提交本身。账本里的 label / root 让前端能把
    *   记录分到「主对话」或「某个子代理」名下；summary_excerpt 供点开看详情。
    */
-  #recordLedger(entry, pin) {
+  async #recordLedger(entry, pin) {
     try {
-      const id = identityOf(entry.agent);
+      const id = await identityOf(entry.agent);
       const excerpt = this.#excerptOf(entry, pin);
       appendLedgerEntry({
         at: Number(pin.at) || Date.now(),
@@ -690,8 +681,10 @@ export class GuardedCompaction extends BasicCompactionEngine {
       body = textFor(pages);
     }
     if (price(body) > limit) throw new Error('MEMORY_MINIMUM_OVER_BUDGET');
+    const id = await identityOf(agent);
+    signal?.throwIfAborted();
     const candidate = journal.backup({ kind: 'candidate', format: 'readable', body, pages, graph: pending.graph }, {
-      label: identityOf(agent).label, root: identityOf(agent).root,
+      label: id.label, root: id.root,
     });
     journal.save({ ...state, pending: { ...pending, hostId, source, candidate } });
     signal?.throwIfAborted();
@@ -705,68 +698,24 @@ export const inject = ['sessionPersistence', 'sessions', 'llm', 'tokenMeter', 't
 
 export async function apply(ctx, config) {
   await ctx.plugin(installStepMemory);
-  // -- 【2026-11-28】父会话谱系：异步预热 + 落账时同步查表 --
-  // 约束：账本落盘是【同步】路径（压缩提交那一刻），不能 await。
-  //   而 sessionPersistence.stat() 是异步的。
-  // 方案：启动时异步把「每个 sessionId 的父会话」扫进 map，落账时纯查表。
-  //   表是【缓存】不是真相 —— 查不到就返回空，identityOf 会退回直接父级，
-  //   绝不会因为表没建好而写错数据（只会少折叠一两层，面板仍能显示）。
-  const parentMap = new Map();   // sessionId -> parentSessionId(''=根)
-  try {
-    setParentResolver(function (sessionId) {
-      const id = String(sessionId || '');
-      if (!id) return '';
-      // ⚠️ 三态，不能把"还没查到"和"没有父会话"混为一谈：
-      //   命中且有父 → 返回父 id；命中且无父 → ''（真根）；
-      //   未命中 → '__UNKNOWN__'（让调用方走同步兜底，而不是静默当成根）。
-      if (!parentMap.has(id)) {
-        // 顺手触发一次补建，下次就准了
-        if (!ancestorPending.has(id)) {
-          ancestorPending.add(id);
-          try {
-            const sp = ctx.get ? ctx.get('sessionPersistence') : null;
-            if (sp && typeof sp.stat === 'function') {
-              Promise.resolve(sp.stat(id)).then((snap) => {
-                const h = (snap && snap.header) || {};
-                parentMap.set(id, String(h.parentSession || ''));
-              }).catch(() => { parentMap.set(id, ''); })
-                .finally(() => ancestorPending.delete(id));
-            }
-          } catch (e) { ancestorPending.delete(id); }
-        }
+  // 首次写入就等到父会话查询完成。并发查询复用同一 Promise，失败可重试。
+  const parents = new Map();
+  setParentResolver(id => {
+    if (!parents.has(id)) {
+      const lookup = Promise.resolve().then(async () => {
+        const sp = ctx.get?.('sessionPersistence') ?? ctx.sessionPersistence;
+        const snap = await sp?.stat?.(id);
+        if (snap?.header) return String(snap.header.parentSession || '');
+        parents.delete(id);
         return '__UNKNOWN__';
-      }
-      return parentMap.get(id);
-    });
-  } catch (e) {}
-  /** 异步补建谱系表（懒执行、限流、失败静默）。 */
-  let lineageTimer = null;
-  function scheduleLineageRefresh() {
-    if (lineageTimer) return;
-    lineageTimer = setTimeout(async function () {
-      lineageTimer = null;
-      try {
-        const sp = ctx.get ? ctx.get('sessionPersistence') : null;
-        if (!sp || typeof sp.list !== 'function' || typeof sp.stat !== 'function') return;
-        const ids = await sp.list();
-        if (!Array.isArray(ids)) return;
-        // 只补表里还没有的，避免每次全量重扫
-        for (const raw of ids.slice(0, 4000)) {
-          const id = String(raw && (raw.id || raw.sessionId || raw) || '');
-          if (!id || parentMap.has(id)) continue;
-          try {
-            const snap = await sp.stat(id);
-            const h = (snap && snap.header) || {};
-            parentMap.set(id, String(h.parentSession || ''));
-          } catch (e) { parentMap.set(id, ''); }
-        }
-      } catch (e) {
-        try { ctx.logger.warn('工程记忆：谱系表补建失败（压缩历史可能只折叠到直接父级）'); } catch (_e) {}
-      }
-    }, 800);
-    try { if (typeof lineageTimer.unref === 'function') lineageTimer.unref(); } catch (e) {}
-  }
-  scheduleLineageRefresh();
+      }).catch(() => {
+        parents.delete(id);
+        return '__UNKNOWN__';
+      });
+      parents.set(id, lookup);
+    }
+    return parents.get(id);
+  });
   await ctx.plugin(installAudit);
   await ctx.inject(['engineeringCompactionAudit'], async scope => {
     scope.systemPrompt.section({

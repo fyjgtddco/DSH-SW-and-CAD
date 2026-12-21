@@ -46,10 +46,58 @@ export function resolveLibDir() {
   return null;
 }
 
-/** 本插件包根：lib/ 的上一级（即 .../node_modules/dsh-engineering-ui）。 */
+/** 本插件包根：lib/ 的上一级（即 .../node_modules/dsh-engineering-ui 或 .../node_modules/dsh-sw-and-cad/engineering/plugins/dsh-engineering-ui）。 */
 export function resolvePackageRoot() {
   const lib = resolveLibDir();
   return lib ? path.resolve(lib, '..') : null;
+}
+
+/**
+ * 从当前模块位置向上逐级回溯，找【真正包含 tools/env_check.py 的目录】作为 tools 目录。
+ * 不写死任何绝对路径：既适配仓库源码布局（engineering/tools），
+ * 也适配 npm 包布局（dsh-sw-and-cad/engineering/tools）与旧安装副本（.agent-presets/engineering/tools）。
+ * @returns {string|null} tools 目录绝对路径；找不到返回 null。
+ */
+export function resolveBundledToolsDir() {
+  let dir = resolveLibDir();
+  if (!dir) return null;
+  for (let i = 0; i < 8 && dir; i++) {
+    // 当前目录本身含 env_check.py（tools 目录）
+    try {
+      if (fs.existsSync(path.join(dir, 'env_check.py')) && fs.existsSync(path.join(dir, 'mode_gate.py'))) return dir;
+    } catch (e) {}
+    // 当前目录下含 tools/env_check.py
+    try {
+      const sub = path.join(dir, 'tools');
+      if (fs.existsSync(path.join(sub, 'env_check.py')) && fs.existsSync(path.join(sub, 'mode_gate.py'))) return sub;
+    } catch (e) {}
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/**
+ * 从当前模块位置向上回溯找【技能目录】（含 SKILL.md 的 skills 目录）。
+ * @returns {string|null}
+ */
+export function resolveBundledSkillsDir() {
+  let dir = resolveLibDir();
+  if (!dir) return null;
+  for (let i = 0; i < 8 && dir; i++) {
+    try {
+      const sub = path.join(dir, 'skills');
+      if (fs.existsSync(path.join(sub, 'mode-selection', 'SKILL.md'))) return sub;
+    } catch (e) {}
+    try {
+      if (fs.existsSync(path.join(dir, 'mode-selection', 'SKILL.md'))) return dir;
+    } catch (e) {}
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
 }
 
 const gunzipAsync = promisify(zlib.gunzip);
@@ -109,14 +157,63 @@ export function cardDirOf(packageRoot) {
   return path.join(packageRoot, CARD_DIR_NAME);
 }
 
-/** 读已安装的专家卡版本（未安装返回 null）。 */
+// 状态查询和解压后的验收使用同一份目录规则。只认真实卡包，不回退到随包旧索引。
+function inspectCard(dir) {
+  const json = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const pkg = json(path.join(dir, 'package.json'));
+  if (pkg.name !== CARD_PACKAGE || !String(pkg.version || '').trim()) throw Error('专家卡包名或版本无效');
+  const index = path.join(dir, '数据与核对');
+  for (const file of ['全卡.jsonl','关系.jsonl','复核线索.json','标准与企标.jsonl']) {
+    const stat = fs.statSync(path.join(index, file));
+    if (!stat.isFile() || !stat.size) throw Error('索引不完整：' + file);
+  }
+  const expected = json(path.join(index, '验证报告.json')).Excel回读?.全卡分类;
+  if (!Number.isSafeInteger(expected) || expected <= 0) throw Error('卡片总数无效');
+  const bodies = new Map();
+  const pending = [path.join(dir, '逐卡')];
+  while (pending.length) {
+    const folder = pending.pop();
+    for (const file of fs.readdirSync(folder, {withFileTypes:true})) {
+      if (file.isDirectory()) pending.push(path.join(folder, file.name));
+      else if (file.isFile() && /\.md$/i.test(file.name) && file.name !== '先读我.md')
+        bodies.set(file.name.slice(0,-3), path.join(folder, file.name));
+    }
+  }
+  if (bodies.size < expected) throw Error('逐卡正文缺失，需重新下载');
+  return {pkg, index, bodies, expected};
+}
+
 export function readInstalledCard(packageRoot) {
   const dir = cardDirOf(packageRoot);
   if (!dir) return null;
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
-    if (!pkg || pkg.name !== CARD_PACKAGE) return null;
-    return { dir, version: String(pkg.version || ''), name: CARD_PACKAGE };
+    const {pkg} = inspectCard(dir);
+    return {dir, version: String(pkg.version), name: CARD_PACKAGE};
+  } catch { return null; }
+}
+
+// 下载完成、复用旧包及确认安装时逐项检查。分批异步读取，避免同时打开数千个文件。
+async function verifyCard(dir) {
+  const {pkg, index, bodies, expected} = inspectCard(dir);
+  const raw = await fs.promises.readFile(path.join(index,'全卡.jsonl'), 'utf8');
+  const ids = new Set(raw.trim().split(/\r?\n/).map(line => JSON.parse(line).id));
+  if (ids.size !== expected) throw Error('专家卡索引数量与验证报告不符');
+  const files = [...ids].map(id => {
+    if (!bodies.has(id)) throw Error('缺少专家卡正文：' + id);
+    return bodies.get(id);
+  });
+  for (let i=0; i<files.length; i+=64) {
+    await Promise.all(files.slice(i,i+64).map(async file => {
+      if (!(await fs.promises.stat(file)).size) throw Error('专家卡正文为空：' + file);
+    }));
+  }
+  return pkg;
+}
+
+export function resolveDownloadedCardDir() {
+  try {
+    const installed = readInstalledCard(resolvePackageRoot());
+    return installed ? installed.dir : null;
   } catch (e) { return null; }
 }
 
@@ -233,8 +330,12 @@ export async function installCard({ packageRoot, onPhase, log }) {
   if (!cardDir) {
     return { ok: false, stage: 'resolve-root', error: '无法定位工程模式插件目录（packageRoot 为空）', detail: '未能解析插件包根目录，无法确定专家卡的安装位置。', steps };
   }
-  const existing = readInstalledCard(packageRoot);
-  if (existing && existing.version) return { ok: true, version: existing.version, dir: existing.dir, already: true, steps };
+  if (fs.existsSync(cardDir)) {
+    try {
+      const existing = await verifyCard(cardDir);
+      return { ok: true, version: existing.version, dir: cardDir, already: true, steps };
+    } catch (err) { push('原卡包校验失败，准备重新下载：' + err.message); }
+  }
 
   const npmCli = findNpmCli();
   const nodeExe = findNodeExe();
@@ -311,13 +412,16 @@ export async function installCard({ packageRoot, onPhase, log }) {
     try {
       push('解压到临时目录：' + staging);
       await extractCardTgz(tgzPath, staging);
-      const pkgFile = path.join(staging, 'package.json');
-      if (!isFile(pkgFile)) throw new Error('压缩包缺少 package.json');
-      const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8').replace(/^\uFEFF/, ''));
-      if (pkg.name !== CARD_PACKAGE) throw new Error('压缩包不是 ' + CARD_PACKAGE + '（实际：' + pkg.name + '）');
-      try { if (fs.existsSync(cardDir)) fs.rmSync(cardDir, { recursive: true, force: true }); } catch (e) {}
+      const pkg = await verifyCard(staging);
       stage = 'installing';
-      fs.renameSync(staging, cardDir);
+      const previous = staging + '-previous';
+      if (fs.existsSync(cardDir)) fs.renameSync(cardDir, previous);
+      try { fs.renameSync(staging, cardDir); }
+      catch (err) {
+        if (fs.existsSync(previous)) fs.renameSync(previous, cardDir);
+        throw err;
+      }
+      if (fs.existsSync(previous)) push('旧卡包已备份到：' + previous);
       push('已安装到：' + cardDir + '（v' + pkg.version + '）');
       report('done', CARD_PACKAGE + ' 已安装（v' + pkg.version + '）');
       return { ok: true, version: String(pkg.version || ''), dir: cardDir, steps };
@@ -372,7 +476,7 @@ export function createFirstRunController(deps) {
     // 安装完成但状态里没记（比如手动装过）：以磁盘为准。
     return {
       ok: true,
-      completed: !!state.completedAt,
+      completed: !!installed && !!state.completedAt,
       completedAt: state.completedAt || null,
       cardInstalled: !!installed,
       cardVersion: installed ? installed.version : null,
@@ -432,6 +536,8 @@ export function createFirstRunController(deps) {
     if (action === 'complete') {
       const st = status();
       if (!st.cardInstalled) return send(res, 409, { ok: false, error: '专家卡尚未安装完成，不能结束首次流程', completed: false, cardInstalled: false });
+      try { await verifyCard(st.cardDir); }
+      catch (err) { return send(res, 409, { ok:false, completed:false, cardInstalled:false, error:err.message }); }
       const dir = profileDir();
       const cur = readFirstRunState(dir);
       const next = Object.assign({}, cur, {
