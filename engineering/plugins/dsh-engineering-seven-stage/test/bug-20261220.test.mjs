@@ -30,7 +30,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { install } from '../lib/index.js';
-import { createStepMemory } from '../../dsh-engineering-memory-guarded/lib/step-memory.js';
+import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
 import { routePlan } from '../lib/project-plan.js';
 
 const here = dirname(fileURLToPath(import.meta.url));

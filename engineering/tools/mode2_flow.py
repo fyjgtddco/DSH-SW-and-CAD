@@ -1402,6 +1402,10 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
         except Exception:
             pass
     return {"ok": True, "count": len(rooms), "rooms": rooms,
+            **({"coding_drafts": [{"part": p, "op": d["op"], "note": d["note"]}
+                                  for p, d in draft["drafts"].items()],
+                "draft_runner": os.path.join(os.path.dirname(os.path.abspath(__file__)), "expert_draft.py")}
+               if draft.get("drafts") else {}),
             "decided_by": SUBPLAN_AUTHORITY,
             "ticket": ticket, "revision": revision,
             "analyst_session_id": analyst,

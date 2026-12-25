@@ -1,5 +1,6 @@
 // 企业版是独立的工作副本。卡号、触发条件、依赖、物理关系、原文证据不从导入文件读取。
 import fs from 'node:fs';
+import {canInspect} from './catalog.js';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -57,7 +58,7 @@ function rule(row){
   const lock=['保持原依据','暂停或仅参考'].includes(decision)?'本卡'+decision+'，不允许替换。':
     (review==='先补证或排疑'||flags.length||source_status!=='检索候选，使用前查原卡')?'此卡须先核清来源与待核项，暂不可替换。':'';
   return {decision,candidate,retain,lock,codes:explicit_codes.map(c=>c.code),
-    routed:Object.hasOwn(boundaries,row.id)&&row.id!=='A01-C11'};
+    routed:(Object.hasOwn(boundaries,row.id)||canInspect(row.id))&&row.id!=='A01-C11'};
 }
 let rules;
 export function enterpriseRules(){

@@ -5307,8 +5307,8 @@ _MONITOR_HINTS = {
     "COM_WORKER_STILL_RUNNING":
         "还有 COM 工作进程/作业在跑。等它结束，或按超时回收流程处理后重试。",
     "DIRTY_PAGES_PENDING":
-        "有未核对的脏页。先 python <tools>\\memory_gate.py page-checkpoint 记录"
-        "内容指纹；确认排空后用 recover --reason \"<说明>\" --dirty-rev <revision> 重试。",
+        "有未核对的脏页。先让外部监控器记录检查点并确认排空，"
+        "再用 recover --reason \"<说明>\" --dirty-rev <revision> 重试。",
     "MONITOR_NOT_ATTACHED":
         "监控器尚未接管。执行 python mode_gate.py sw-monitor attach --drained。",
     "MONITOR_NOT_CONFIGURED":
@@ -5422,7 +5422,141 @@ def cmd_sw_monitor_status():
         return {"ok": False, "error": repr(e)}
     info["sw_process_running"] = _sw_running()
     info["mirror"] = _sw_lock_mirror()
+    # ══ 【2026-12-25 第二轮 · BUG-10 修复】区分「监控器服务没起来」与「token 丢了」══
+    #   现场：18779 无监听、sw_monitor_data 目录不存在 → status_summary 只报
+    #   ENOENT host.token，看起来像配置/token 问题，实际是 monitor.py 从未启动。
+    #   这里只读探测服务端口：不可达时明确标 serviceDown 并给出可执行的拉起命令。
+    try:
+        info["serviceDown"] = not bool(info.get("pulse_alive"))
+        cfg = _monitor().load_config() or {}
+        url = str(cfg.get("url") or "")
+        if info.get("serviceDown") and url:
+            from urllib.parse import urlparse
+            pu = urlparse(url)
+            host, port = pu.hostname or "127.0.0.1", int(pu.port or 18779)
+            import socket as _socket
+            s = _socket.socket(); s.settimeout(0.5)
+            try:
+                reachable = s.connect_ex((host, port)) == 0
+            finally:
+                s.close()
+            if not reachable:
+                info["serviceDown"] = True
+                info["serviceHint"] = ("监控器服务未启动（%s 无监听）。启动：python mode_gate.py sw-monitor start，"
+                                       "再执行 python mode_gate.py sw-monitor attach --drained。" % url)
+            else:
+                # 端口有监听但拿不到看板 → 不是“服务没起来”，保留原错误（如 token/桥问题）。
+                info["serviceDown"] = False
+    except Exception:
+        pass
     return {"ok": True, "monitor": info}
+
+
+def _monitor_start_paths():
+    """解析 monitor.py 所需的路径参数：优先 sw_monitor.json + connection_state.json + workflow_state.json。"""
+    cfg = _monitor().load_config() or {}
+    token_file = str(cfg.get("tokenFile") or "")
+    data_dir = os.path.dirname(token_file) if token_file else ""
+    if not data_dir:
+        return None, "sw_monitor.json 缺少 tokenFile，无法推断监控器数据目录（--data）。"
+    # workspace-root：当前任务工作目录（产物所在处）或交付根。
+    ws_root = _default_work_dir()
+    # solidworks-exe：connection_state.json 的 paths.sldworks_exe。
+    sw_exe = ""
+    try:
+        import _store as _st
+        p = _st.state_path("connection_state.json")
+    except Exception:
+        p = os.path.join(STATE_DIR, "connection_state.json")
+    try:
+        with open(p, "r", encoding="utf-8-sig") as fh:
+            conn = json.load(fh) or {}
+        sw_exe = str(((conn.get("paths") or {}).get("sldworks_exe") or conn.get("sldworks_exe") or "")).strip()
+    except Exception:
+        sw_exe = ""
+    tools_dir = os.path.dirname(os.path.abspath(__file__))
+    monitor_py = os.path.join(tools_dir, "sw_monitor", "monitor.py")
+    if not os.path.isfile(monitor_py):
+        return None, "找不到监控器脚本：%s" % monitor_py
+    if not sw_exe or not os.path.isfile(sw_exe):
+        return None, ("connection_state.json 的 paths.sldworks_exe 缺失或不存在（%r）。"
+                      "请先完成 SolidWorks 连接检测，或手动指定 --solidworks-exe。" % sw_exe)
+    return {"monitor_py": monitor_py, "data": data_dir, "workspace_root": ws_root,
+            "solidworks_exe": sw_exe, "dsh_tools": tools_dir}, None
+
+
+def cmd_sw_monitor_launch(force=False, solidworks_exe=None, data_dir=None, workspace_root=None):
+    """【2026-12-25 第二轮 · BUG-10 修复】按配置自动拉起 monitor.py。
+
+    之前没有任何自动拉起路径：monitor.py 必须手工带 --data/--workspace-root/
+    --solidworks-exe/--dsh-tools 四个参数启动，服务没起来时 host.token ENOENT、
+    18779 无监听，所有建模命令都会被拒。现在按 sw_monitor.json 与 connection_state.json
+    自动拼参数，另起独立进程，并等端口就绪后返回。
+    """
+    client = _monitor()
+    cfg = client.load_config()
+    if cfg is None:
+        return {"ok": False, "gate": "MONITOR_NOT_CONFIGURED",
+                "error": "本轮尚未接入外部监控器：缺少 %s。" % client.config_path(),
+                "hint": "先在工作流 init/select 时自动写入 sw_monitor.json（enabled=true, url, tokenFile），再重试 sw-monitor start。"}
+    # 已经在运行就不重复启动。
+    try:
+        st = client.status_summary()
+        if st.get("pulse_alive"):
+            return {"ok": True, "alreadyRunning": True, "monitor": st,
+                    "hint": "监控器已在运行。可直接执行 python mode_gate.py sw-monitor attach --drained。"}
+    except Exception:
+        pass
+    paths, why = _monitor_start_paths()
+    if paths is None:
+        # 允许调用方覆盖（CLI 或测试注入）。
+        if not (solidworks_exe and data_dir and workspace_root):
+            return {"ok": False, "gate": "MONITOR_START_INPUT_MISSING", "error": why,
+                    "hint": "可手动指定：--data <目录> --workspace-root <目录> --solidworks-exe <SLDWORKS.exe>（--dsh-tools 自动取本脚本目录）。"}
+        tools_dir = os.path.dirname(os.path.abspath(__file__))
+        monitor_py = os.path.join(tools_dir, "sw_monitor", "monitor.py")
+        paths = {"monitor_py": monitor_py, "data": data_dir, "workspace_root": workspace_root,
+                 "solidworks_exe": solidworks_exe, "dsh_tools": tools_dir}
+    if solidworks_exe:
+        paths["solidworks_exe"] = solidworks_exe
+    if data_dir:
+        paths["data"] = data_dir
+    if workspace_root:
+        paths["workspace_root"] = workspace_root
+    os.makedirs(paths["data"], exist_ok=True)
+    cmd = [sys.executable, "-B", paths["monitor_py"],
+           "--data", paths["data"], "--workspace-root", paths["workspace_root"],
+           "--dsh-tools", paths["dsh_tools"], "--solidworks-exe", paths["solidworks_exe"]]
+    try:
+        log_dir = paths["data"]
+        out_log = open(os.path.join(log_dir, "monitor.stdout.log"), "ab")
+        err_log = open(os.path.join(log_dir, "monitor.stderr.log"), "ab")
+        flags = 0x08000000 | 0x00000008 if os.name == "nt" else 0  # CREATE_NO_WINDOW | DETACHED_PROCESS
+        proc = subprocess.Popen(cmd, stdout=out_log, stderr=err_log, stdin=subprocess.DEVNULL,
+                                close_fds=True, creationflags=flags if os.name == "nt" else 0)
+    except Exception as e:
+        return {"ok": False, "gate": "MONITOR_START_FAILED", "error": "启动 monitor.py 失败：%r" % (e,),
+                "command": cmd}
+    # 等端口/token 就绪（最多约 8 秒）：轮询 status_summary 的 pulse_alive 或错误不再是 ENOENT。
+    ready = False
+    last_err = ""
+    for _ in range(16):
+        time.sleep(0.5)
+        try:
+            st = client.status_summary()
+            last_err = str(st.get("error") or "")
+            if st.get("pulse_alive") or (st.get("reachable") is not False and not last_err):
+                ready = True
+                break
+            if proc.poll() is not None:
+                break
+        except Exception as e:
+            last_err = repr(e)
+    return {"ok": bool(ready), "started": proc.poll() is None, "pid": proc.pid,
+            "ready": ready, "data": paths["data"], "solidworks_exe": paths["solidworks_exe"],
+            "command": cmd, "lastError": last_err or None,
+            "hint": ("监控器已启动。请执行 python mode_gate.py sw-monitor attach --drained 完成接管。"
+                     if ready else "monitor.py 已尝试启动但尚未就绪；查看 %s 下的 monitor.stderr.log。" % paths["data"])}
 
 
 def cmd_sw_monitor_attach(drained=False, recover=False, reason="", dirty_rev=None):
@@ -5433,10 +5567,6 @@ def cmd_sw_monitor_attach(drained=False, recover=False, reason="", dirty_rev=Non
     """
     try:
         client = _monitor()
-        from memory_gate import lifecycle_guard
-        guard = lifecycle_guard(remote=False)
-        if guard:
-            return guard
         pages = client.call("page-status")
         dirty = pages["dirty_pages"]
         if dirty and (not recover or dirty_rev != pages["revision"]):
@@ -8519,7 +8649,10 @@ _CMD_FLAGS = {
     "room-board": ("--room", "--json", "--wait"),
     "whoami": ("--session-id",),
     # "sw-wait" 已删除（等锁改由 DSH 后台 job 承担）。
-    "sw-monitor": ("--drained", "--reason", "--rooms-json", "--dirty-rev"),
+    # 【2026-12-25 第二轮 · BUG-10】sw-monitor start 可带路径覆盖参数（不传时从 sw_monitor.json /
+    #   connection_state.json / workflow_state.json 自动解析）。
+    "sw-monitor": ("--drained", "--reason", "--rooms-json", "--dirty-rev",
+                   "--solidworks-exe", "--data", "--workspace-root"),
     "room-lease": ("--heartbeat", "--ttl"),
 }
 # 短别名 → 长名（校验前归一化，避免 "-f" 被当成未知参数）
@@ -8793,9 +8926,21 @@ def main():
         #   sw-monitor attach --drained            首次接管（确认旧命令已排空）
         #   sw-monitor recover --reason "<原因>"   失联/持锁重启后的受保护恢复
         #   sw-monitor plan [--rooms-json '<json>'] 登记任务与房间编制
+        #   sw-monitor start                        按配置自动拉起 monitor.py（BUG-10）
         _sub = (args[1] if len(args) > 1 else "status").strip().lower()
         if _sub == "status":
             result = cmd_sw_monitor_status()
+        elif _sub == "start":
+            def _opt(name):
+                if name in args:
+                    _i = args.index(name)
+                    if _i + 1 < len(args):
+                        return args[_i + 1]
+                return None
+            result = cmd_sw_monitor_launch(
+                solidworks_exe=_opt("--solidworks-exe"),
+                data_dir=_opt("--data"),
+                workspace_root=_opt("--workspace-root"))
         elif _sub == "attach":
             result = cmd_sw_monitor_attach(drained=("--drained" in args))
         elif _sub == "recover":
@@ -8818,7 +8963,7 @@ def main():
             result = cmd_sw_monitor_plan(_rooms)
         else:
             result = {"ok": False, "error": "未知子命令: sw-monitor %s" % _sub,
-                      "usage": "sw-monitor [status|attach --drained|"
+                      "usage": "sw-monitor [status|start|attach --drained|"
                                "recover --reason <原因>|plan [--rooms-json <json>]]"}
     elif cmd == "sw-release":
         result = cmd_sw_release(args[1] if len(args) > 1 else "unknown")

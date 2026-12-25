@@ -1316,6 +1316,15 @@ window.__ModuleLoader__.load({
       .eng-flow-steps { margin: 12px 0 0; padding: 0; list-style: none; }
       .eng-flow-steps > li { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--sv-border); color: var(--sv-muted); font-size: 12px; }
       .eng-flow-steps > li[aria-current='step'] { color: var(--sv-accent); font-weight: 650; }
+      .eng-layer { margin-top: 10px; border: 1px solid var(--sv-border); border-radius: 8px; padding: 0 12px; }
+      .eng-layer > summary, .eng-recall > summary { padding: 10px 0; cursor: pointer; color: var(--sv-ink); font-size: 13px; }
+      .eng-layer > summary small { display: inline-block; color: var(--sv-muted); margin-left: 12px; }
+      .eng-layer .eng-flow-steps { margin-top: 0; }
+      .eng-recall { border-top: 1px solid var(--sv-border); }
+      .eng-recall > summary { color: var(--sv-accent); font-size: 12px; }
+      .eng-recall ul { max-height: 310px; overflow: auto; padding: 0; margin: 0 0 10px; list-style: none; }
+      .eng-recall li { padding: 6px 0; border-top: 1px solid var(--sv-border); font-size: 12px; overflow-wrap: anywhere; }
+      .eng-recall small, .eng-layer-note { display: block; color: var(--sv-muted); font-size: 12px; margin: 6px 0; }
       .eng-flow-section { min-width: 0; margin: 8px 0; border: 1px solid var(--sv-border); border-radius: 8px; }
       .eng-flow-section > summary { padding: 10px 12px; cursor: pointer; overflow-wrap: anywhere; }
       .eng-flow-section > summary:focus-visible, .eng-flow-procedure > summary:focus-visible { outline: 2px solid var(--sv-accent); }
@@ -4353,7 +4362,6 @@ window.__ModuleLoader__.load({
       // 用户要求：「左边的选择子代理的时候，右边会展示出来那个实际的流程，
       //   压缩历史也是同样的」。⇒ 两页共享同一个 selected，切换只换内容。
       //   必须声明在 hooks 区（早退之前），否则会破坏 hooks 顺序。
-      var rightTabSt = useState('flow');
       var logSt = useState([]);
       var errSt = useState(null);
       var seqRef = useRef(0);
@@ -5181,7 +5189,6 @@ window.__ModuleLoader__.load({
       //       收起时 width:0 + pointer-events:none，等价于完全不占位。
       var stackTree = veryNarrow;
       // 右列当前页（'flow' | 'compact'）：只是取值，不新增 hook。
-      var rightTab = rightTabSt[0];
       // ── 【UI 美化】面板主体 ────────────────────────────────────────────
       // 用户反馈（对照 DSH 官方子代理界面）：自带的这套面板"很乱，看不来啥"。
       // 主要毛病与对应改法：
@@ -5270,34 +5277,8 @@ window.__ModuleLoader__.load({
               String(logSt[0].length) + ' 条输出 · '
               + (running ? '正在实时接收' : (done ? '已结束' : '等待启动'))),
             headActions),
-          // ── 【布局 v12】右列两页：实时流程 / 压缩历史 ─────────────────────
-          // 用户要求：「左边的选择子代理的时候，右边会展示出来那个实际的流程，
-          //   压缩历史也是同样的，左边选择了那个子代理，右边就有那个子代理
-          //   展示页和对应的压缩历史」。
-          //   ⇒ 页签本身不吃 hooks（直接渲染按钮），两页共享同一个 selected，
-          //     切页不改变选中项，因此"选中谁 → 两页都是谁"是结构性成立的。
-          h('div', { className: 'eng-dtabs' },
-            h('button', {
-              type: 'button',
-              className: 'eng-dtab' + (rightTab === 'flow' ? ' on' : ''),
-              title: '这个子代理的实时输出与工具调用',
-              onClick: function () { rightTabSt[1]('flow'); },
-            }, '实时流程'),
-            h('button', {
-              type: 'button',
-              className: 'eng-dtab' + (rightTab === 'compact' ? ' on' : ''),
-              title: '这个子代理的压缩历史（L0 机械数值是否被保住）',
-              onClick: function () { rightTabSt[1]('compact'); },
-            }, '压缩历史')),
-          h('div', { className: 'eng-dtabs-body' },
-            rightTab === 'compact'
-              // 压缩历史：跟着选中项走。selectedId 变化 → 面板自己重新过滤。
-              ? h(EngCompactPage, {
-                  rootSessionId: currentId,
-                  selectedId: selected,
-                  label: title,
-                })
-              : h('div', { className: 'eng-log', ref: boxRef }, body)),
+          // 【2026-12-22】压缩历史已随受约束压缩器一并删除；右列只保留实时流程正文。
+          h('div', { className: 'eng-log', ref: boxRef }, body),
           // ══ 【2026-12-18】直接给当前子代理发消息的输入口（两页都显示，随选中项切换）══
           h('div', { className: 'eng-compose' },
             h('textarea', {
@@ -5521,356 +5502,6 @@ window.__ModuleLoader__.load({
         h('div', { className: 'eng-pb-list' }, rows), foot);
     }
 
-    /* ══════════════════════════════════════════════════════════════════
-     * 【压缩历史】EngCompactPage — 右列详情区的独立一页（用户截图里的「绿框」）
-     * ══════════════════════════════════════════════════════════════════
-     * 【布局 v12 · 2026-11-07】原先它是左列底部固定 40% 高的一小块（黑框），
-     *   用户要求「那个压缩历史移到右边那个绿色的框（占 1/4）」并且
-     *   「左边的选择子代理的时候，右边就有那个子代理展示页和对应的压缩历史」，
-     *   于是改成右列 .eng-dtabs 的第二页：宽度 = 右列宽度，高度自适应，
-     *   内容跟随左列 selectedId。
-     * 用户原文（2026-11-07，图三）：
-     *   「红框里面放上各个子代理的压缩历史……黑框加上主对话的历史压缩记录，
-     *     然后显示的使用设置里面的『使用工程模式自带的子代理显示页』判断是否开启」
-     *   「那个红框的大小不要动了，然后字最好要自适应大小，可以让用户往下滑动的」
-     *
-     * 行为：
-     *   · 开关关闭（设置页「使用工程模式自带的子代理显示页」= 关）→ 整块不渲染；
-     *   · 只读：数据完全来自 /compaction-history（append-only 账本），不在这里改任何东西；
-     *   · 两个分区：选中子代理的压缩链（默认）/ 主对话的压缩链，可切换；
-     *   · 高度锁死在父容器给的区域内，内部滚动，字号随容器宽度自适应。
-     */
-    function EngCompactPage(props) {
-      var useState = React.useState;
-      var useEffect = React.useEffect;
-      var useRef = React.useRef;
-
-      var settings = useEngSettings();
-      var sessionView = !!(props && props.sessionView);
-      var enabled = sessionView || !!(settings && settings.useOwnSubagentPane);
-      // 调用方可以锁定压缩链并隐藏切换按钮。
-      var forceTab = props && props.forceTab ? String(props.forceTab) : '';
-
-      // ── 视图：选中的子代理 vs 主对话 ──────────────────────────────
-      var tabSt = useState('agent');
-      var tab = forceTab || tabSt[0];
-      // 选中项变化时不强制切 tab：用户正在看主对话链时切房间，不该被打断。
-      var dataSt = useState({ ok: true, entries: [], counts: [], err: null });
-      var D = dataSt[0];
-      var boxRef = useRef(null);
-      // ── 展开状态：哪一条记录的摘要正文被展开（null = 全收起）───────────
-      // 必须在 hooks 区声明：本组件有多个早退分支（err / 空列表），
-      //   把 useState 放在分支后面会让第二次渲染的 hook 数量变化 → React 报错。
-      var openSt = useState(null);
-      var openAt = openSt[0];
-      var setOpenAt = openSt[1];
-      // 【分组 2026-11-28】哪个子代理分组被折叠了（缺省=全展开）。
-      //   同样必须写在所有早退分支之前，否则 hook 数量会变。
-      var openGroupSt = useState({});
-      var openGroup = openGroupSt[0];
-      var setOpenGroup = openGroupSt[1];
-
-      var rootId = props && props.rootSessionId ? String(props.rootSessionId) : '';
-      var selectedId = props && props.selectedId ? String(props.selectedId) : '';
-
-      // 换选中的子代理 / 换主对话页 → 收起已展开的摘要（内容已经不是同一条了）
-      useEffect(function () {
-        openSt[1](null);
-      }, [selectedId, tab]);
-
-      // 拉数据：挂载即拉；有活跃压缩时 5s 一次；窗口不可见时停（省电）
-      useEffect(function () {
-        if (!enabled) return undefined;
-        var alive = true;
-        var timer = null;
-        var pull = function () {
-          if (!alive) return;
-          var url = '/dsh-engineering-ui/compaction-history?limit=400';
-          if (rootId) url += '&rootSessionId=' + encodeURIComponent(rootId);
-          fetch(url)
-            .then(function (r) { return r.json(); })
-            .then(function (j) {
-              if (!alive) return;
-              if (j && j.ok !== false) {
-                // ══ 【压缩面板误报修复 · 2026-11-08】══════════════════════════
-                // 现场（用户截图）：面板红字「压缩引擎未加载：本会话没有启用
-                //   『工程模式压缩器』…」，但磁盘上 compaction_engine.json 明明
-                //   写着 {mode:"real"} —— 引擎其实是加载好的。
-                //
-                // 根因：这里只回填了 entries / counts，把 host 半返回的
-                //   engine / threshold / exists 全【丢掉了】。于是空列表分支里
-                //   D.engine 恒为 undefined → 永远走"未加载"那一条文案。
-                //   用户看到的是"压缩没启动"，而真实原因可能只是"还没到阈值"。
-                //
-                // 修复：把 engine / threshold / exists / stateDir 原样带进 D，
-                //   让空状态能区分「未加载 / 降级 / 只是还没压缩」三种情况。
-                dataSt[1]({
-                  ok: true,
-                  entries: Array.isArray(j.entries) ? j.entries : [],
-                  counts: Array.isArray(j.counts) ? j.counts : [],
-                  engine: j.engine || null,
-                  threshold: j.threshold || null,
-                  exists: j.exists !== false,
-                  stateDir: j.stateDir || '',
-                  // 两代账本各自的落盘情况：面板用它区分"新后端还没压过"
-                  // 与"整个账本目录都没读到"（见下面空态文案）。
-                  engines: j.engines || null,
-                  err: null
-                });
-              } else {
-                dataSt[1](function (p) {
-                  var n = {}; for (var k in p) if (Object.prototype.hasOwnProperty.call(p, k)) n[k] = p[k];
-                  n.err = String((j && j.error) || '读取失败'); return n;
-                });
-              }
-            })
-            .catch(function (e) {
-              if (!alive) return;
-              dataSt[1](function (p) {
-                var n = {}; for (var k in p) if (Object.prototype.hasOwnProperty.call(p, k)) n[k] = p[k];
-                n.err = String((e && e.message) || e); return n;
-              });
-            });
-        };
-        pull();
-        timer = setInterval(function () {
-          try { if (typeof document !== 'undefined' && document.hidden) return; } catch (e) {}
-          pull();
-        }, 5000);
-        return function () { alive = false; if (timer) clearInterval(timer); };
-      }, [enabled, rootId]);
-
-      if (!enabled) return null;
-      if (sessionView && D.exists === undefined && !D.err) {
-        return h('p', { className: 'eng-cp-empty', role: 'status' }, '正在读取压缩历史…');
-      }
-
-      var all = D.entries || [];
-      // 主对话链 = target === rootId；子代理链 = 其它（含孙代）
-      var mainEntries = all.filter(function (e) { return rootId && String(e.target || '') === rootId; });
-      var agentEntries = all.filter(function (e) { return !rootId || String(e.target || '') !== rootId; });
-      var shown = tab === 'main' ? mainEntries : agentEntries;
-      // ── 【布局 v12】严格跟随左列选中项 ────────────────────────────────
-      // 用户要求「左边选择了那个子代理，右边就有那个子代理展示页和对应的
-      //   压缩历史」。旧实现是"该子代理没有记录就退回显示全部"——那会让用户
-      //   以为别的房间的压缩记在这个房间头上。现在：没有就是没有，显示空态。
-      //   仅当左列还没选中任何子代理时才展示全部（概览语义）。
-      if (tab === 'agent' && selectedId) {
-        shown = shown.filter(function (e) { return String(e.target || '') === selectedId; });
-      }
-
-      // ── 【分组 · 2026-11-28】子代理页按【子代理】分组 ──────────────────
-      // 现场：子代理页把十几个不同子代理的记录混在一张表里，label 都是
-      //   hash 前缀（31da68c4 / f4fdb8a7…），完全分不清谁是谁，用户原话
-      //   「这里也要分子代理展示，不然太乱了」。
-      // 做法：按 target 分组，组内仍按时间倒序；组头显示该子代理的
-      //   标识 + 压缩次数 + 省下字符，组可折叠。主对话页不受影响。
-      //   ⚠️ 分组只影响展示，不改任何数据与计数口径。
-      var grouped = null;
-      if (tab === 'agent' && !selectedId && shown.length) {
-        var byTarget = Object.create(null);
-        var order = [];
-        for (var gi = 0; gi < shown.length; gi++) {
-          var ge = shown[gi];
-          var gk = String(ge.target || '');
-          if (!byTarget[gk]) {
-            byTarget[gk] = { target: gk, label: '', items: [], saved: 0, nums: 0, lastAt: 0 };
-            order.push(gk);
-          }
-          var gb = byTarget[gk];
-          gb.items.push(ge);
-          gb.saved += Math.max(0, Number(ge.saved_chars || 0));
-          gb.nums += Number(ge.l0_numbers || 0) + Number(ge.l0_materials || 0);
-          var gat = Number(ge.at) || 0;
-          if (gat > gb.lastAt) { gb.lastAt = gat; gb.label = String(ge.label || gb.label || ''); }
-        }
-        // 组按「最近压缩时间」倒序：最活跃的子代理排在最上面
-        grouped = order.map(function (k) { return byTarget[k]; })
-          .sort(function (a, b) { return b.lastAt - a.lastAt; });
-      }
-
-      // ── 【布局 v13 · 2026-11-16】最新的在最上面 ─────────────────────────
-      // 用户要求（图一/图二）：
-      //   「最上面的是最先更新的历史，然后就是后面的历史不消失但是被刷下去那种」
-      // 宿主侧（/compaction-history）已经把两份账本合并并按 at 倒序，
-      //   这里【不再自己排】，只做截断 —— 排序口径只留一份，避免两处不一致。
-      //   旧记录不删除，只是被新记录挤到下面，滚动可见。
-      var ordered = shown.slice(0, 200);
-
-      // ── 【布局 v12】右列整页：顶部一句话摘要 + 可点开的记录行 ─────────────
-      // 用户要求「压缩历史那个页面要自适应」：
-      //   · 宽度 → 填满 .eng-detail（官方右列 ≈ 1/4 屏），不再挤在 190px 窄列里；
-      //   · 字号 → clamp(px, cqw, px) 跟容器宽度缩放（container-type 在 .eng-cp）；
-      //   · 高度 → flex:1 + 内部滚动，永远不撑破面板。
-      // 摘要统计：一眼看清"这个会话被压缩了几次、共保住多少机械数值"。
-      var sumNums = 0, sumRestored = 0, sumSaved = 0;
-      for (var si = 0; si < shown.length; si++) {
-        sumNums += Number(shown[si].l0_numbers || 0) + Number(shown[si].l0_materials || 0);
-        sumRestored += Number(shown[si].l0_restored || 0);
-        sumSaved += Math.max(0, Number(shown[si].saved_chars || 0));
-      }
-
-      var cap = h('div', { className: 'eng-cp-cap' },
-        h('span', { className: 'eng-cp-cap-t' },
-          tab === 'main' ? '主对话压缩历史' : (props && props.label ? (String(props.label) + ' · 压缩历史') : '压缩历史')),
-        h('span', { className: 'eng-cp-cap-n' }, String(shown.length) + ' 次'),
-        forceTab ? null : h('span', { className: 'eng-cp-tabs' },
-          h('button', {
-            type: 'button',
-            className: 'eng-cp-tab' + (tab === 'agent' ? ' on' : ''),
-            title: '各子代理的压缩链（默认跟随左列选中的子代理）',
-            onClick: function () { tabSt[1]('agent'); },
-          }, '子代理'),
-          h('button', {
-            type: 'button',
-            className: 'eng-cp-tab' + (tab === 'main' ? ' on' : ''),
-            title: '主对话的压缩记录',
-            onClick: function () { tabSt[1]('main'); },
-          }, '主对话')));
-
-      var sumBar = (D.err || !shown.length) ? null : h('div', { className: 'eng-cp-sum' },
-        h('span', { className: 'eng-cp-sum-i' }, '压缩 ', h('b', null, String(shown.length)), ' 次'),
-        h('span', { className: 'eng-cp-sum-i' }, '保住数值 ', h('b', null, String(sumNums)), ' 条'),
-        sumRestored > 0
-          ? h('span', { className: 'eng-cp-sum-i' }, '自动补回 ', h('b', null, String(sumRestored)), ' 条')
-          : null,
-        h('span', { className: 'eng-cp-sum-i' }, '省下 ', h('b', null, String(sumSaved)), ' 字符'));
-
-      if (D.err) {
-        return h('div', { className: 'eng-cp' }, cap,
-          h('div', { className: 'eng-cp-empty' }, '读取失败：' + D.err));
-      }
-      if (!all.length) {
-        // 空态的三种真实原因必须分开说，否则用户永远在猜：
-        //   ① engine 为空 → 压缩引擎没加载（preset 那行没解析到 / 包没装）；
-        //   ② engine 存在但 mode=fallback → 父类没解析到，压缩被降级成空壳；
-        //   ③ engine 正常 → 只是这条会话还没到阈值。
-        //
-        // 【2026-11-16】换后端后多了一种新情况：工程模式的压缩后端已经换成
-        //   dsh-engineering-memory-guarded，它【不写旧标记文件】
-        //   （compaction_engine.json 是旧插件构造时写的）。若仍拿旧标记判空，
-        //   面板会一直红字报"引擎未加载"，而实际上新引擎好得很。
-        //   所以这里先看两代账本是否存在，再决定文案。
-        var eng = D.engine || null;
-        var th = D.threshold || null;
-        var why;
-        // ── 【判定修正 · 2026-11-08】三种空状态必须说清，别再一律报"未加载" ──
-        //   现场：磁盘上明明有 compaction_engine.json（mode:"real"），
-        //   面板却红字报"未加载"——因为前端把 engine 字段丢了（已修）。
-        //   现在把阈值也一并展示，用户能自己判断"是没到阈值"还是"真坏了"。
-        if (!eng) {
-          why = '压缩引擎未加载：没有读到 compaction_engine.json。'
-              + '请确认 preset 的 compaction 子项解析到 dsh-engineering-memory-guarded'
-              + '（旧版是 dsh-engineering-compaction），且该插件已随 DSH 重启加载过。';
-        } else if (eng.mode && eng.mode !== 'real') {
-          why = '压缩引擎已加载但处于【降级模式】（' + eng.mode + '）：'
-              + '父类 @deepseek-ai/dsh-compaction-basic 未解析到，本轮不会产生压缩记录。';
-        } else {
-          var _tv = th && typeof th.value === 'number' ? th.value : null;
-          why = '引擎已就绪（mode=real），只是【还没有压缩过】：'
-              + (_tv ? ('当前阈值 ' + Math.round(_tv / 1000) + 'K token，上下文到阈值才会自动压缩并记账。')
-                     : '等上下文使用量到阈值后会自动压缩并记账。');
-        }
-        // 新引擎的账本是「有压缩才建文件」。若 engine 标记还是旧的，
-        // 这里额外说明一句，免得用户以为面板坏了。
-        if (D.engines && typeof D.engines === 'object' && D.engines.v2 === false) {
-          why += '（当前后端 dsh-engineering-memory-guarded 采用「压缩成功才落账」的策略，'
-               + '所以历史文件在第一次压缩后才会出现，这是正常现象。）';
-        }
-        return h('div', { className: 'eng-cp' }, cap,
-          h('div', { className: 'eng-cp-empty' }, why));
-      }
-      if (!shown.length) {
-        return h('div', { className: 'eng-cp' }, cap,
-          h('div', { className: 'eng-cp-empty' },
-            tab === 'main' ? '主对话尚未压缩过' : '这个子代理尚未压缩过'));
-      }
-
-      // 每条记录渲染成一行（窄容器自动折行）；点行展开摘要正文。
-      //   openAt 记的是"哪一条被点开"，同一时刻只展开一条（避免长文本堆叠）。
-      // 宿主已按「最新在上」排好；这里直接用 ordered，不再 reverse（旧实现
-      //   reverse() 是为抵消"账本尾部是最新"的存储顺序，换后端后该假设已不成立）。
-      /** 渲染单条记录（抽成函数：分组视图与扁平视图共用同一套行样式）。 */
-      function renderRow(e, i, hideName) {
-        var nums = Number(e.l0_numbers || 0) + Number(e.l0_materials || 0);
-        var restored = Number(e.l0_restored || 0);
-        var at = Number(e.at) || 0;
-        var hhmm = '';
-        try {
-          var d = new Date(at);
-          hhmm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-        } catch (err) {}
-        var label = String(e.label || '').trim() || String(e.target || '').slice(0, 8);
-        var open = String(openAt) === String(at);
-        var excerpt = String(e.summary_excerpt || '').trim();
-        var rowCls = 'eng-cp-row' + (excerpt ? ' clickable' : '');
-        var children = [
-          h('span', { className: 'eng-cp-time', key: 't' }, hhmm),
-          // 分组视图里名字已在组头，行内不再重复（省一列宽度）
-          hideName ? null : h('span', { className: 'eng-cp-name', key: 'n' }, label),
-          h('span', { className: 'eng-cp-num', key: 'l', title: '本次保住的机械数值条数' }, 'L0 ' + nums),
-          restored > 0
-            ? h('span', { className: 'eng-cp-fix', key: 'f', title: '模型漏写、已自动补回 ' + restored + ' 条' }, '+' + restored)
-            : null,
-          h('span', { className: 'eng-cp-save', key: 's', title: '字符数 ' + (e.input_chars || 0) + ' → ' + (e.output_chars || 0) },
-            '-' + Math.max(0, Number(e.saved_chars || 0)))
-        ];
-        if (open && excerpt) children.push(h('div', { className: 'eng-cp-body', key: 'b' }, excerpt));
-        return h('div', {
-          className: rowCls,
-          key: 'cp' + i + ':' + at,
-          title: excerpt ? '点击展开/收起本次压缩摘要' : '',
-          onClick: excerpt
-            ? function (ev) {
-                try { ev.stopPropagation(); } catch (err) {}
-                setOpenAt(function (prev) { return String(prev) === String(at) ? null : at; });
-              }
-            : undefined,
-        }, children);
-      }
-
-      // ── 分组视图：子代理页且未选中具体子代理时，按子代理分块 ──────────
-      var listChildren = null;
-      if (grouped && grouped.length > 1) {
-        listChildren = [];
-        for (var gk2 = 0; gk2 < grouped.length; gk2++) {
-          (function (g) {
-            var gid = g.target;
-            var gname = String(g.label || '').trim() || g.target.slice(0, 8);
-            var isOpen = openGroup[gid] !== false;   // 默认展开
-            var head = h('div', {
-              className: 'eng-cp-group',
-              key: 'g:' + gid,
-              title: '点击折叠/展开这个子代理的压缩记录',
-              onClick: function (ev) {
-                try { ev.stopPropagation(); } catch (err) {}
-                setOpenGroup(function (prev) {
-                  var n = {}; for (var kk in prev) if (Object.prototype.hasOwnProperty.call(prev, kk)) n[kk] = prev[kk];
-                  n[gid] = !isOpen; return n;
-                });
-              },
-            },
-              h('span', { className: 'eng-cp-group-arrow' }, isOpen ? '▾' : '▸'),
-              h('span', { className: 'eng-cp-group-name' }, gname),
-              h('span', { className: 'eng-cp-group-n' }, g.items.length + ' 次'),
-              g.nums > 0 ? h('span', { className: 'eng-cp-group-meta' }, '数值 ' + g.nums) : null,
-              h('span', { className: 'eng-cp-group-meta' }, '省 ' + g.saved + ' 字符'));
-            listChildren.push(head);
-            if (isOpen) {
-              for (var ii = 0; ii < g.items.length; ii++) {
-                // 组内不再重复显示名字（组头已经写了），省一列空间
-                listChildren.push(renderRow(g.items[ii], gk2 + ':' + ii, true));
-              }
-            }
-          })(grouped[gk2]);
-        }
-      }
-
-      return h('div', { className: 'eng-cp' }, cap, sumBar,
-        h('div', { className: 'eng-cp-list', ref: boxRef },
-          listChildren || ordered.map(function (e, i) { return renderRow(e, i, false); })));
-    }
-
     /* ══════════════════════════════════════════════════════════════════════
      * 【分析运行日志】EngRunLog — 「开发者使用」页的正文
      * ══════════════════════════════════════════════════════════════════════
@@ -5914,7 +5545,14 @@ window.__ModuleLoader__.load({
       var opts = params || {};
       var query = new URLSearchParams();
       query.set('rootSessionId', String(opts.rootSessionId || ''));
-      if (opts.workflow) query.set('view', 'workflow');
+      if (opts.workflow) {
+        query.set('view', 'workflow');
+        if (opts.recall) {
+          query.set('recall', '1');
+          query.set('taskId', opts.taskId);
+          query.set('revision', String(opts.revision));
+        }
+      }
       else if (opts.download === true) query.set('download', '1');
       else query.set('limit', String(opts.limit || 300));
       return fetch('/dsh-engineering-ui/run-log?' + query.toString(), {
@@ -6237,6 +5875,7 @@ window.__ModuleLoader__.load({
       var snapshot = useState(null);
       var selection = useState(null);
       var analysisOpen = useState(true);
+      var recalled = useState(null);
       var state = snapshot[0] && snapshot[0].sid === sid ? snapshot[0] : null;
       useEffect(function () {
         if (!sid) return;
@@ -6307,6 +5946,44 @@ window.__ModuleLoader__.load({
               }))) : null));
       }
 
+      function cardGroups(stage, drawStep) {
+        var key = JSON.stringify([sid,data.taskId,data.revision,stage.recall.map(function(g){return g.count;})]);
+        var cache = recalled[0] && recalled[0].key === key ? recalled[0] : null;
+        function loadCandidates(event) {
+          if (!event.currentTarget.open || (cache && !cache.error)) return;
+          recalled[1]({key:key,loading:true});
+          loadRunLog({rootSessionId:sid, workflow:true, recall:true, taskId:data.taskId, revision:data.revision})
+            .then(function (result) { recalled[1]({key:key,groups:result.groups}); })
+            .catch(function () { recalled[1]({key:key,error:true}); });
+        }
+        var groups = cache && cache.groups || stage.recall;
+        var layers = ['基础原则','按需设计'];
+        var chosen = new Set(stage.steps.map(function (step) { return step.cardId; }));
+        if (stage.steps.some(function (step) { return layers.indexOf(step.layer)<0; })) layers.push('未记录层级');
+        var label = stage.previous ? '上版已选' : '已选';
+        return h('div', {key:key},
+          stage.note ? h('p',{className:'eng-layer-note'},stage.note) : null,
+          !stage.steps.length ? h('p',{className:'eng-layer-note'},stage.emptyText) : null,
+          layers.map(function (layer) {
+            var rows = stage.steps.filter(function (step) {
+              return layer === '未记录层级' ? !['基础原则','按需设计'].includes(step.layer) : step.layer===layer;
+            });
+            var group = groups.find(function (g) { return g.layer===layer; });
+            return h('details',{key:layer, className:'eng-layer',open:true},
+              h('summary',null,h('strong',null,layer),h('small',null,label+' '+rows.length+' 张'+(group?' · 召回 '+group.count+' 张':''))),
+              rows.length ? h('ol',{className:'eng-flow-steps','aria-label':layer+label},rows.map(drawStep))
+                : h('p',{className:'eng-layer-note'},'这一层暂无已选卡。'),
+              group && group.count ? h('details',{className:'eng-recall',onToggle:loadCandidates},
+                h('summary',null,'查看召回候选（'+group.count+' 张）'),
+                h('p',{className:'eng-layer-note'},cache && cache.loading ? '正在核对候选清单…'
+                  : group.examples.length < group.count ? '仅展示原记录保留的 '+group.examples.length+' 张样例，完整清单未能核对。'
+                  : (group.replayed ? '按当前卡包复算，数量及存档样例相符。' : '')+'召回只表示命中，可能与已选卡重叠。'),
+                h('ul',{'aria-label':layer+'召回候选'},group.examples.map(function (c) {
+                  return h('li',{key:c.id},h('strong',null,c.id+' · '+c.title),
+                    h('small',null,chosen.has(c.id)?label:c.reason || '召回候选'));
+                }))) : null);
+          }));
+      }
       var analysis = h('details', { className: 'eng-flow-section', open: analysisOpen[0],
         onToggle: function (event) { analysisOpen[1](event.currentTarget.open); } },
         h('summary', null, h('strong', null, expert && data.analysisKind !== 'project' ? '2 · 历史分析记录' : '2 · 工程设计分析'),
@@ -6315,7 +5992,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'eng-flow-content' },
           data && data.analysisError ? h('p', null, data.analysisError) : null,
           stages.length ? h('ol', { className: 'eng-flow-track' }, stages.map(function (stage) {
-            var running = stage.steps.some(function (step) { return step.status === 'active' || step.status === 'waiting'; });
+            var running = !stage.summary && stage.steps.some(function (step) { return step.status === 'active' || step.status === 'waiting'; });
             var done = stage.steps.filter(function (step) { return step.status === 'complete'; }).length;
             var stageStatus = running ? (current && current.waiting ? 'waiting' : 'active')
               : done === stage.steps.length ? 'complete' : stage.steps.some(function (step) { return step.status === 'revisit'; }) ? 'revisit'
@@ -6326,17 +6003,21 @@ window.__ModuleLoader__.load({
                 'aria-expanded': expanded, 'aria-current': running ? 'step' : undefined,
                 onClick: function () { selection[1](expanded ? null : { taskId: data.taskId, stage: stage.id }); },
               }, h('strong', null, stage.id + ' · ' + stage.title),
-              h('small', null, workflowLabels[stageStatus] + ' · ' + done + '/' + stage.steps.length)));
+              h('small', null, stage.summary || workflowLabels[stageStatus] + ' · ' + done + '/' + stage.steps.length)));
           })) : null,
           selected && data && selected.taskId === data.taskId ? stages.filter(function (stage) { return stage.id === selected.stage; }).map(function (stage) {
-            return h('ol', { key: stage.id, className: 'eng-flow-steps', 'aria-label': stage.title }, stage.steps.map(function (step) {
+            function drawStep(step) {
               return h('li', { key: step.id, 'aria-current': current && current.id === step.id ? 'step' : undefined },
-                h('span', null, step.id), h('strong', null, step.title),
+                h('span', null, step.id), h('strong', { style: { overflowWrap: 'anywhere' } }, step.title),
                 h('span', null, step.status === 'waiting' ? '等待补充' : workflowLabels[step.status]),
+                step.detail ? h('small', { className: 'eng-flow-output' }, step.detail) : null,
                 step.outputs && step.outputs.length ? h('small', { className: 'eng-flow-output' }, '产出：' + step.outputs.join('、')) : null,
                 step.procedure ? h('details', { className: 'eng-flow-procedure' }, h('summary', null, '查看操作与核对要点'),
                   h('div', { className: 'eng-md' }, engSafeMarkdown(step.procedure, 'flow-' + step.id))) : null);
-            }));
+            }
+            if (stage.id===3 && stage.recall) return cardGroups(stage,drawStep);
+            if (!stage.steps.length && stage.emptyText) return h('p', {key:stage.id,className:'eng-flow-summary'}, stage.emptyText);
+            return h('ol', { key: stage.id, className:'eng-flow-steps','aria-label':stage.title }, stage.steps.map(drawStep));
           }) : null));
 
       return h(React.Fragment, null,
@@ -6393,7 +6074,6 @@ window.__ModuleLoader__.load({
               h('div', { className: 'eng-sv-cards' },
                 // 【2026-11-28】两个栏目现在都是"先目录再面板"，描述也要如实说清
                 //   里面有几项，否则用户点进去才发现还有一层，会觉得点错了。
-                entry('daily', '日常使用', '主对话 / 子代理的压缩历史，各记各的账'),
                 entry('developer', '开发者使用', '分析运行日志与外部监控插件诊断，可下载 JSON'))),
             h(EngWorkflowProgress, { key: sid, sessionId: sid })));
       }
@@ -6406,19 +6086,6 @@ window.__ModuleLoader__.load({
       // 现在：'developer' = 目录页（卡片列表）；点进去只有【那一个】面板，
       //   顶部工具条给「← 开发者目录」，返回再选另一个。
       //   注意：两个面板仍然【同时存在】于代码里，只是不同时渲染。
-      // ── 【两级导航 · 2026-11-28】日常使用也改成「目录 → 面板」两层 ──────
-      // 用户原话：「帮我把那个"日常使用"也改成像图这种的二级标题」。
-      // 舞台：压缩历史本来就在同一个面板里用 forceTab 切「主对话 / 子代理」两条链
-      //   （见 EngCompactPage 的 tab 逻辑），只是那个切换器藏在面板内部的小按钮里。
-      // 现在把它提到目录层：目录两张卡 = 两条链，点进去就只渲染那一条，
-      //   与「开发者使用」完全同构 —— 用户不必为两个入口学两套交互。
-      var DAILY_TABS = [
-        { id: 'daily-main', title: '主对话压缩历史',
-          desc: '这份会话被压缩过几次、每次保住多少机械数值、省下多少字符' },
-        { id: 'daily-agent', title: '子代理压缩历史',
-          desc: '各建模小屋 / 分析角色各自的压缩记录，按会话分别记账' }
-      ];
-
       var DEV_TABS = [
         { id: 'dev-seven', title: '分析运行日志',
           desc: '做到第几张卡、谁在等谁、哪儿花时间、为什么停住；可下载完整 JSON' },
@@ -6430,34 +6097,6 @@ window.__ModuleLoader__.load({
         if (DEV_TABS[di].id === page) { devTab = DEV_TABS[di]; break; }
       }
 
-      // ── 日常使用 · 目录页 ──────────────────────────────────────────────
-      // 与开发者目录用【同一个】.eng-sv-devdir 容器与卡片栅格 —— 两级导航的
-      //   外观只定义一次，两个栏目就不会各长一套。
-      if (page === 'daily') {
-        return h('div', { className: 'eng-sv' },
-          h('div', { className: 'eng-sv-home eng-sv-subpage' },
-            h('header', { className: 'eng-sv-toolbar' },
-              h('button', { className: 'eng-sv-back', type: 'button', onClick: function () { go('home'); } }, '← 栏目首页'),
-              h('h1', { tabIndex: -1, ref: titleRef }, '日常使用'),
-              h('button', { className: 'eng-sv-back', type: 'button', onClick: function () { go('developer'); } },
-                '切换到开发者使用')),
-            h('section', { className: 'eng-sv-box eng-sv-devdir', 'aria-label': '日常目录' },
-              h('h2', null, '日常目录'),
-              h('div', { className: 'eng-sv-cards' },
-                DAILY_TABS.map(function (t) {
-                  return h('button', {
-                    className: 'eng-sv-card', type: 'button', key: t.id,
-                    onClick: function () { go(t.id); },
-                  },
-                    h('strong', null, t.title,
-                      h('span', { className: 'eng-sv-card-arrow', 'aria-hidden': 'true' }, '→')),
-                    h('span', { className: 'eng-sv-card-desc' }, t.desc));
-                })),
-              h('p', { className: 'eng-sv-devdir-note' },
-                '压缩只保「机械数值与材料」这类不能丢的硬信息，其余按摘要趋势保留。'
-                + '主对话与子代理各记各的账 —— 两边不会互相覆盖，也不会互相代表。'))));
-      }
-
       // ── 开发者使用 · 目录页 ────────────────────────────────────────────
       // 与首页「栏目入口」同一套卡片视觉（entry() / .eng-sv-cards），
       //   用户不用学第二套交互：看到卡片就知道"点进去还有一层"。
@@ -6467,8 +6106,8 @@ window.__ModuleLoader__.load({
             h('header', { className: 'eng-sv-toolbar' },
               h('button', { className: 'eng-sv-back', type: 'button', onClick: function () { go('home'); } }, '← 栏目首页'),
               h('h1', { tabIndex: -1, ref: titleRef }, '开发者使用'),
-              h('button', { className: 'eng-sv-back', type: 'button', onClick: function () { go('daily'); } },
-                '切换到日常使用')),
+              h('button', { className: 'eng-sv-back', type: 'button', onClick: function () { go('home'); } },
+                '← 栏目首页')),
             h('section', { className: 'eng-sv-box eng-sv-devdir', 'aria-label': '开发者目录' },
               h('h2', null, '开发者目录'),
               h('div', { className: 'eng-sv-cards' },
@@ -6487,33 +6126,15 @@ window.__ModuleLoader__.load({
                 + '面板里的「下载日志 JSON」会把当前可读的全部结构化记录导出，可直接交给 AI 排查。'))));
       }
 
-      // ── 面板页：日常子面板 / 开发者子面板，共用同一个工具条 ────────────
-      // 返回目标按层级区分：日常子面板 → 日常目录；开发者子面板 → 开发者目录。
-      //   （从子面板直接跳回首页会让用户丢掉"另一个面板还没看"这条线索。）
-      // 【2026-11-28】daily 拆成 daily-main / daily-agent 两个独立面板：
-      //   仍然复用同一个 EngCompactPage，只是用 forceTab 锁定各自的链 ——
-      //   数据源与判定口径一处不多，只是"看哪一条"由目录决定而不是面板内按钮。
-      var dailyTab = null;
-      for (var dj = 0; dj < DAILY_TABS.length; dj++) {
-        if (DAILY_TABS[dj].id === page) { dailyTab = DAILY_TABS[dj]; break; }
-      }
-      var panelTitle = page === 'dev-monitor' ? '外部监控插件（SW / COM）' : devTab ? devTab.title : (dailyTab ? dailyTab.title : '日常使用');
-      var backTo = devTab ? 'developer' : 'daily';
-      var backLabel = devTab ? '← 开发者目录' : '← 日常目录';
+      // ── 面板页：开发者子面板，共用同一个工具条 ────────────
+      // 【2026-12-22】压缩历史（原「日常使用」栏目）已随受约束压缩器一并删除，
+      //   这里只剩「开发者使用」下的两个诊断子面板。
+      var panelTitle = page === 'dev-monitor' ? '外部监控插件（SW / COM）' : devTab ? devTab.title : '开发者使用';
+      var backTo = 'developer';
+      var backLabel = '← 开发者目录';
 
       var panelBody;
-      if (page === 'daily-main') {
-        panelBody = h('section', { className: 'eng-sv-box eng-sv-history', 'aria-label': '主对话压缩历史' },
-          sid ? h(EngCompactPage, { key: 'main:' + sid, rootSessionId: sid, forceTab: 'main', sessionView: true })
-            : h('p', { className: 'eng-cp-empty', role: 'status' }, '正在识别当前会话…'));
-      } else if (page === 'daily-agent') {
-        // forceTab='agent' 时面板内部仍按左列选中的子代理过滤（selectedId）；
-        //   这里会话视图没有左列，故不传 selectedId —— 展示全部子代理链，
-        //   与旧「日常使用」的默认行为一致，不改变筛选语义。
-        panelBody = h('section', { className: 'eng-sv-box eng-sv-history', 'aria-label': '子代理压缩历史' },
-          sid ? h(EngCompactPage, { key: 'agent:' + sid, rootSessionId: sid, forceTab: 'agent', sessionView: true })
-            : h('p', { className: 'eng-cp-empty', role: 'status' }, '正在识别当前会话…'));
-      } else if (page === 'dev-seven') {
+      if (page === 'dev-seven') {
         panelBody = h('section', { className: 'eng-sv-box eng-sv-runlog', 'aria-label': '分析运行日志' },
           sid ? h(EngRunLog, { key: 'seven:' + sid, rootSessionId: sid })
             : h('p', { className: 'eng-cp-empty', role: 'status' }, '正在识别当前会话…'));
@@ -6531,22 +6152,12 @@ window.__ModuleLoader__.load({
             // 同级子面板之间直接互相跳（省一次"返回目录再点"）。
             //   日常与开发者各自成对，跳转只在【同一栏目内】——
             //   跨栏目跳会让人失去"我从哪个目录进来的"这条线索。
-            devTab
-              ? h('button', {
-                  className: 'eng-sv-back', type: 'button',
-                  onClick: function () {
-                    go(page === 'dev-seven' ? 'dev-monitor' : 'dev-seven');
-                  },
-                }, page === 'dev-seven' ? '看外部监控插件' : '看分析日志')
-              : (dailyTab
-                  ? h('button', {
-                      className: 'eng-sv-back', type: 'button',
-                      onClick: function () {
-                        go(page === 'daily-main' ? 'daily-agent' : 'daily-main');
-                      },
-                    }, page === 'daily-main' ? '看子代理压缩历史' : '看主对话压缩历史')
-                  : h('button', { className: 'eng-sv-back', type: 'button', onClick: function () { go('developer'); } },
-                      '切换到开发者使用'))),
+            h('button', {
+              className: 'eng-sv-back', type: 'button',
+              onClick: function () {
+                go(page === 'dev-seven' ? 'dev-monitor' : 'dev-seven');
+              },
+            }, page === 'dev-seven' ? '看外部监控插件' : '看分析日志')),
           panelBody));
     }
 
@@ -8437,7 +8048,7 @@ window.__ModuleLoader__.load({
         if (String(stages[si].id) === stageId) stageLabel = String(stages[si].label || stageId);
       }
       var isAll = stageId === 'all';
-      var stageChips = stages.length
+      var stageChips = e.stepRange ? h('p', { className: 'eng-cat-p' }, e.stepDescription) : stages.length
         ? h('ol', { className: 'eng-cat-stages', 'aria-label': '七阶段流程定位' }, stages.map(function (s, idx) {
             var on = isAll || stageId === String(s.id);
             return h('li', {
@@ -8451,7 +8062,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'eng-cat-stage-name' }, String(s.label || s.id)));
           }))
         : h('p', { className: 'eng-cat-p' }, '贯穿全程');
-      var flowNote = isAll
+      var flowNote = e.stepRange ? '工程设计分析' : isAll
         ? '贯穿全程 · 七阶段都参与'
         : (stageLabel ? '本项主要作用于 ' + stageLabel : '');
       var role = Array.isArray(e.role) ? e.role : (e.role ? [String(e.role)] : []);
@@ -8487,7 +8098,7 @@ window.__ModuleLoader__.load({
                   statusLabel + (e.version ? ' · v' + e.version : '')),
                 h('span', { className: 'eng-cat-tag k-' + kind }, kindLabel),
                 stageId
-                  ? h('span', { className: 'eng-cat-tag stage' }, isAll ? '贯穿全程' : '阶段：' + (stageLabel || stageId))
+                  ? h('span', { className: 'eng-cat-tag stage' }, e.stepRange || (isAll ? '贯穿全程' : '阶段：' + (stageLabel || stageId)))
                   : null)),
             e.summary ? h('p', { className: 'eng-cat-ds' }, String(e.summary)) : null)),
 
@@ -8541,6 +8152,74 @@ window.__ModuleLoader__.load({
           h('span', null, '只读目录 · 仅展示工程模式随附的插件、引擎与技能，不会安装、卸载或修改配置')));
     }
 
+    /* ══ 【2026-12-22 · 修复「工程模型插件」闪现只显示 2 项】══════════════════════
+     * 现场：点左栏「工程模型插件」先看到「共 2 项 / 插件 0 / 引擎 2 / 技能 0」，
+     *   只有「设计过程优化」「工程人设」两个内置可更改项，随后才跳成完整 24 项。
+     * 根因：EngPluginCatalog 每次挂载都从 { stage:'loading', data:null } 起步，
+     *   首帧把 ENG_CATALOG_EDIT（2 项）当成完整目录渲染并统计 KPI；fetch 回来
+     *   才补上服务端只读条目。卸载重进还会重演一次。
+     * 修法：
+     *   ① 模块级缓存完整目录快照（成功响应才写入，失败不污染）；
+     *   ② 面板挂载前就预取：apply(ctx) 启动时 + 侧栏注册时各触发一次，
+     *      并发请求复用同一个 Promise；
+     *   ③ 组件初始 state 优先取缓存快照 → 点开第一帧就是完整条目，刷新期间
+     *      保留旧快照（stage:'ready' + 后台刷新标记），不再退回 2 项；
+     *   ④ 首次尚未拿到目录（无缓存）时只列 2 个可更改项并明确标「目录读取中」，
+     *      KPI 总数 / 类型计数不把 2 项冒充成完整目录总数；
+     *   ⑤ 端点失败/未就绪的降级语义不变：两个可更改项始终可用，并给出说明条。
+     * ══════════════════════════════════════════════════════════════════════════ */
+    var engCatalogCache = { data: null, fetchedAt: 0 };
+    var engCatalogInflight = null;
+
+    /** 拉取目录（只读端点）：成功才写入模块缓存，失败不污染旧快照。 */
+    function fetchEngineeringCatalog() {
+      if (engCatalogInflight) return engCatalogInflight;
+      if (typeof fetch !== 'function') {
+        return Promise.reject(new Error('当前环境没有 fetch，无法读取插件目录'));
+      }
+      var p = fetch(ENG_CATALOG_URL, { cache: 'no-store' })
+        .then(function (r) {
+          // ⚠️ 404 必须单独说清楚：宿主半是【进程级】的，插件代码更新后
+          //   没重启 DSH 就是这个症状。若在这里直接 r.json()，会抛
+          //   "Unexpected token '<'"（404 返回的是 HTML），用户根本看不懂。
+          if (r.status === 404) {
+            var e404 = new Error('宿主未加载该端点（404）');
+            e404.code = 'HOST_NOT_RELOADED';
+            throw e404;
+          }
+          if (!r.ok) {
+            var eHttp = new Error('宿主返回 HTTP ' + r.status);
+            eHttp.code = 'HTTP_' + r.status;
+            throw eHttp;
+          }
+          return r.json();
+        })
+        .then(function (j) {
+          if (j && j.ok === true && Array.isArray(j.entries)) {
+            engCatalogCache = { data: j, fetchedAt: Date.now() };
+            return j;
+          }
+          // 宿主如实降级：绝不把「读不到」渲染成「没有插件」。
+          var eBad = new Error(String((j && (j.error || j.code)) || '插件目录不可用'));
+          eBad.code = (j && j.code) || '';
+          throw eBad;
+        })
+        .then(function (j) { engCatalogInflight = null; return j; },
+          function (err) { engCatalogInflight = null; throw err; });
+      engCatalogInflight = p;
+      return p;
+    }
+
+    /** 后台预取：不阻塞、不抛错（无 fetch 的测试环境/离线时静默失败）。 */
+    function prefetchEngineeringCatalog() {
+      try {
+        var p = fetchEngineeringCatalog();
+        if (p && typeof p.catch === 'function') p.catch(function () {});
+        return p;
+      } catch (e) { /* 预取失败不影响其他功能，点开面板时会重试并显示失败原因 */ }
+      return null;
+    }
+
     /**
      * 左栏「工程模型插件」整页（v2）。
      * hooks 必须写在任何早退分支之前（本仓库踩过两次：hook 数量跳变 →
@@ -8550,7 +8229,14 @@ window.__ModuleLoader__.load({
      *   清空搜索后仍回到用户原来选中的那条）。数据只来自只读端点。
      */
     function EngPluginCatalog(props) {
-      var st = useState({ stage: 'loading', data: null, err: '', code: '' });
+      // 初始 state 优先取模块级缓存快照：预取已完成时首帧就是完整目录；
+      //   没有缓存才是 loading（首次打开），有缓存后的刷新保留旧快照不闪回。
+      var st = useState(function () {
+        var c = engCatalogCache.data;
+        return c
+          ? { stage: 'ready', data: c, err: '', code: '', refreshing: true }
+          : { stage: 'loading', data: null, err: '', code: '', refreshing: false };
+      });
       var S = st[0];
       var setS = st[1];
       var pickSt = useState('');
@@ -8582,42 +8268,26 @@ window.__ModuleLoader__.load({
 
       useEffect(function () {
         var alive = true;
-        if (typeof fetch !== 'function') {
-          setS({ stage: 'failed', data: null, err: '当前环境没有 fetch，无法读取插件目录' });
-          return;
-        }
-        setS(function (prev) { return { stage: prev.data ? 'ready' : 'loading', data: prev.data, err: '' }; });
-        fetch(ENG_CATALOG_URL, { cache: 'no-store' })
-          .then(function (r) {
-            // ⚠️ 404 必须单独说清楚：宿主半是【进程级】的，插件代码更新后
-            //   没重启 DSH 就是这个症状。若在这里直接 r.json()，会抛
-            //   "Unexpected token '<'"（404 返回的是 HTML），用户根本看不懂。
-            if (r.status === 404) {
-              var e404 = new Error('宿主未加载该端点（404）');
-              e404.code = 'HOST_NOT_RELOADED';
-              throw e404;
-            }
-            if (!r.ok) {
-              var eHttp = new Error('宿主返回 HTTP ' + r.status);
-              eHttp.code = 'HTTP_' + r.status;
-              throw eHttp;
-            }
-            return r.json();
-          })
+        // 刷新期间保留已有快照（缓存或上次成功的数据），只把 refreshing 置真。
+        setS(function (prev) {
+          var keep = prev.data || engCatalogCache.data || null;
+          return { stage: keep ? 'ready' : 'loading', data: keep, err: '', code: '', refreshing: !!keep };
+        });
+        fetchEngineeringCatalog()
           .then(function (j) {
             if (!alive) return;
-            if (j && j.ok === true && Array.isArray(j.entries)) {
-              setS({ stage: 'ready', data: j, err: '' });
-              return;
-            }
-            // 宿主如实降级：绝不把「读不到」渲染成「没有插件」。
-            setS({ stage: 'failed', data: null, code: (j && j.code) || '',
-              err: String((j && (j.error || j.code)) || '插件目录不可用') });
+            setS({ stage: 'ready', data: j, err: '', code: '', refreshing: false });
           })
           .catch(function (err) {
             if (!alive) return;
-            setS({ stage: 'failed', data: null, code: (err && err.code) || '',
-              err: String((err && err.message) || err) });
+            var code = (err && err.code) || '';
+            var msg = String((err && err.message) || err);
+            // 有旧快照时后台刷新失败不把整页打成失败态（继续显示上次完整目录，
+            //   由刷新按钮可重试）；只有从未拿到过目录才显示失败页与降级说明。
+            setS(function (prev) {
+              if (prev.data) return { stage: 'ready', data: prev.data, err: msg, code: code, refreshing: false };
+              return { stage: 'failed', data: null, err: msg, code: code, refreshing: false };
+            });
           });
         return function () { alive = false; };
       }, [reloadSeq]);
@@ -8629,15 +8299,17 @@ window.__ModuleLoader__.load({
       var entries = ENG_CATALOG_EDIT.concat(serverEntries);
       var stages = Array.isArray(data.stages) ? data.stages : [];
       var sum = data.summary || {};
-      var counts = { all: entries.length, plugin: 0, engine: 0, skill: 0 };
-      for (var ci = 0; ci < entries.length; ci++) {
+      // 【2026-12-22】catalogReady 只认「已拿到服务端目录」。首次未拿到前，
+      //   2 个可更改项照常可用，但总数/分类计数不能把它们冒充成完整目录。
+      var catalogReady = S.stage === 'ready' && serverEntries.length > 0;
+      var counts = { all: catalogReady ? entries.length : ENG_CATALOG_EDIT.length, plugin: 0, engine: 0, skill: 0 };
+      for (var ci = 0; ci < (catalogReady ? entries.length : ENG_CATALOG_EDIT.length); ci++) {
         var ck = String(entries[ci].kind || '');
         if (Object.prototype.hasOwnProperty.call(counts, ck) && ck !== 'all') counts[ck]++;
       }
       // 服务端只统计了只读目录条目；本页总数 / 引擎数要把前面两项「可更改」设置也算上。
       var totalCount = entries.length;
       var installedCount = (Number(sum.installed) || 0) + ENG_CATALOG_EDIT.length;
-      var catalogReady = S.stage === 'ready' && serverEntries.length > 0;
       var needle = String(query == null ? '' : query).trim().toLowerCase();
       var terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
       var visible = entries.filter(function (e) {
@@ -8662,7 +8334,7 @@ window.__ModuleLoader__.load({
       }
       if (!current && ordered.length) current = ordered[0];
       var filtering = filter !== 'all' || terms.length > 0;
-      var loading = S.stage === 'loading';
+      var loading = S.stage === 'loading' || !!S.refreshing;
       var subSt = useState(false);
       var subOpen = subSt[0];
       var setSubOpen = subSt[1];
@@ -8769,7 +8441,9 @@ window.__ModuleLoader__.load({
           h('p', { className: 'eng-cat-hd-s' },
             '工程模式随附的插件、引擎与技能：看它做什么、在哪一步起作用、守哪道门。'),
           h('div', { className: 'eng-cat-hd-b', 'aria-label': '目录概览' },
-            h('span', { className: 'eng-cat-kpi total' }, '共 ', h('b', null, String(catalogReady ? totalCount : entries.length)), ' 项'),
+            catalogReady
+              ? h('span', { className: 'eng-cat-kpi total' }, '共 ', h('b', null, String(totalCount)), ' 项')
+              : h('span', { className: 'eng-cat-kpi total loading', role: 'status', 'aria-live': 'polite' }, '目录读取中…'),
             catalogReady
               ? h('span', { className: 'eng-cat-kpi installed' },
                   h('span', { className: 'eng-cat-dot installed', 'aria-hidden': true }), '已安装 ', h('b', null, String(installedCount)))
@@ -8791,8 +8465,9 @@ window.__ModuleLoader__.load({
             h('span', { className: 'eng-cat-refresh-ico' + (loading ? ' spin' : ''), 'aria-hidden': true }, h(EngCatalogIcon, { name: 'refresh', size: 14 })),
             h('span', null, loading && S.data ? '刷新中…' : '刷新'))));
 
-      /* 工具栏：只在有数据时显示。计数始终来自完整目录（不是过滤后的）。 */
-      var toolbar = entries.length
+      /* 工具栏：拿到服务端目录后才显示。计数始终来自完整目录（不是过滤后的）；
+         首次未拿到前不显示分类页签，避免把「引擎 2」误当成完整分类计数。 */
+      var toolbar = catalogReady
         ? h('div', { className: 'eng-cat-toolbar' },
             h('div', { className: 'eng-cat-tabs', role: 'group', 'aria-label': '按类型筛选' },
               ENG_CATALOG_FILTERS.map(function (f) {
@@ -8829,7 +8504,9 @@ window.__ModuleLoader__.load({
       var listHead = h('div', { className: 'eng-cat-list-head' },
         h('span', { className: 'eng-cat-list-title' }, '目录'),
         h('span', { className: 'eng-cat-list-meta', 'aria-live': 'polite' },
-          filtering ? '筛选 ' + visible.length + ' / ' + entries.length + ' 项' : entries.length + ' 项'));
+          !catalogReady
+            ? (S.stage === 'loading' || S.stage === 'ready' ? '读取中…' : '仅可更改项')
+            : (filtering ? '筛选 ' + visible.length + ' / ' + entries.length + ' 项' : entries.length + ' 项')));
       var listInner = visible.length
         ? listRows
         : h('div', { className: 'eng-cat-noresult' },
@@ -8843,7 +8520,7 @@ window.__ModuleLoader__.load({
       if (S.stage === 'loading') {
         stateBox = h('div', { className: 'eng-cat-state eng-cat-state-loading', role: 'status', 'aria-live': 'polite' },
           h('span', { className: 'eng-cat-state-ico' }, h('span', { className: 'eng-cat-spinner', 'aria-hidden': true })),
-          h('p', { className: 'eng-cat-state-title' }, S.data ? '正在刷新工程插件目录…' : '正在读取工程插件目录…'),
+          h('p', { className: 'eng-cat-state-title' }, '正在读取工程插件目录…'),
           h('p', { className: 'eng-cat-state-text' }, '从宿主读取真实安装状态与版本号，请稍候。'));
       } else if (S.stage === 'failed') {
         stateBox = h('div', { className: 'eng-cat-state eng-cat-state-error', role: 'alert' },
@@ -8862,12 +8539,14 @@ window.__ModuleLoader__.load({
           h('p', { className: 'eng-cat-state-text' }, '宿主返回了 0 条 —— 这是空目录，而不是读取失败。'));
       }
       var editableNotice = function () {
+        // 已拿到服务端目录（含后台刷新中保留的旧快照）→ 不再显示降级说明。
         if (S.stage === 'ready' && serverEntries.length > 0) return null;
+        var busy = S.stage === 'loading';
         var text = S.stage === 'failed'
           ? '只读插件目录暂时读取失败，上方「可更改」设置项仍可正常使用；点右上角「刷新」重试。'
-          : (S.stage === 'loading' ? '正在读取只读插件目录…「可更改」设置项已可用。' : '只读插件目录为空（宿主返回 0 条）；「可更改」设置项不受影响。');
-        return h('div', { className: 'eng-cat-list-note' + (S.stage === 'loading' ? ' loading' : ''), role: 'status' },
-          S.stage === 'loading' ? h('span', { className: 'eng-cat-spinner', 'aria-hidden': true }) : h(EngCatalogIcon, { name: 'layers', size: 13 }),
+          : (busy ? '正在读取只读插件目录…「可更改」设置项已可用。' : '只读插件目录为空（宿主返回 0 条）；「可更改」设置项不受影响。');
+        return h('div', { className: 'eng-cat-list-note' + (busy ? ' loading' : ''), role: 'status' },
+          busy ? h('span', { className: 'eng-cat-spinner', 'aria-hidden': true }) : h(EngCatalogIcon, { name: 'layers', size: 13 }),
           h('span', null, text));
       };
       var isEditableCurrent = !!(current && current.editable);
@@ -11547,8 +11226,12 @@ window.__ModuleLoader__.load({
       // 与「工程模式」预设解耦：这是工程模式自带插件的目录，任何会话都能看，
       //   与 _isEngineeringContext() 无关；否则非工程会话点不到它。
       var ENG_CATALOG_PANEL_ID = 'engineering-plugins';
+      // 【2026-12-22】预取完整目录：apply 启动时就后台拉一次（不阻塞、失败静默），
+      //   用户点开左栏时通常已命中缓存，首帧直接是完整 24 项而不是先闪 2 项。
+      prefetchEngineeringCatalog();
       try {
         ctx.slots.inject('main', function () {
+          prefetchEngineeringCatalog();
           return ctx.slots.register({
             name: 'main',
             key: ENG_CATALOG_PANEL_ID,
@@ -11557,6 +11240,7 @@ window.__ModuleLoader__.load({
       } catch (e) { console.error('[dsh-engineering-ui] catalog main panel', e); }
       try {
         ctx.slots.inject('sidebar.panellist', function () {
+          prefetchEngineeringCatalog();
           return ctx.slots.register({
             name: 'sidebar.panellist',
             id: ENG_CATALOG_PANEL_ID,
@@ -12336,8 +12020,8 @@ window.__ModuleLoader__.load({
     exports.engCatalogEntryGlyphName = engCatalogEntryGlyphName;
     exports.EngCatalogPanelIcon = EngCatalogPanelIcon;
     exports.ENG_CATALOG_URL = ENG_CATALOG_URL;
-    exports.EngCompactPage = EngCompactPage;
-    exports.EngCompactPanel = EngCompactPage;
+    exports.fetchEngineeringCatalog = fetchEngineeringCatalog;
+    exports.prefetchEngineeringCatalog = prefetchEngineeringCatalog;
     exports.EngSessionViewPage = EngSessionViewPage;
     // 【分析运行日志】开发者使用页正文（导出便于单测直接渲染 / 外部复用）
     exports.EngRunLog = EngRunLog;

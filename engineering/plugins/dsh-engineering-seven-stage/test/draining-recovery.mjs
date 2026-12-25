@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { install } from '../lib/index.js';
-import { createStepMemory } from '../../dsh-engineering-memory-guarded/lib/step-memory.js';
+import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
 
 // 回归（2026-12-18）：宿主子代理树处于 draining（closingRoots 已关闭本树派生准入）时，
 //   插件不得丢 active/identity/baseline，也不得把任务标成终态；lastError 要给出可操作提示。

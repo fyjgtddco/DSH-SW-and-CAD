@@ -198,7 +198,7 @@ Say ""
 # Modify only our own dependencies and bundle. Preserve all unrelated profile settings.
 function Update-EngineeringProfile([string]$Path, $Package) {
     $ui = 'dsh-engineering-ui'
-    $deps = @('dsh-engineering-compaction', 'dsh-engineering-memory-guarded', 'dsh-engineering-seven-stage')
+    $deps = @('dsh-engineering-compaction', 'dsh-engineering-context-isolation', 'dsh-engineering-seven-stage')
     if ($Register) { $deps += $ui }
     if ($null -eq $Package.dependencies) {
         $Package | Add-Member -NotePropertyName dependencies -NotePropertyValue ([pscustomobject]@{}) -Force
@@ -267,10 +267,10 @@ $UiSrc = Join-Path $Root 'engineering\plugins\dsh-engineering-ui'
 #   It does NOT go into dsh.profile.bundles: a context may hold only one
 #   ctx.compaction, so mounting it at the host layer is duplicate registration.
 $CompactSrc = Join-Path $Root 'engineering\plugins\dsh-engineering-compaction'
-# [2026-11-16] Guarded memory compaction backend. preset-engineering.patch.yml
-#   now points the compaction child at this package name instead. Same rules:
-#   files only (preset child), never a dsh.profile.bundles entry.
-$GuardSrc = Join-Path $Root 'engineering\plugins\dsh-engineering-memory-guarded'
+# [2026-12-22] The guarded compaction package was removed. Its step-memory
+#   service (engineeringStepMemory) now lives inside dsh-engineering-context-isolation
+#   (lib/step-memory.js + lib/journal.js) and is installed by that package's apply().
+$IsolationSrc = Join-Path $Root 'engineering\plugins\dsh-engineering-context-isolation'
 # [2026-11-18] Seven-stage analysis plugin (Mode 2's ONLY analysis engine).
 #   preset-engineering.patch.yml declares the row 'engineering-seven-stage' by
 #   package name; if the package is not in node_modules the row cannot resolve
@@ -312,9 +312,10 @@ if (-not (Test-Path $UiSrc)) {
         if (Test-Path $CompactSrc) {
             Copy-Tree $CompactSrc (Join-Path $nm 'dsh-engineering-compaction') ('compaction@' + $prof)
         }
-        # [2026-11-16] Guarded backend: files only, never a bundle entry.
-        if (Test-Path $GuardSrc) {
-            Copy-Tree $GuardSrc (Join-Path $nm 'dsh-engineering-memory-guarded') ('guard@' + $prof)
+        # [2026-12-22] context-isolation now also ships lib/step-memory.js + lib/journal.js
+        #   (engineeringStepMemory service) - whole package tree is copied below.
+        if (Test-Path $IsolationSrc) {
+            Copy-Tree $IsolationSrc (Join-Path $nm 'dsh-engineering-context-isolation') ('isolation@' + $prof)
         }
         # [2026-12-10] Expert-card analysis plugin (package name unchanged):
         #   files only, never a bundle. lib/index.js + lib/expert-cards.js MUST

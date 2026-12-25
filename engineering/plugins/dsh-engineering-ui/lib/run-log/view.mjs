@@ -5,9 +5,9 @@
 //   ① 下载文件名追加本地时间戳，同一任务多次导出不会互相覆盖；
 //   ② 其余逻辑与 model.mjs 的摘要口径逐字一致，不做第二套判定。
 // 本文件只读：不写会话、不调工具、不发网络请求（请求由宿主传入的 load 发出）。
-// 【2026-12-10 · 七阶段下线】角色只剩：主对话 / 执行子代理 / 设计。
+// 保留历史任务的角色标签。
 const roles = {
-  root:'主对话',worker:'执行子代理',planner:'工程总控',programmer:'编程助手',design:'设计工程师',
+  root:'主对话',worker:'执行子代理',planner:'工程总控',coding:'Coding · SW 初版',math:'Math · 工程计算',programmer:'编程助手',design:'设计工程师',
   analyst:'分析师',review:'系统工程师',knowledge:'资料核验',unknown:'身份未确认',
 };
 const kinds = {

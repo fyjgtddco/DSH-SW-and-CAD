@@ -1,0 +1,19 @@
+{
+  "name": "dsh-engineering-context-isolation",
+  "version": "0.2.0",
+  "description": "金鱼记忆 · 工程分析子代理按步骤隔离模型上下文（同时提供步骤记忆服务 engineeringStepMemory）",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./step-memory": "./lib/step-memory.js",
+    "./journal": "./lib/journal.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/",
+    "STEP-MEMORY.md"
+  ],
+  "engines": { "node": ">=22" }
+}

@@ -99,7 +99,7 @@ print("\n=== ④ 阈值口径：必须是用户指定的 200K（1M × 0.2）==="
 import re as _re
 with open(PRESET, encoding='utf-8') as f:
     txt = f.read()
-start = txt.find('- id: compaction-engineering')
+start = txt.find('- id: compaction-basic')
 tail = txt[start:]
 end = tail.find('- id: command-compact')
 block = (tail[:end] if end > 0 else tail)

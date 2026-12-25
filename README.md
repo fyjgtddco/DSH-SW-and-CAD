@@ -616,18 +616,17 @@ DSH-SW-and-CAD-main/
 │   └── plugins/
 │       ├── dsh-engineering-ui/   # UI 插件
 │       │   ├── lib/index.js      # Host 半（HTTP 路由 / 提问桥接 / 防线签名）
-│       │   ├── lib/client.js     # 浏览器半（三栏工作区 + 压缩历史页）
+│       │   ├── lib/client.js     # 浏览器半（三栏工作区 + 工程模型插件目录）
 │       │   ├── lib/defense-sign.js   # HMAC 凭据签名
 │       │   ├── lib/job-wait-guard.js # ★ job_output 长等待守卫（防"卡死"，见下）
 │       │   ├── preset-engineering.patch.yml  # ★ 运行时真正加载的人设
 │       │   ├── lib/webots.js     # ★ Webots 只读宿主门（归属校验 + 4 条路由）
 │       │   └── test/             # 插件测试
-│       ├── dsh-engineering-memory-guarded/  # ★ 当前压缩后端（受约束记忆压缩）
-│       │   ├── lib/guarded.js        # 引擎：确定性快照 / 审核 / 断点恢复
-│       │   ├── lib/guarded-memory.js # 会话日志 + 尺寸依赖图 + SHA-256
-│       │   ├── lib/guarded-audit.js  # 独立审核插件
-│       │   ├── lib/ledger.js         # 压缩历史账本（UI 数据源）
-│       │   └── test/                 # 28 个用例
+│       ├── dsh-engineering-context-isolation/  # ★ 金鱼记忆（按步骤隔离上下文）+ 步骤记忆服务
+│       │   ├── lib/index.js          # 金鱼记忆：covers / expectWake；apply() 一并安装步骤记忆
+│       │   ├── lib/step-memory.js    # engineeringStepMemory：按步骤隔离 / 准入 / 工具守卫（原受约束压缩包迁入）
+│       │   ├── lib/journal.js        # 按会话持久化步骤状态（.engineering-compaction-v2 格式兼容）
+│       │   └── test/                 # 步骤记忆单测 + 金鱼记忆宿主冒烟
 │       ├── dsh-engineering-seven-stage/  # ★ 专家卡分析插件（Mode 2 唯一分析引擎）
 │       │   ├── lib/index.js      # 宿主接线：状态目录 / 工作流 / 生命周期
 │       │   ├── lib/expert-cards.js # 工具 engineering_analysis_step（卡库 / 求解 / 审核）
@@ -708,48 +707,23 @@ python -m venv $env:USERPROFILE\.dsh\engineering-webots\venv
 `fake` / `fixture` / `synthetic` / 静态校验 / 空接触 **都不等于物理 PASS**；
 `OUTCOME_UNKNOWN` **禁止重发动作**。详见 [engineering/docs/webots-mcp/](engineering/docs/webots-mcp/)。
 
-## 🧠 工程记忆：受约束压缩（只在本模式生效）
+## 🧠 工程记忆：官方压缩 + 步骤记忆（只在本模式生效）
 
-> 2026-11-16 接入。工程模式的压缩后端换成 **`dsh-engineering-memory-guarded`**，
-> 上一代 `dsh-engineering-compaction` 源码保留可回退，但**同一上下文只能挂一个**——
-> 两个都挂会被 loader 拒绝（重复注册 `ctx.compaction`）。
+> 2026-12-22 更新：**「受约束记忆压缩」已整体删除**（`dsh-engineering-memory-guarded`
+> 及其审核插件、账本、工具 `engineering_memory_request`、系统提示词段、UI 压缩历史面板与
+> 账本路由、`memory_gate.py` 记忆契约）。工程模式的 `compaction` 组换回官方
+> **`@deepseek-ai/dsh-compaction-basic`**，仍保留显式阈值配置（`thresholdRatio: 0.2` /
+> `headroomTokens: 8000` / `maxTokens: 16000` / `retainRatio: 0.16` / `modelPolicies`），
+> 200K 触发口径不变。
 
-| | 上一代 | 现在 |
-|---|---|---|
-| 摘要由谁写 | LLM 分层摘要 + L0 数值强制回填 | **插件自己算**（确定性快照），模型没有写摘要的入口 |
-| 记住什么 | 大量机械数值 | 活动尺寸约束 + **依赖图** + 用户原文页 |
-| 改尺寸 | 只是数字变了 | 上游一改，**全部下游派生值级联撤下** |
-| 能不能验 | 不能 | 提交要过**独立审核**，发给模型前再验哈希 |
-| 崩溃恢复 | 无 | 有（`pending` + `agent.previous.json`） |
-
-**只有本模式生效**：它是 preset 的 `compaction` 子项，标准/极简模式读的是它们自己的
-`compaction-basic`；本包的 `cordis.patch.yml` 保持 `- insert: []`，也**不进** profile bundles。
-
-### 用户怎么登记尺寸
-
-```
-!尺寸 shaft.diameter = 20 mm           ← 明确登记
-请把 shaft.diameter 改为 24 mm。        ← 同等效力
-我要换尺寸                              ← 只表达意图：工具暂停，等补全 ID/值/单位
-!继续原尺寸                             ← 收回变更
-```
-
-模型只有一个只读工具 `engineering_memory_request`（`read` / `correct` / `derive` / `invalidate`），
-且 `correct` **必须有用户原文佐证**。用户给定的约束，模型改不动（`MEMORY_USER_CONSTRAINT_PROTECTED`）。
-
-### 压缩历史（图一 / 图二的黄圈）
-
-| 位置 | 内容 |
+| | 说明 |
 |---|---|
-| **主子代理各自的链** | 左列选中哪个子代理，右列「压缩历史」就切到哪条链（`target === 会话 id`） |
-| **主对话的链** | 「会话视图 → 工程模式」页签里的那一页（`target === root`） |
-| **顺序** | **最新在最上面**；旧记录不删除、只被刷下去 |
-| **数据源** | v2 账本 `compaction_history_v2.jsonl` + v1 旧账本，UI **合并**后倒序展示 |
+| 压缩后端 | `@deepseek-ai/dsh-compaction-basic`（官方），只在工程模式 preset 的 `compaction` 子组里生效，标准/极简模式互不相干 |
+| 步骤记忆 | `engineeringStepMemory` 服务已并入 **`dsh-engineering-context-isolation`（金鱼记忆）** 包：`apply(ctx)` 一并安装并提供，七阶段专家卡与金鱼记忆通过 preset 的 `isolate` 标签 `dsh-engineering-step-memory` 共享同一实例 |
+| 持久化 | 步骤状态仍写入 `<sessionDir>/.engineering-compaction-v2/<digest>/agent.json`，与拆分前格式完全兼容，已有会话不丢 |
+| 已移除 | `dsh-engineering-memory-guarded` 整包、`memory-contract.js`、`memory_gate.py`、`/compaction-history` 与 `/page-table` 路由、右列「压缩历史」页签、会话视图「日常使用」栏目 |
 
-> 💡 换后端**不会**让历史变空白：宿主侧同时读两份账本。
-> 新后端采用「压缩成功才落账」，所以新账本文件在第一次压缩后才会出现 —— 这是正常的。
-
-详见 [engineering/plugins/dsh-engineering-memory-guarded/README.md](engineering/plugins/dsh-engineering-memory-guarded/README.md)。
+> 说明：`dsh-engineering-compaction`（上一代分层压缩 L0–L3）源码仍保留作历史对照，但同样不再被 preset 引用，也不参与运行时。
 
 ## 🩹 防"卡死"：`job_output` 长等待守卫
 
@@ -894,7 +868,7 @@ python "<根>\tools\mode_gate.py" sw-monitor status
 | **门卫执行** | 新增 `com_gate.py`；白名单操作 `sketch/circle/rectangle/line/end_sketch/extrude/cut/gear/helix_gear`；实际 COM 对象留在门卫启动的独立进程 |
 | **提交即保存** | `com-build` 返回 running 只代表入场；成功返回 `state:saved, closed:true, documents:0, pid, sha256` |
 | **保存后才上看板** | 门卫保存 → 核对文件 → 确认关档，才写零件看板并交接 FIFO |
-| **记忆契约** | `memory_gate.py` / `page_contract.py` / `pages_manifest.json`：四档摘要（full/compressed/structured/pointer）+ 磁盘检查点 + 脏页检测 |
+| **记忆契约** | ~~`memory_gate.py`~~ 已随受约束压缩器删除（2026-12-22）；`page_contract.py` / `pages_manifest.json` 仍由外部监控器 `sw_monitor` 使用，`workflow_gate.py gate-summary --fidelity` 的保真视图已内联 |
 | **审计与重放** | `POST /v1/audit`（`next_since_rev` 翻页）+ `trace_replay.py`（只记哈希，不记正文） |
 | **超时回收** | 默认 45 分钟（`--com-timeout`），只针对提交后实际运行的作业；超时先停 worker 再回收进程句柄 |
 
@@ -932,6 +906,7 @@ python "<根>\tools\mode_gate.py" sw-monitor status
 
 | 提交 / 日期 | 说明 |
 |-------------|------|
+| 2026-12-22 | **删除「受约束记忆压缩」+ 修复「工程模型插件」目录闪现**。`dsh-engineering-memory-guarded` 整包（guarded.js / guarded-audit.js / guarded-memory.js / ledger.js）、`memory-contract.js`、`memory_gate.py`、UI 压缩历史面板与 `/compaction-history` `/page-table` 路由全部删除；`compaction` 组换回官方 `dsh-compaction-basic`（阈值配置不变）；步骤记忆（`step-memory.js` / `journal.js`）并入金鱼记忆包 `dsh-engineering-context-isolation`，由它在 `apply()` 里一并安装并提供，继续服务七阶段专家卡与金鱼记忆。工程模型插件目录增加模块级缓存与预取，点击后首帧即显示完整目录，不再先闪 2 个可更改项 |
 | 2026-12-10 | **七阶段 → 专家卡（删引擎，只留一条分析路径）**。门禁第 3 步曾同时给出七阶段与专家卡两条路径，模型两边都试。现在七阶段引擎整体删除：`lib/flow.js`（250K 状态机）、`lib/steps.json`（63 小步）、`lib/delivery.js`、`tools/seven_stage_gate.py`、4 个 e2e 用例与全部 `fixes-*seven-stage*.md` 一并移除；工具 `engineering_seven_stage` 不再注册。分析只剩 `engineering_analysis_step`（专家卡）：开工审核 → 逐卡求解 → 人工审核 → `register-design`。读闸改名为 `expert_stage_gate.py`，只认 `dsh-expert-cards@1` 侧车；门禁拒绝码统一为 `EXPERT_HANDOFF_REQUIRED` / `EXPERT_DESIGN_CHANGED` / `EXPERT_ANALYSIS_PENDING`。工作台把「2 · 七阶段设计分析」改为「2 · 专家卡设计分析」，开发者页的「七阶段运行日志」改为「分析运行日志」。UI 插件 315 项用例、Python 回归与插件 e2e 全绿。 |
 | 2026-11-16 | **压缩后端换代：受约束记忆压缩**（`dsh-engineering-memory-guarded`）。摘要不再交给模型，改由插件按尺寸依赖图确定性生成；派生值必须声明 parents，上游一改级联撤下；提交过独立审核 + 发模型前验哈希；断点可恢复。**压缩历史双账本合并**（v1 旧 + v2 新），最新在最上面、旧记录不消失，主子代理各自成链。新包 28 项用例全绿；同步脚本新增依赖声明自动补齐（实测过"文件到位但 package.json 没声明 → 整个工程预设加载失败"的静默缺口） |
 | 2026-11-12 | **外部监控器接管 SW 使用权**（进程内锁整体删除 ~700 行）+ **总理子代理整体删除** + 后台等待任务（`job_id`）+ 逐零件看板换数据源 + 交付总闸改问 `verify-task`。回归 72/72、插件 37 文件、monitor 自检 5/5 |

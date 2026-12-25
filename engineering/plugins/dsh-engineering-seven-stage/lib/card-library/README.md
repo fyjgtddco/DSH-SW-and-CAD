@@ -1,11 +1,26 @@
 # 两层专家卡与工程分析
 
-只用于新建的 analysisKind=project、routingVersion=2、libraryVersion=1 任务。1.1 总控提交 parameters.profile，主对话核对需求并用 ask_user_question 取回执。2.1 开始检索，按条件签发所需整卡。只执行当前已核规则。旧任务不补发新卡。
+正式工程从 2.1 召回卡片。总控提交 parameters.profile，主对话核对范围并用 ask_user_question 取回执。插件按条件签发整卡。工程进度第 3 栏分层展示已签发卡与召回候选，独立复核与人工审核在第 4 栏。历史任务保留旧记录。
 
-- 分类索引查找顺序：环境变量 DSH_CARD_INDEX_DIR 指定目录 → 桌面「机械设计专家卡_7781张_重新分类/数据与核对」（ChatGPT 重新分类版，全卡 7781 张、关系 19097 条、前置关系 5017 条、暂停 99 张）→ 桌面旧名「机械设计专家卡_7781张_分类与依赖/数据与核对」（旧版，关系 19095 条、前置 5015 条、暂停 73 张）→ 本插件随包分发的只读副本 `lib/card-library/data/`（`全卡.jsonl`、`关系.jsonl`、`复核线索.json`、`验证报告.json`）。每套数据按各自 SHA-256 与统计口径校验，GitHub 分发到任何机器都无需作者本机桌面路径。原文默认 `Z:/可`，可用 DSH_CARD_SOURCE_DIR 指定。两者只读。四份索引校验通过后进程内复用。更新后须重新核对摘要、适用规则和原文边界，再重载插件。
-- 企标分类（企业卡）查找顺序：DSH_CARD_STANDARD_DIR → 桌面「机械设计专家卡_7781张_重新分类/数据与核对/标准与企标.jsonl」→ 旧目录「机械设计专家卡_7781张_标准与企标分类/七卷专家卡_标准与企标分类.jsonl」→ 插件 `lib/card-library/data/标准与企标.jsonl`。
-- 7,781 张都可召回。当前仅核定齿轮轴毂样例的 13 处边界，其中 12 张用于设计推理，A01-C11 只作参考。召回分数和卡片内容都无审批权。未校订的卡不能作为任务主动签发。通用工程仍由总控按已有机制编排。
+- 分类索引和卡片原文读取工程模式首次启动时下载的 dsh-sw-and-cad-card。核对四份索引的 SHA-256 和统计，再核对逐卡正文版本。
+- 7,781 张都可召回。保留原先 21 张的核定规则，A01-C11 只作参考。重新分类版中另有 6,090 份单段正文通过机械边界校验。校验覆盖卡号、来源位置、单段完整性和正文摘要，不代表已逐条复核技术结论或现行性。旧版卡包继续沿用原规则。
+- 新任务的总控在 route 按机构、功能或失效模式调用 search_cards（terms、page）。通过 read_cards（ids 每批最多四个）取整卡和前置证据。提交同名 design 题时填 cardReview，scope 引用真实需求或回执，quote 引用正文，why 和 exclusionCheck 说明适用原因及排除检查。需要的前置在 dependencies 登记实际字段，条件前置未触发时在 skip 按卡号写理由。仅补自编题时要说明没有匹配专卡的原因。工程标准限制和企业卡确认仍单独核对。
+- 更新卡包后先复核索引及格式，再在隔离副本运行 node tools/build-card-digests.mjs 生成逐卡正文校验.json，核对新增、移除与勘误后再交付。运行时不生成或更新校验清单。
 - 角色提示词.json 的共用段与岗位段组合使用。原卡边界.json 的结束行包含在正文内，单行勘正另传。不能把目录或整卷发进工作包。
-- 每个专家卡设计题交回 bindings[输出名]，part 对应零件 id 或 assembly，location、meaning、datum、condition 分别说明部位、含义、基准与工况。source 原样取自 evidenceKey 对应的真人 text 输入，sourceVersion 要能在其中找到。值与单位由程序从 parameters 归一化提取。模型不得自填签核状态。
+- 每个专家卡设计题交回 bindings[输出名]，part 对应零件 id 或 assembly，location、meaning、datum、condition 分别说明部位、含义、基准与工况。2.1 只澄清影响选卡的范围。设计值用 derivation 写推导，calculations 留存代入与校核，插件绑定计算档案和卡片版本。已有外部记录才用 source、sourceVersion、evidenceKey。交接尺寸的 basis 指向已归档的 卡号.输出名。值与单位由程序从 parameters 归一化提取。模型不得自填签核状态。
 - 状态中的 parameterBindings 经独立复核和当前版真人签核，在建模登记读取时导出 parameter_bindings。程序校验身份、证据指向与版本一致性，图纸内容和真实可制造性仍需工程审查。
-- 在桌面源码插件目录执行 node test/card-routing.mjs 与 node test/card-host.mjs。回放用临时任务、模拟代理和回执，不启动真实 DSH 或 SolidWorks。
+- 在桌面源码插件目录执行 node test/bug-008-parameter-choices.test.mjs --installed 测试安装版。源码目录已安装卡包时可直接运行 node test/card-routing.mjs 与 node test/card-host.mjs。回放用临时任务、模拟代理和回执，不启动真实 DSH 或 SolidWorks。
+
+## 新任务的范围追问与五项复核
+
+在 2.1 先确认任务范围，再按实际用途追问安装、接触、转动、负载、精度和验收限制。一次最多三问，复用带主对话回执的回答。keywordGroups 按问题记录检索词，不能拿候选命中量证明整机覆盖。
+
+实体建模路线需提交 modelParts，每项含 id、to、datum、shape 和 dimensions（尺寸名映射到题号.输出名）。shape 可取 box、cylinder、tube、sphere、custom。未通向尺寸的专家卡或专项题必须接入 modelChecks，每项含 part、basis 和 criterion。cardPlan.requiredChecks 各键需要相应的 scopeKey。严禁把不需要的题挂上假校核。程序只检查尺寸出处、装配关系与字段依赖，物理正确性仍须独立审查。
+
+终审通过前在 parameters.cardAudit 逐项填写相关性、完整性、必要性、专业性、组合合理性。每项独立引用实际题号说明依据，不能认可空缺的专业资料、制造工艺、公差或干涉验证。无法支持的地方退回对应题。模拟回执不代表真人签核。
+
+## 纯程序选卡回放
+
+在有重新分类版卡包的插件目录运行 `node tools/select-cards.mjs --out 选卡.json "输入一" "输入二"`。只执行 scopePlan、decide 和两层召回，不调用模型、不补用户条件、不修改任务，输出文件须为新路径。selected 为当前能派的设计决定，missing 为应问的范围，reviewTopics 为后续专项核对。layers.candidates 是剔除已处理项后的检索命中量，包含不可执行的线索，按层列前十。未完成设计或签核。运行 `node test/catalog-selection.mjs` 检查选排规则。
+
+专业场景由 fields.js 提供范围问题和检索词，不直接授予卡号。coverage 只描述初选。specialtyChecks 的每个 subject 都要用 search_cards 检索该词或 terms 中的词，可合批。parameters.specialtyReviews 每项提交 subject、problemId 和不少于十二字的 reason，关联已审读的补卡或包含对应检索词的自编设计题。没有合适专卡时另填 noMatchReason。校验只能检查记录和对应关系，实际工程适用性仍须独立核实。

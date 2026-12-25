@@ -64,7 +64,7 @@ export const CATALOG = [
     summary: '确认设计前提后，总控按项目需要编排求解和复核。',
     role: [
       '总控核对功能、工况、约束和验收，主对话收取真人答复。',
-      '编程助手计算，设计工程师推荐方案，分析师按需比较，系统工程师独立复核。',
+      'Design 选卡后查漏，Math 计算，Coding 按已归档尺寸编写 SW 初版，Systems 在 4.1 独立终审。',
       '人工批准的当前版本才可登记建模规格。',
     ],
     where: '工程模式 → 工程流程及运行日志。',
@@ -74,43 +74,26 @@ export const CATALOG = [
     docs: 'skills/mode-selection/SKILL.md',
   },
   {
-    id: 'memory-guarded',
+    id: 'context-isolation',
     kind: 'plugin',
-    name: '受约束记忆压缩',
-    pkg: 'dsh-engineering-memory-guarded',
-    repo: 'plugins/dsh-engineering-memory-guarded',
-    install: { under: 'profile', rel: 'node_modules/dsh-engineering-memory-guarded' },
-    summary: '压缩上下文时不许丢机械数值：尺寸依赖图 + 审核提交 + 断点恢复。',
+    name: '金鱼记忆',
+    pkg: 'dsh-engineering-context-isolation',
+    repo: 'plugins/dsh-engineering-context-isolation',
+    install: { under: 'profile', rel: 'node_modules/dsh-engineering-context-isolation' },
+    summary: '同一子代理每换一步，就从当前任务包开始。上一步的对话不会带入。',
     role: [
-      '长任务一定会触发上下文压缩。默认压缩器会把「Φ40×120，45 钢，调质」压成一句话，尺寸就没了。',
-      '这个压缩器维护一张尺寸依赖图：派生尺寸登记 parents，上游一改就级联撤下。',
-      '每次压缩提交前重新读回已落盘的会话核对真实替换事件，过不了审核就不提交。',
-      '断点可恢复：agent.previous.json + pending 重做，压缩失败不会让任务从头再来。',
+      '从 2.1 编排到最后一张 3.x 专家卡，每项任务单独建立模型上下文。',
+      '同一步可以继续追问、补充输入或重试。切换步骤后，模型看不到旧对话、摘要和工具记录。',
+      '工程设计分析负责下发任务和必要依赖、接收结果及总结。原会话记录仍可查看。',
+      '同时提供步骤记忆服务 engineeringStepMemory（步骤状态持久化、准入与工具守卫），供七阶段专家卡与本插件共用。',
     ],
-    where: '「工程模型插件」→ 引擎与工具链 → 设计过程优化（可更改）；运行日志的压缩历史（compaction_history_v2.jsonl）。',
-    stage: 'all',
-    gate: '记忆契约（memory_gate.py compaction-prep 的保真红线）',
-    entry: 'preset 行：- id: compaction-engineering',
-    docs: 'plugins/dsh-engineering-memory-guarded/STEP-MEMORY.md',
-  },
-  {
-    id: 'compaction-l0l3',
-    kind: 'plugin',
-    name: '分层压缩 L0–L3',
-    pkg: 'dsh-engineering-compaction',
-    repo: 'plugins/dsh-engineering-compaction',
-    install: { under: 'profile', rel: 'node_modules/dsh-engineering-compaction' },
-    summary: '上一代压缩后端：按 L0–L3 分层，机械数值零丢失。',
-    role: [
-      '把会话切成 L0（原始）/L1（摘要）/L2（要点）/L3（结论）四层，越往下越省 token。',
-      '与「受约束记忆压缩」是**同一个位置的两代实现**：preset 里只能有一个 ctx.compaction。',
-      '现在由 memory-guarded 接替；它作为回退路径保留，换后端不会让压缩历史面板变空。',
-    ],
-    where: '「工程模型插件」→ 设计过程优化（可更改，间接）；压缩历史面板（两代账本合并展示）。',
-    stage: 'all',
-    gate: '—',
-    entry: 'preset 行：- id: compaction-engineering（当前指向 memory-guarded）',
-    docs: 'plugins/dsh-engineering-compaction/README.md',
+    where: '工程模型插件 → 运行时插件 → 金鱼记忆',
+    stage: 'route',
+    stepRange: '2.1 至最后一个 3.x',
+    stepDescription: '从 2.1 总控编排开始，覆盖每个 2.x 求解任务和对应的 3.x 专家卡。',
+    gate: '仅限分析子代理。主对话、开工审核、最终复核和建模不启用金鱼记忆。',
+    entry: 'engineeringContextIsolation',
+    docs: null,
   },
   {
     id: 'engineering-ui',
@@ -123,7 +106,7 @@ export const CATALOG = [
     role: [
       '子代理三栏工作区（主对话 / 频道列表 / 实时工作区），右侧接管官方子代理页。',
       '会话页签「工程模式」：工程流程、日常使用、开发者使用（运行日志 + 诊断日志）。',
-      '零件进度看板、压缩历史、连接区、工程环境检查、模型自动接管 —— 都在设置页与面板里。',
+      '零件进度看板、运行日志、连接区、工程环境检查、模型自动接管 —— 都在设置页与面板里。',
       '同时是宿主半：所有 /dsh-engineering-ui/* 端点（门禁、连接、防线签名、日志）都由它注册。',
     ],
     where: '左栏面板入口；会话页签「工程模式」；设置 → 工程模式；右列子代理工作区。',
@@ -501,6 +484,9 @@ export function resolveCatalog({ fs, path, packageRoot, dshHome, profileDir, rep
     let installPath = null;
     if (entry.install && entry.install.under === 'profile' && profileDir) {
       installPath = join(profileDir, entry.install.rel);
+      // npm 组合包把运行时插件放在自己的 engineering/plugins 下。
+      const bundled = join(profileDir, 'node_modules', 'dsh-sw-and-cad', 'engineering', entry.repo);
+      if (entry.kind === 'plugin' && !exists(installPath) && exists(join(bundled, 'package.json'))) installPath = bundled;
     } else if (entry.install && entry.install.under === 'dshHome' && dshHome) {
       installPath = join(dshHome, entry.install.rel);
     }

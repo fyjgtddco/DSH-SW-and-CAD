@@ -280,14 +280,13 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
     // ── 【2026-12-18 子代理面板控制】+1(subagent-control) = 45 ────────────
     //   /subagent-control 是右侧工程模式子代理面板的「停止当前子代理 / 直接发消息」控制口，
     //   与 /run-control 同级：POST + 同源 Origin + 自定义请求头校验。
-    assert.equal(h.routes.size, 46, '路由数量应为 46，包含首次启动弹窗端点');
+    // 【2026-12-22】压缩历史（/compaction-history）与记忆契约页面表（/page-table）随受约束压缩器删除：46 - 2 = 44。
+    assert.equal(h.routes.size, 44, '路由数量应为 44，包含首次启动弹窗端点');
     // ── 清单必须与 lib/index.js 的 ctx.webServer.register 一一对应 ──────
     // 漏写一条 → 路由存在但没被这条断言保护；多写一条 → 直接失败。
     for (const p of [
       '/dsh-engineering-ui/agents', '/dsh-engineering-ui/log',
       '/dsh-engineering-ui/parts-board',
-      '/dsh-engineering-ui/compaction-history',
-      '/dsh-engineering-ui/page-table',
       '/dsh-engineering-ui/ask', '/dsh-engineering-ui/ask-child',
       '/dsh-engineering-ui/pending-child', '/dsh-engineering-ui/result-child',
       '/dsh-engineering-ui/answer', '/dsh-engineering-ui/verify-subagent',
@@ -329,8 +328,6 @@ test('全部 HTTP 路由与守卫钩子注册，且可完整卸载', () => {
     assert.equal(new Set([
       '/dsh-engineering-ui/agents', '/dsh-engineering-ui/log',
       '/dsh-engineering-ui/parts-board',
-      '/dsh-engineering-ui/compaction-history',
-      '/dsh-engineering-ui/page-table',
       '/dsh-engineering-ui/ask', '/dsh-engineering-ui/ask-child',
       '/dsh-engineering-ui/pending-child', '/dsh-engineering-ui/result-child',
       '/dsh-engineering-ui/answer', '/dsh-engineering-ui/verify-subagent',

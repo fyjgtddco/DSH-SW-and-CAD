@@ -71,7 +71,7 @@ function routeHandler(routePath) {
 test('① 路由处理器不得使用同步子进程（会冻住整个宿主）', () => {
   const ROUTES = [
     '/parts-board', '/env-check', '/env-prompt', '/settings',
-    '/conn-probe', '/conn-launch', '/compaction-history',
+    '/conn-probe', '/conn-launch',
   ];
   for (const route of ROUTES) {
     const seg = routeHandler(route);

@@ -55,10 +55,10 @@ $UI_SRC    = Join-Path $Root "engineering\plugins\$UI_NAME"
 #   cannot resolve and the whole engineering preset fails to load.
 $COMPACT_NAME = 'dsh-engineering-compaction'
 $COMPACT_SRC  = Join-Path $Root "engineering\plugins\$COMPACT_NAME"
-# [2026-11-16] Guarded memory compaction backend (replaces $COMPACT_NAME in the
-#   preset's compaction group). It is still a preset child only, never a bundle.
-$GUARD_NAME   = 'dsh-engineering-memory-guarded'
-$GUARD_SRC    = Join-Path $Root "engineering\plugins\$GUARD_NAME"
+# [2026-12-22] The guarded compaction package was removed; step memory now
+#   ships inside dsh-engineering-context-isolation (lib/step-memory.js).
+$ISOLATION_NAME = 'dsh-engineering-context-isolation'
+$ISOLATION_SRC = Join-Path $Root "engineering\plugins\$ISOLATION_NAME"
 # [2026-11-18] Seven-stage analysis plugin -- Mode 2's ONLY analysis engine.
 #   The preset declares the row 'engineering-seven-stage' by package name, so the
 #   files must be on disk next to the UI plugin. lib/index.js + lib/expert-cards.js
@@ -148,7 +148,7 @@ foreach ($prof in $targets) {
     #   The engine never enters dsh.profile.bundles (a context may hold only one
     #   ctx.compaction); it exists only as a preset child. We just make sure the
     #   files are on disk so the preset row resolves by package name.
-    foreach ($pair in @(@{ n = $UI_NAME; s = $UI_SRC }, @{ n = $COMPACT_NAME; s = $COMPACT_SRC }, @{ n = $GUARD_NAME; s = $GUARD_SRC }, @{ n = $SEVEN_NAME; s = $SEVEN_SRC })) {
+    foreach ($pair in @(@{ n = $UI_NAME; s = $UI_SRC }, @{ n = $COMPACT_NAME; s = $COMPACT_SRC }, @{ n = $ISOLATION_NAME; s = $ISOLATION_SRC }, @{ n = $SEVEN_NAME; s = $SEVEN_SRC })) {
         if (-not (Test-Path $pair.s)) { Say ("  [skip] " + $pair.n + " (source missing)"); continue }
         $dst = Join-Path $NodeModules $pair.n
         if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
@@ -186,7 +186,7 @@ foreach ($prof in $targets) {
     #   preset row resolves by package name. Neither goes into dsh.profile.bundles
     #   (a context may hold only one ctx.compaction; they are preset children).
     $deps[$COMPACT_NAME] = ('file:./node_modules/' + $COMPACT_NAME)
-    $deps[$GUARD_NAME]   = ('file:./node_modules/' + $GUARD_NAME)
+        $deps[$ISOLATION_NAME] = ('file:./node_modules/' + $ISOLATION_NAME)
     # [2026-11-18] seven-stage: dependency only, never a bundle entry
     #   (it registers ctx.tools + guards; mounting it at host layer would leak
     #    its tool gate into every preset).
@@ -222,10 +222,10 @@ foreach ($prof in $targets) {
         @{ n = 'cordis.patch.yml'; p = $ProfilePatch },
         @{ n = ('node_modules\' + $UI_NAME + '\package.json'); p = (Join-Path $NodeModules ($UI_NAME + '\package.json')) },
         @{ n = ('node_modules\' + $UI_NAME + '\preset-engineering.patch.yml'); p = (Join-Path $NodeModules ($UI_NAME + '\preset-engineering.patch.yml')) },
-        # [2026-11-16] the preset's compaction child resolves by this package name;
-        #   if it is missing the whole engineering preset fails to load.
-        @{ n = ('node_modules\' + $GUARD_NAME + '\package.json'); p = (Join-Path $NodeModules ($GUARD_NAME + '\package.json')) },
-        @{ n = ('node_modules\' + $GUARD_NAME + '\lib\guarded.js'); p = (Join-Path $NodeModules ($GUARD_NAME + '\lib\guarded.js')) },
+        # [2026-12-22] step memory now lives inside context-isolation (lib/step-memory.js).
+        @{ n = ('node_modules\' + $ISOLATION_NAME + '\lib\step-memory.js'); p = (Join-Path $NodeModules ($ISOLATION_NAME + '\lib\step-memory.js')) },
+        @{ n = ('node_modules\' + $ISOLATION_NAME + '\lib\journal.js'); p = (Join-Path $NodeModules ($ISOLATION_NAME + '\lib\journal.js')) },
+        @{ n = ('node_modules\' + $ISOLATION_NAME + '\lib\index.js'); p = (Join-Path $NodeModules ($ISOLATION_NAME + '\lib\index.js')) },
         # [2026-12-10] expert cards: the entry must exist, otherwise the preset row
         #   cannot mount and engineering mode disappears. steps.json / flow.js are
         #   gone with the seven-stage engine -- do NOT re-add them to this list.

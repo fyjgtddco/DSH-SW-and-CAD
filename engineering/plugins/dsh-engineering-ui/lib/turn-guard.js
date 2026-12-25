@@ -9,7 +9,6 @@
  * 本模块只做判定，不做副作用（不 steer、不写盘、不起进程）：
  *   · A1  [WAITING] 终态的客观证据（不是"模型说在等"就信）
  *   · A11 总计子代理（analyst）身份判定，用于选对守卫文案
- *   · A14 由会话 contextWindow 推出的压缩阈值（×0.7，带下限）
  *   · B1  未 settle 后台 job 的提示文案
  *
  * 任何读取失败一律返回"没有证据"/null，让调用方走【保守】分支：
@@ -22,67 +21,21 @@ import path from 'node:path';
 /** 「在等」的证据窗口：房间近 5 分钟内必须有过心跳/报告变化才算还没死。 */
 export const WAIT_EVIDENCE_WINDOW_MS = 5 * 60 * 1000;
 
-/**
- * A14：阈值 = contextWindow × 该比例。
- *
- * ── 【2026-11-12 修复】0.7 → 0.2（用户指定 200K 阈值）──────────────────
- * 这里曾硬编码 0.7，而 preset-engineering.patch.yml 几经调整（0.7→0.8→0.2）。
- * 两处不一致的直接后果：面板/日志按旧值算，宿主按新值压 ——
- * 用户看面板会以为"阈值不对"，这本身就是"以为压缩没生效"的来源之一。
- *
- * 现在用户明确要求「改成 200k 压缩，不要 800k」：
- *   当前路由 marvis/buddy 的 contextWindow = 1,000,000，
- *   200000 / 1000000 = 0.2。
- * ⚠️ 这是【按窗口比例】而非绝对 token：换 200K 窗口的 provider 时会变成 40K。
- *   若将来固定走小窗口模型，应改用 modelPolicies 按模型单独设阈值。
- */
-export const COMPACTION_THRESHOLD_RATIO = (() => {
-  try {
-    const v = Number(process.env.DSH_ENG_COMPACTION_RATIO);
-    if (Number.isFinite(v) && v > 0 && v < 1) return v;
-  } catch (e) {}
-  return 0.2;
-})();
-/** 官方 @deepseek-ai/dsh-compaction-basic 的默认阈值比例（用于面板标注来源）。 */
-export const COMPACTION_THRESHOLD_RATIO_OFFICIAL = 0.8;
-/** A14：下限。小窗口（32K/64K）若按比例算会过频压缩，压到 60K 以下没有意义。 */
-export const COMPACTION_THRESHOLD_FLOOR = 60000;
-/** A14：取不到 contextWindow 时沿用原值（历史上就是 ~100K），并打日志。 */
-export const COMPACTION_THRESHOLD_FALLBACK = 100000;
+// ══════════════════════════════════════════════════════════════════════════
+//  A11 · 总计子代理（analyst）身份 —— 守卫必须先判角色再选文案
+// ══════════════════════════════════════════════════════════════════════════
+// 现场（2026-11-07 会话 · 总计子代理 `d921be74`）：
+//   `:497`/`:517` 守卫对它说"你是【建模/专项子代理】…请调 sw_bridge/room-report"，
+//   而它已经完成 10/10 阶段、任务书明写"禁调 sw_bridge" → 空转 5 步、53 秒后才收工。
+// 根因：守卫只有"主对话/子代理"两套文案，analyst 被算进了建模小屋。
+// 身份来源（唯一权威）：mode2_flow.py analyst-bind 写进 mode2_plan.json 的
+//   `plan.analyst.session_id`（见 mode2_flow.py:1263-1334）。
+// 诊断位置：mode2_plan.json 与 mode_state 同目录层级 —— 优先 workflow_state.work_dir，
+//   其次 toolsDir 本身、toolsDir/load_cases（mode2_flow._plan_dir 的默认落点）。
+// 取不到 → 返回 {sessionId:null}，调用方【保守回退】建模小屋文案（宁可发错，
+//   也不能因为读不到状态就不再拦）。
 
-/**
- * 【2026-11-12 修复】工程模式 preset 里 compaction 那一段的**实际配置**。
- *
- * 为什么要把它写在这里：面板要显示"真实生效的阈值"，就必须知道
- *   headroomTokens 与 thresholdRatio 到底是多少。以前面板只按 0.7 硬算，
- *   而 preset 又自己改过 0.48→0.8，两边永远对不上。
- * 这里给出与 `preset-engineering.patch.yml` 中
- *   `compaction-engineering.config` **逐字一致**的值；
- * 改 preset 时必须同步改这里（下面有测试守着）。
- *
- * ⚠️ 特别注意 `headroomTokens` 的双重身份（这是 11-08 那批压缩失败的真因）：
- *   宿主 dsh-compaction-basic/lib/index.js:63-64
- *     const headroomTokens = config.headroomTokens ?? 65536;
- *     const maxTokens = config.maxTokens ?? headroomTokens;
- *   → 没显式配 maxTokens 时，**headroomTokens 同时就是摘要器的输出上限**。
- *   11-08 把它从 48000 降到 8000，摘要 maxTokens 跟着变 8000，
- *   而 prompt.js 要求逐行抄写几千个 F/M 编号 → 必然截断 → 54 次 empty-stream。
- *   所以现在 preset 里显式加了 maxTokens，切断这层联动。
- */
-export const ENG_COMPACTION_CONFIG = {
-  // 【2026-11-12 用户指定】阈值 200K：1M 窗口 × 0.2 = 200000。
-  thresholdRatio: 0.2,
-  headroomTokens: 8000,
-  /** 摘要器输出上限：显式钉住，不再跟着 headroom 走。
-   *  16000 而非 48000：当前路由 buddy 的 maxTokens=128000，
-   *  摘要请求 = chunkChars 输入 + maxTokens 输出，必须留足余量。 */
-  maxTokens: 16000,
-  /** 单段字符预算（分段摘要时每段多少字符）。 */
-  chunkChars: 36000,
-  retainRatio: 0.16,
-};
-
-/** 只认【独占一行】的标记（前后仅允许空白），与文档契约一致。 */
+/** mode2_plan.json 的候选路径（按权威性排序，去重）。 */
 export function hasStandaloneMarker(text, marker) {
   if (!text || !marker) return false;
   for (const line of String(text).split(/\r?\n/)) {
@@ -101,176 +54,6 @@ export function readJsonSafe(p) {
   }
 }
 
-// ══════════════════════════════════════════════════════════════════════════
-//  A14 · 压缩阈值来自【会话自己的 contextWindow】，不是写死 100K
-// ══════════════════════════════════════════════════════════════════════════
-// 现场（2026-11-07 会话）：6 次压缩触发点 99,838–100,025 token，
-//   而 `:224` 明确记着 `{"type":"request/context", "contextWindow":200000}`。
-//   也就是说窗口只用了 50% 就开始压缩 —— 每次压缩都要重写整段摘要、
-//   丢掉细节，直接导致"压缩后重复读同一文件""补丁丢失重写第 4 版"。
-// 修法：阈值 = contextWindow × 0.7；低于 60K 时抬到 60K（防小窗口过频压缩）。
-// 取不到 contextWindow → 回退 100000（历史行为），并把 source 标成 fallback，
-//   调用方负责打日志；绝不因为"读不到"就崩或改变其它行为。
-
-/**
- * 从会话事件里取最近一次 request/context 的 contextWindow。
- * 真实日志形状（test/log/session.v4.jsonl:14 / :224）：
- *   {"type":"request/context","seq":222,"data":{"provider":"trae","model":"…","contextWindow":200000}}
- * 另外兼容 header.contextWindow / data.context_window 等写法。
- */
-export function latestContextWindow(events, header) {
-  try {
-    const evs = Array.isArray(events) ? events : [];
-    for (let i = evs.length - 1; i >= 0; i--) {
-      const ev = evs[i];
-      if (!ev || ev.type !== 'request/context') continue;
-      const d = ev.data || {};
-      const cw = d.contextWindow ?? d.context_window ?? (d.context && d.context.contextWindow);
-      const n = Number(cw);
-      if (Number.isFinite(n) && n > 0) return Math.floor(n);
-    }
-    const hc = header && (header.contextWindow ?? header.context_window);
-    const hn = Number(hc);
-    if (Number.isFinite(hn) && hn > 0) return Math.floor(hn);
-  } catch (e) {}
-  return null;
-}
-
-/**
- * 【BUG-A14 修复·补】复刻 compaction-basic 的真实阈值公式，并指出【是哪一项在压】。
- *
- * 宿主源码（@deepseek-ai/dsh-compaction-basic/lib/index.js:124-147 resolveCompactSpec）：
- *     const messageBudgetTokens  = contextWindow - reservedCompletionTokens;
- *     const pressureBudgetTokens = messageBudgetTokens - policy.headroomTokens;
- *     const thresholdTokens = Math.floor(Math.min(
- *         contextWindow * policy.thresholdRatio,   // ← 比例项
- *         pressureBudgetTokens));                  // ← 预算项
- * 其中 reservedCompletionTokens(header, defaultMaxTokens)
- *     = header.config.maxTokens ?? defaultMaxTokens ?? 0        （同文件:757-759）
- *
- * ⚠️ 这就是本节最要紧的发现：**只调 thresholdRatio 是不够的**。
- *   200K 窗口、headroomTokens=48000、reserved 记为 65536 时：
- *     比例项 = 140000，预算项 = 200000-65536-48000 = 86464 → 实际阈值 86464，
- *     被【预算项】压住，比原来的 ~100K 还低 —— 越改越糟。
- *   而 reserved 实际取的是适配器给的 maxTokens（deepseek 适配器默认 256K，
- *     会直接导致 messageBudget <= 0 抛 TargetPressureConfigError），
- *     所以这一项【必须按真实取值算，不能凭猜】。
- *
- * 本函数只做"算 + 说明"，不改宿主配置（宿主的 config 在构造时 deepFreeze，
- *   运行期改不动）。它的价值是：让"实际生效阈值是多少、被谁压住"第一次可观测。
- *
- * @returns {{limitRatioTokens:number, limitBudgetTokens:number,
- *            limiter:'ratio'|'budget'|'window', threshold:number}}
- */
-export function explainCompactionLimit(contextWindow, ratio, headroomTokens, reservedTokens) {
-  const cw = Number(contextWindow);
-  // ── 【2026-11-12 修复】三个参数缺省时取【工程模式真实配置】，不再各回各的默认
-  // 旧实现：ratio 缺省回 COMPACTION_THRESHOLD_RATIO（0.7），headroom 缺省回 0，
-  //   reserved 缺省回 0 —— 三者叠加后算出来的 limiter 和阈值都跟宿主不一致。
-  //   实测（减速器任务复盘）：宿主实际 threshold=800000/limiter=ratio，
-  //   而面板按旧默认算出 700000，且 reserved 恒 0 让 limiter 永远算 ratio。
-  const r = Number.isFinite(Number(ratio)) && Number(ratio) > 0
-    ? Number(ratio) : COMPACTION_THRESHOLD_RATIO;
-  const head = Number.isFinite(Number(headroomTokens))
-    ? Math.max(0, Number(headroomTokens))
-    : ENG_COMPACTION_CONFIG.headroomTokens;
-  const res = Number.isFinite(Number(reservedTokens))
-    ? Math.max(0, Number(reservedTokens))
-    : 0;
-  if (!Number.isFinite(cw) || cw <= 0) {
-    return { limitRatioTokens: null, limitBudgetTokens: null, limiter: 'window', threshold: null };
-  }
-  const limitRatioTokens = Math.floor(cw * r);
-  const limitBudgetTokens = Math.floor(cw - res - head);
-  if (limitBudgetTokens <= 0) {
-    // 预算项为负 → 宿主会抛 TargetPressureConfigError（压缩彻底不工作）。
-    // 如实标出来，别让它看起来只是"阈值偏低"。
-    return {
-      limitRatioTokens, limitBudgetTokens, limiter: 'budget',
-      threshold: null,
-      error: 'pressure-budget-exhausted',
-      message: ('预算项为负（窗口 %d − reserved %d − headroom %d）：'
-                + '宿主会抛 TargetPressureConfigError，压缩不会工作。'
-                + '请调小 headroom 或换更大窗口的模型。' % (cw, res, head)),
-    };
-  }
-  const limiter = limitBudgetTokens < limitRatioTokens ? 'budget' : 'ratio';
-  return {
-    limitRatioTokens,
-    limitBudgetTokens,
-    limiter,
-    threshold: Math.floor(Math.min(limitRatioTokens, limitBudgetTokens)),
-    ratio: r,
-    headroomTokens: head,
-    reservedTokens: res,
-  };
-}
-
-/**
- * 解析压缩触发阈值。
- * @returns {{threshold:number, contextWindow:number|null, source:'contextWindow'|'floor'|'fallback', ratio:number}}
- */
-export function resolveCompactionThreshold(contextWindow) {
-  const cw = Number(contextWindow);
-  if (!Number.isFinite(cw) || cw <= 0) {
-    return {
-      threshold: COMPACTION_THRESHOLD_FALLBACK,
-      contextWindow: null,
-      source: 'fallback',
-      ratio: COMPACTION_THRESHOLD_RATIO,
-      exceedsWindow: false,
-    };
-  }
-  const cwInt = Math.floor(cw);
-  const scaled = Math.floor(cw * COMPACTION_THRESHOLD_RATIO);
-  if (scaled < COMPACTION_THRESHOLD_FLOOR) {
-    // ⚠️ 下限是"防止小窗口过频压缩"，但窗口本身比下限还小时，
-    //   这个阈值就【永远达不到】—— 压缩变成死配置，上下文会一路涨到
-    //   CONTEXT_WINDOW_EXCEEDED。所以必须把这种退化情形如实标出来
-    //   （exceedsWindow），让面板/日志能一眼看见，而不是静默地"配了个不生效的值"。
-    return {
-      threshold: COMPACTION_THRESHOLD_FLOOR,
-      contextWindow: cwInt,
-      source: 'floor',
-      ratio: COMPACTION_THRESHOLD_RATIO,
-      exceedsWindow: COMPACTION_THRESHOLD_FLOOR >= cwInt,
-    };
-  }
-  return {
-    threshold: scaled,
-    contextWindow: cwInt,
-    source: 'contextWindow',
-    ratio: COMPACTION_THRESHOLD_RATIO,
-    exceedsWindow: false,
-    // ── 【2026-11-12】附带真实 limiter 明细，面板可直接展示"为什么是这个值"
-    limit: explainCompactionLimit(cwInt, COMPACTION_THRESHOLD_RATIO,
-                                  ENG_COMPACTION_CONFIG.headroomTokens, 0),
-    // ⚠️ 摘要器输出上限：若与头寸联动（未显式配 maxTokens）会被压到 headroom 大小，
-    //   prompt 要求逐行抄写几千条编号时必然截断 → empty-stream。
-    summaryMaxTokens: ENG_COMPACTION_CONFIG.maxTokens,
-    summaryMaxTokensNote: ('摘要器输出上限 = %d（已显式配置，不再跟随 headroomTokens=%d）。'
-                           + '未显式配置时宿主会让它等于 headroom，'
-                           + '11-08 那批 empty-stream 就是这么来的。')
-      .replace('%d', String(ENG_COMPACTION_CONFIG.maxTokens))
-      .replace('%d', String(ENG_COMPACTION_CONFIG.headroomTokens)),
-  };
-}
-
-// ══════════════════════════════════════════════════════════════════════════
-//  A11 · 总计子代理（analyst）身份 —— 守卫必须先判角色再选文案
-// ══════════════════════════════════════════════════════════════════════════
-// 现场（2026-11-07 会话 · 总计子代理 `d921be74`）：
-//   `:497`/`:517` 守卫对它说"你是【建模/专项子代理】…请调 sw_bridge/room-report"，
-//   而它已经完成 10/10 阶段、任务书明写"禁调 sw_bridge" → 空转 5 步、53 秒后才收工。
-// 根因：守卫只有"主对话/子代理"两套文案，analyst 被算进了建模小屋。
-// 身份来源（唯一权威）：mode2_flow.py analyst-bind 写进 mode2_plan.json 的
-//   `plan.analyst.session_id`（见 mode2_flow.py:1263-1334）。
-// 诊断位置：mode2_plan.json 与 mode_state 同目录层级 —— 优先 workflow_state.work_dir，
-//   其次 toolsDir 本身、toolsDir/load_cases（mode2_flow._plan_dir 的默认落点）。
-// 取不到 → 返回 {sessionId:null}，调用方【保守回退】建模小屋文案（宁可发错，
-//   也不能因为读不到状态就不再拦）。
-
-/** mode2_plan.json 的候选路径（按权威性排序，去重）。 */
 export function planPathCandidates(toolsDir, workflowState) {
   const out = [];
   const push = (p) => { try { if (p && out.indexOf(p) < 0) out.push(p); } catch (e) {} };

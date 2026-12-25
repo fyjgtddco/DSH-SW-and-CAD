@@ -22,7 +22,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { install } from '../lib/index.js';
-import { createStepMemory } from '../../dsh-engineering-memory-guarded/lib/step-memory.js';
+import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'dsh-bug003-support-limit-'));
 try {
@@ -184,16 +184,8 @@ try {
   assert.equal(good.phase, 'closing');
   st = await turn(design);
   s = state();
-  assert.equal(st.phase,'blocked');
-  assert.equal(st.question.stage,'cad');
-  assert.equal(st.active,undefined);
-  const answers={use:'模拟空运行',load:'0 N',space:'桌面安装 300 mm',acceptance:'末端误差 5 mm',
-    cad_dimensions:'安装板宽 250 mm',cad_datum:'底面中心',cad_fit:'H7/g6',cad_material:'铝 6061',
-    cad_source:'测试图纸 TEST-01 V1',cad_links:'L1 150 mm，L2 150 mm',cad_offsets:'同轴 0 mm',
-    cad_limits:'零位 0°，限位 ±45°',cad_reach:'基座半径 300 mm'};
-  assert.deepEqual(st.question.items.map(i=>i.key).sort(),Object.keys(answers).sort());
-  st=await call(root,'capture',{messageId:record(st.question.items,answers)});
-  assert.equal(st.active.cardId, 'dsh-cad-handoff', '补齐参数后应进入 CAD 交接题: ' + JSON.stringify(st).slice(0, 300));
+  assert.equal(st.question,undefined);
+  assert.equal(st.active.cardId,'dsh-cad-handoff');
   assert.equal(st.baselineVersion, '3');
   assert.equal(s.results.fit?.parameters?.width?.value, 250, '成功结果写入 results');
 

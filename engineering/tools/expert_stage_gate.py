@@ -171,7 +171,7 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
         frozen = state["baseline"]["frozen"]
         routed = state.get("routingVersion") == 2
         owner = state["workers"]["planner"] if routed else reviewer
-        records = [(initial, "baseline", "1.1", owner), (final, "final-review", "3.1", reviewer)]
+        records = [(initial, "baseline", "2.1" if state.get("scopeFirst") else "1.1", owner), (final, "final-review", "4.1" if state.get("scopeFirst") else "3.1", reviewer)]
         if routed:
             if (len(set(state["workers"].values())) != len(state["workers"])
                     or final["parameters"]["approvedVersion"] != handoff
@@ -184,6 +184,30 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                     or _handoff_mismatch(state, handoff)):
                 return denied("总控路线、岗位身份或独立复核与签核版本不一致。", code="PROJECT_ROUTE_STALE")
             records.append((state["route"], "route", "2.1", owner))
+            if state.get("fourRoles"):
+                audit = state["designAudit"]
+                math = state.get("mathResults", {})
+                coding = state.get("coding", [])
+                scripts = [d for r in coding for d in r["parameters"]["scripts"]]
+                numeric = {c["id"]: {f["key"] for f in c["outputs"] if f["unit"] not in ("text", "yes-no")}
+                           for c in state["cards"] if c["role"] == "design" and c["id"] != "dsh-cad-handoff"}
+                if (handoff.get("designAudit") != audit["parameters"] or audit["parameters"]["verdict"] != "pass"
+                        or audit["parameters"]["route"] != handoff["route"]
+                        or handoff.get("mathResults") != [r["parameters"] for r in math.values()]
+                        or {k for k, fields in numeric.items() if fields} != set(math)
+                        or len(scripts) != len(handoff["cadSpec"]["parts"])
+                        or {d["part"] for d in scripts} != {p["id"] for p in handoff["cadSpec"]["parts"]}
+                        or handoff.get("drafts") != {d["part"]: d for d in scripts}):
+                    return denied("岗位记录与复核版本不一致。", code="PROJECT_REVIEW_STALE")
+                records.append((audit, "dsh-design-audit", "2.1", state["workers"]["design"]))
+                for target, calc in math.items():
+                    values = calc["parameters"]["values"]
+                    if (calc["parameters"]["target"] != target or set(values) != numeric[target]
+                            or any(v != state["results"][target]["parameters"][k] for k, v in values.items())):
+                        return denied("Math 数值无法追溯到交付参数。", code="PROJECT_REVIEW_STALE")
+                    records.append((calc, "dsh-math", calc["identity"]["stepId"], state["workers"]["math"]))
+                for batch in coding:
+                    records.append((batch, "dsh-coding", batch["identity"]["stepId"], state["workers"]["coding"]))
             if state.get("libraryVersion"):
                 selection = state["route"]["parameters"]
                 store = Path(os.environ.get("DSH_CARD_STORE_DIR") or Path.home() / ".dsh" / "engineering-ui" / "expert-cards")
@@ -235,7 +259,7 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
             identity = row["identity"]
             if (row["worker"] != expected_worker or identity["taskId"] != task_id
                     or identity["cardId"] != card_id or identity["stepId"] != step_id
-                    or (step_id == "3.1" and identity["baselineVersion"] != state["baselineVersion"])):
+                    or (card_id == "final-review" and identity["baselineVersion"] != state["baselineVersion"])):
                 return denied("独立复核的会话或步骤不符。", code="PROJECT_REVIEW_STALE")
             for name in ("result", "calculations"):
                 proof = row["receipt"][name]
@@ -290,11 +314,17 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
             if not row.get("boundParameters") or set(row["boundParameters"]) != set(row["parameters"]):
                 return denied("缺少零件参数回填。", code="CARD_BINDING_REQUIRED")
             for key, binding in row["boundParameters"].items():
-                if (binding["identity"] != row["identity"] or not binding["receipt"]["messageId"]
+                evidence = binding["receipt"]
+                if evidence.get("kind") == "calculation":
+                    valid = (evidence["sha256"] == row["receipt"]["calculations"]["sha256"]
+                             and binding["sourceVersion"] == selected_card["sha256"] and bool(binding["source"]))
+                else:
+                    valid = evidence.get("messageId") and any(
+                        source.get("source") == evidence and source["value"] == binding["source"]
+                        for source in state["baseline"]["inputs"].values())
+                if (binding["identity"] != row["identity"] or not valid
                         or binding["value"] != row["parameters"][key]["value"]
-                        or binding["unit"] != row["parameters"][key]["unit"]
-                        or not any(source.get("source") == binding["receipt"] and source["value"] == binding["source"]
-                                   for source in state["baseline"]["inputs"].values())):
+                        or binding["unit"] != row["parameters"][key]["unit"]):
                     return denied("参数与已审输入版本不符。", code="CARD_BINDING_STALE")
                 bindings.append(binding)
         if bindings != handoff.get("parameterBindings", []):
@@ -357,6 +387,8 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
               "analyst_session_id": state["workers"]["design"], "rooms": handoff["rooms"],
               "rationale": "按人工批准的工程分析结果分配建模零件", "scope": state["baseline"]["depth"],
               "design_inputs": state["baseline"]["inputs"], "cad_spec": cad}
+    if handoff.get("drafts"):
+        result["drafts"] = handoff["drafts"]
     if bindings:
         result["parameter_bindings"] = [dict(b, status="当前版本已签核") for b in bindings]
     if include_records:

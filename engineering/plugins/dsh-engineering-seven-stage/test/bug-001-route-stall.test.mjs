@@ -20,7 +20,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { install } from '../lib/index.js';
-import { createStepMemory } from '../../dsh-engineering-memory-guarded/lib/step-memory.js';
+import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
 import { routePlan } from '../lib/project-plan.js';
 
 // ── A. routePlan 纯函数：错误码不变，新增 hint 指明具体字段 ───────────────────────
@@ -201,25 +201,38 @@ import { routePlan } from '../lib/project-plan.js';
     assert.equal(state().abandonRetries, 2, '再次中断应再次唤醒并累计次数');
     // 正常回到 running 且未中断时，status 不得重复唤醒
     hooks.get('agent/status')?.({ agent: planner, status: 'running' });
+    planner.status = 'running';
     const before = steered.filter(x => x.id === plannerId).length;
     await call(root, 'status');
     assert.equal(steered.filter(x => x.id === plannerId).length, before, 'worker 正常 running 时不得重复唤醒');
-    // 超过上限（3 次）后不再唤醒，写入可操作的 lastError 交回主对话
+    // 超过上限（3 次）后不再把坏会话永久锁死：自动退役并改派全新干净 worker 接替同一 identity/packet
+    // （2026-12-24 修复：旧实现写完 WORKER_TURN_ABORTED 就 return，active 非空导致 dispatch 永远静默返回）。
     for (let i = 0; i < 3; i++) { hooks.get('agent/status')?.({ agent: planner, status: 'idle' }); await call(root, 'status'); }
     s = state();
-    assert.match(s.lastError || '', /WORKER_TURN_ABORTED/, '超限后应写 WORKER_TURN_ABORTED 交回主对话');
-    assert.equal(s.abandonRetries, 3, '自动唤醒不超过上限 3 次');
-    assert.equal(spawned.length, 1, '全程不新开 worker');
+    assert.equal(s.abandonRetries, undefined, '自动唤醒不超过上限 3 次：超限后不再累计，改为改派干净 worker');
+    assert.equal(s.lastError, undefined, '自动换人后不把 WORKER_TURN_ABORTED 常驻为阻断性 lastError');
+    assert.equal(s.lastRecovery?.reason, 'WORKER_TURN_ABORTED', 'lastRecovery 保留超限原因供诊断');
+    assert.equal(s.lastRecovery?.attempts, 3, '记录达到上限时的唤醒次数');
+    assert.equal(spawned.length, 2, '超限后应改派一个全新干净 planner worker（原 worker + 新 worker）');
+    assert.notEqual(s.workers.planner, plannerId, 'workers.planner 应指向新 worker');
+    assert.equal(s.active.worker, s.workers.planner, 'active.worker 与新 worker 一致');
+    assert.equal(s.active.identity.stepId, '2.1', 'identity/packet 不变');
+    const successor = agents.get(s.workers.planner);
+    assert.ok(successor, '新 worker 已在线');
+    const notice = await call(root, 'status');
+    assert.equal(notice.phase, 'solving');
+    assert.equal(notice.lastRecovery?.reason, 'WORKER_TURN_ABORTED', 'status 透出最近一次自动恢复诊断');
     console.log('D. aborted-turn auto-resume (same worker, bounded) passed');
 
     // ── E. 正常提交路径不受影响：成功的 route 提交清除 lastReject/abandonRetries ──
-    hooks.get('agent/status')?.({ agent: planner, status: 'running' });
+    // 新 worker 接替后由它提交合法 route。
+    hooks.get('agent/status')?.({ agent: successor, status: 'running' });
     const traj = { id: 'trajPlan', role: 'design', problem: '定义归一化演示轨迹', method: '比较关节空间插值',
       inputs: [], outputs: [{ key: 'trajectoryForm', unit: 'text' }],
       dependencies: [{ cardId: 'armDesign', field: 'configType', unit: 'text' }],
       checks: [{ id: 'trajectoryFeasible', criterion: '关键点在 [0,1] 内' }] };
     const exclusion = { cardId: 'dsh-cad-handoff', decision: '整卡排除制造级 CAD 交接', reason: '仅交付归一化运动学演示' };
-    const good = await call(planner, 'submit', payload({ problems: [traj, armDesign], cardDecisions: { excluded: [exclusion] } }), routeId);
+    const good = await call(successor, 'submit', payload({ problems: [traj, armDesign], cardDecisions: { excluded: [exclusion] } }), routeId);
     assert.equal(good.ok, true, '修正后的合法 route 提交应成功: ' + JSON.stringify(good).slice(0, 300));
     assert.equal(good.phase, 'closing');
     s = state();

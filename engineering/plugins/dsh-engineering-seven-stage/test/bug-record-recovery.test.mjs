@@ -21,7 +21,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { install, resolvePaths } from '../lib/index.js';
-import { createStepMemory } from '../../dsh-engineering-memory-guarded/lib/step-memory.js';
+import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'dsh-bug-record-'));
 try {

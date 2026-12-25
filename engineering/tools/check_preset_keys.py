@@ -46,8 +46,12 @@ HOST_ALLOWED_KEYS = {
     'modelPolicies', 'auto',
 }
 
-#: compaction-engineering 之外、同属 compaction group 的其它子项（各有自己的 schema）
+#: compaction-basic 之外、同属 compaction group 的其它子项（各有自己的 schema）
 OTHER_COMPONENT_IDS = {'command-compact', 'tool-result-pruner'}
+
+#: 2026-12-22：受约束记忆压缩器已删除，工程模式的压缩子项换回官方 compaction-basic。
+#: 该行是唯一被校验配置键的压缩器（id 用官方默认名 compaction-basic）。
+TARGET_COMPONENT_ID = 'compaction-basic'
 
 
 def find_preset(custom=None):
@@ -68,7 +72,7 @@ def find_preset(custom=None):
 
 
 def extract_config_keys(lines, start_idx):
-    """从 compaction-engineering 的 config: 之后，取出缩进配置键（跳过注释）。"""
+    """从 compaction-basic 的 config: 之后，取出缩进配置键（跳过注释）。"""
     keys = []
     base_indent = None
     for i in range(start_idx, len(lines)):
@@ -110,14 +114,14 @@ def main():
     with open(path, encoding='utf-8') as f:
         lines = f.read().splitlines()
 
-    # 定位 - id: compaction-engineering
+    # 定位 - id: compaction-basic
     target = None
     for i, line in enumerate(lines):
-        if re.match(r'^\s*-\s+id:\s*compaction-engineering\s*$', line):
+        if re.match(r'^\s*-\s+id:\s*' + re.escape(TARGET_COMPONENT_ID) + r'\s*$', line):
             target = i
             break
     if target is None:
-        print('[FAIL] preset 里找不到 `- id: compaction-engineering`')
+        print('[FAIL] preset 里找不到 `- id: ' + TARGET_COMPONENT_ID + '`')
         return 1
 
     # 再找到它下面的 config:
@@ -127,12 +131,12 @@ def main():
             cfg_at = i + 1
             break
     if cfg_at is None:
-        print('[FAIL] compaction-engineering 下没有 config:')
+        print('[FAIL] ' + TARGET_COMPONENT_ID + ' 下没有 config:')
         return 1
 
     pairs = extract_config_keys(lines, cfg_at)
     if not pairs:
-        print('[FAIL] compaction-engineering 的 config 是空的')
+        print('[FAIL] ' + TARGET_COMPONENT_ID + ' 的 config 是空的')
         return 1
 
     bad = []

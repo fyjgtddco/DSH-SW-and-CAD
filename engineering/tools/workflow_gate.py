@@ -1247,6 +1247,9 @@ def _reset_mode_rooms():
 #   · 一律【不杀活着的子代理】；force 仅由用户显式要求时使用。
 def _residue_check(auto_clean=False, force=False):
     """调用 mode_gate.py residue-check，返回其 JSON 结果（失败时给降级结果）。"""
+    if not os.path.exists(MODE_GATE_PATH):
+        return {"ok": False, "error": "mode_gate.py 缺失：%s" % MODE_GATE_PATH,
+                "has_residue": False, "alive": [], "counts": {}}
     args = [sys.executable, MODE_GATE_PATH, "residue-check"]
     if auto_clean:
         args.append("--clean")
@@ -1257,7 +1260,13 @@ def _residue_check(auto_clean=False, force=False):
         out = _sp.run(args, capture_output=True, text=True, encoding="utf-8",
                       timeout=30,
                       creationflags=0x08000000 if sys.platform == "win32" else 0)
-        return json.loads(out.stdout or "{}")
+        try:
+            return json.loads(out.stdout or "{}")
+        except Exception:
+            return {"ok": False,
+                    "error": "residue-check 输出非 JSON（exit=%s）：%s" % (
+                        out.returncode, (out.stderr or out.stdout or "").strip()[:300]),
+                    "has_residue": False, "alive": [], "counts": {}}
     except Exception as e:
         return {"ok": False, "error": "residue-check 调用失败: %r" % (e,),
                 "has_residue": False, "alive": [], "counts": {}}
@@ -3312,6 +3321,11 @@ def cmd_init(task_desc):
         _pre = _residue_check(auto_clean=False)
         _alive_pre = _pre.get("alive") or []
         _alive_live = _alive_pre
+        # ══ 【2026-12-25 第二轮 · BUG-01 修复】旧代码只在「有残留要清理 / 有活房间 / 检测失败」
+        #   时才给 _residue 赋值；检测成功且一切干净的常见路径反而让 _residue 保持 None，
+        #   于是 residue_note 落入「mode_gate 不可用，已跳过」分支 —— 两轮实测都复现的误报。
+        #   现在无论结果如何都保留 _pre，让 residue_note 能如实区分「通过 / 失败 / 已跳过」。
+        _residue = _pre
         _needs_clean = bool(_pre.get("has_residue")) or bool(
             _pre.get("gate_residue"))
         # 只在"无活房间"时自动清 —— 有活房间说明真在进行中，不能动
@@ -3913,6 +3927,11 @@ def cmd_init(task_desc):
             #   这里补上权威的跨文件检查，让 init 阶段就能发现残留分裂。
             "sync": _cross_file_sync(),
             "residue_note": (
+                ("⚠️ 开始前残留检测失败（%s）—— 未能确认是否存在上一轮残留，"
+                 "请检查 mode_gate.py residue-check 是否可用。"
+                 % ((_residue or {}).get("error") or "未知错误"))
+                if (_residue is not None and _residue.get("ok") is False)
+                else
                 ("⚠️ 开始前检出并清理了上一轮对话残留（%d 项操作）：%s。"
                  "这原本会导致 init 被 IN_PROGRESS 拦截（Bug#1）。"
                  % (len((_residue or {}).get("actions") or []),
@@ -4158,10 +4177,10 @@ def cmd_provide_context(context_text):
                 "★ 主对话通过宿主工具 engineering_analysis_step 接入工程分析。",
                 "",
                 "  1) action=start 开工。可传 requirementMessageId 和 depth；",
-                "     消息 ID 省略时采集最近一条真人原文。总控只核实功能、工况、约束和验收前提。",
+                "     消息 ID 省略时采集最近一条真人原文。2.1 总控按需求召回专家卡，只澄清影响选卡的范围和工况。",
                 "  2) status.question 出现时，展示待确认的基线或本版复核结论，原样调用 ask_user_question，",
                 "     再用 action=capture 回填【宿主答复的消息 ID】；",
-                "  3) 总控在 2.1 按需派题，设计完成后交系统工程师独立复核。",
+                "  3) 总控按选定专家卡编排任务，AI 计算设计值，不向用户索要设计参数。设计完成后交系统工程师独立复核。",
                 "     复核退回时用 action=retry_cards，dataJson.cardIds 列出退回的问题编号。",
                 "  4) 真人批准之后，在【真实根会话】执行：",
                 "       python \"<工程模式根目录>\\tools\\mode2_flow.py\" register-design",
@@ -5152,6 +5171,19 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
     except Exception as _e_mp:
         _monitor_plan = {"ok": False, "code": getattr(_e_mp, "code", "MONITOR_ERROR"),
                          "error": str(_e_mp)}
+    # ══ 【2026-12-25 第二轮 · BUG-10 修复】监控器未就绪时给出可执行的拉起/接管指引 ══
+    #   旧实现只把异常转成 code/error 写进 monitor_plan，既没有告诉主对话监控器服务没启动，
+    #   也没有指出可以用 sw-monitor start 自动拉起；于是直到第一条 sw_bridge 建模命令才逐条失败。
+    if isinstance(_monitor_plan, dict) and not _monitor_plan.get("ok") and not _monitor_plan.get("skipped"):
+        _mp_code = str(_monitor_plan.get("code") or "")
+        _mp_msg = str(_monitor_plan.get("error") or "")
+        _down = ("ENOENT" in _mp_msg) or ("host.token" in _mp_msg) or (_mp_code == "MONITOR_NOT_CONFIGURED")
+        _monitor_plan["serviceDown"] = bool(_down)
+        _monitor_plan["hint"] = (
+            "监控器服务未启动或未配置（%s）。下一步：在工程模式根目录执行 "
+            "python tools/mode_gate.py sw-monitor start 自动拉起 monitor.py（按 sw_monitor.json 与 "
+            "connection_state.json 解析参数），再执行 python tools/mode_gate.py sw-monitor attach --drained 接管；"
+            "之后重新执行 select。" % (_mp_msg or _mp_code or "未知原因"))
     try:
         state["monitor_plan"] = _monitor_plan
         save_state(state)
@@ -6408,10 +6440,6 @@ def cmd_recover():
     _root_guard = _require_root_session("recover")
     if _root_guard:
         return _root_guard
-    from memory_gate import lifecycle_guard
-    _memory_guard = lifecycle_guard()
-    if _memory_guard:
-        return _memory_guard
     # ── 【2026-10-28 重构】优先用 mode_gate 的权威看板 ──────────────────
     # 原实现自己维护一套僵尸判定：active 且无 subagent 登记 → zombie → 建议 reset。
     # 实测后果：主对话漏调 subagent-assign（三个小屋全漏），recover 把仍在跑
@@ -6585,10 +6613,6 @@ def cmd_reset():
     _root_guard = _require_root_session("reset")
     if _root_guard:
         return _root_guard
-    from memory_gate import lifecycle_guard
-    _memory_guard = lifecycle_guard()
-    if _memory_guard:
-        return _memory_guard
     state = _fresh_state()
     save_state(state)
     _rooms_cleared = None
@@ -7225,12 +7249,32 @@ def _main_body():
                          ensure_ascii=False, indent=2))
     elif cmd in ("gate-summary", "gate_summary", "summary"):
         import argparse as _argparse
-        from memory_gate import fidelity_view
         _ap = _argparse.ArgumentParser()
         _ap.add_argument("--fidelity", choices=("full", "compressed", "structured", "pointer"))
         _ns = _ap.parse_args(sys.argv[2:])
-        print(json.dumps(fidelity_view(cmd_gate_summary(), _ns.fidelity, "workflow_gate.py gate-summary"),
-                         ensure_ascii=False, indent=2))
+        # 【2026-12-22】受约束记忆压缩器与 memory_gate.py 已删除；gate-summary 仍支持
+        #   四档保真视图（与原 memory_gate.fidelity_view 同构），在本地内联实现。
+        _view = cmd_gate_summary()
+        _level = (_ns.fidelity or "full").title()
+        if _level == "Full":
+            _out = _view
+        else:
+            import hashlib as _hashlib
+            _canon = json.dumps(_view, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            _base = {"fidelity": _level, "source": "workflow_gate.py gate-summary",
+                     "sha256": _hashlib.sha256(_canon.encode()).hexdigest()}
+            if _level == "Compressed":
+                _base["json"] = _canon
+            elif _level == "Structured":
+                _base["fields"] = {k: v for k, v in _view.items()
+                                   if isinstance(v, (str, int, float, bool, type(None)))}
+                for k in ("stages", "steps", "blockers", "missing", "issues", "next"):
+                    if k in _view:
+                        _base["fields"][k] = _view[k]
+            elif _level != "Pointer":
+                raise ValueError("PAGE_FIDELITY_INVALID")
+            _out = {"ok": _view.get("ok", True), **_base}
+        print(json.dumps(_out, ensure_ascii=False, indent=2))
     # ── 【A9 修复】只读：输出【脚本读盘生成】的状态行 ──────────────────────
     # 摘要/压缩前跑一次，把它原样贴进摘要；模型只写叙述，不写事实。
     elif cmd in ("state-line", "state_line"):

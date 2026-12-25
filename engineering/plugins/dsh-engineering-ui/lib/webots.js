@@ -56,7 +56,12 @@ export function installWebots(ctx, options) {
     if (guard) disposers.push(guard(webotsGuard(ctx, options)));
   } catch { /* 守卫不可用：不影响只读路由与插件装配 */ }
   for (const kind of ['context', 'report', 'evidence', 'attribute']) {
+    // 【2026-12-24 · BUG-001 修复】与 index.js 的 _registerRoute 同一原因：本机 Python 回连的
+    //   /dsh-engineering-ui/webots-* 路由也必须声明 auth:'anonymous'，否则宿主 WebServer 默认按
+    //   'required' 走浏览器 Cookie/Token 校验，无凭据的 Python 子进程会先被 401 拦截。
+    //   这些路由本身已由 guardRoute 包裹（loopback + 跨站 + 限流），宿主对 anonymous 仍做来源检查。
     disposers.push(ctx.webServer.register(options.guardRoute({ kind: 'exact', path: PREFIX + 'webots-' + kind,
+      auth: 'anonymous',
       handler: async (req, res) => {
         const reply = (status, body) => options.send(res, status, body);
         if (req.method !== 'GET') return reply(405, {ok:false,error_code:'METHOD_NOT_ALLOWED'});

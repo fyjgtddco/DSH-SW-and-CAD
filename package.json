@@ -27,7 +27,8 @@
   "exports": {
     ".": "./engineering/plugins/dsh-engineering-ui/lib/index.js",
     "./client": "./engineering/plugins/dsh-engineering-ui/lib/client.js",
-    "./memory-guarded": "./engineering/plugins/dsh-engineering-memory-guarded/lib/guarded.js",
+    "./context-isolation": "./engineering/plugins/dsh-engineering-context-isolation/lib/index.js",
+    "./step-memory": "./engineering/plugins/dsh-engineering-context-isolation/lib/step-memory.js",
     "./seven-stage": "./engineering/plugins/dsh-engineering-seven-stage/lib/index.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./engineering/plugins/dsh-engineering-ui/locale/*.json",

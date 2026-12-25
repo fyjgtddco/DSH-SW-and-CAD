@@ -1,5 +1,5 @@
-const ROLES = ['root','worker','planner','programmer','design','analyst','review'];
-const LABELS = {root:'主对话',worker:'执行子代理',planner:'工程总控',programmer:'编程助手',
+const ROLES = ['root','worker','planner','coding','math','programmer','design','analyst','review'];
+const LABELS = {root:'主对话',worker:'执行子代理',planner:'工程总控',coding:'Coding · SW 初版',math:'Math · 工程计算',programmer:'编程助手',
   design:'设计工程师',analyst:'分析师',review:'系统工程师',knowledge:'资料核验',unknown:'未绑定角色'};
 const TOOL_LABELS = {web_search:'联网检索', wait_agent:'等待子代理', ask_user_question:'等待真人答复',
   subagent_fork:'启动子代理', send_message:'发送消息', list_agents:'查询子代理'};

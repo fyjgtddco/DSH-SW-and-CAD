@@ -3636,7 +3636,7 @@ def cmd_run(sw, script_path, extra_args, room=None):
             "_ns = {'__name__': '__main__', '__file__': __file__,\n"
             "       '__builtins__': __builtins__, '__package__': None,\n"
             "       '__spec__': None, '__doc__': None,\n"
-            "       'sw': sw, 'json': json, 'os': os, 'sys': sys}\n"
+            f"       '__dsh_room__': {room!r}, 'sw': sw, 'json': json, 'os': os, 'sys': sys}}\n"
             "try:\n"
             f"    exec(compile(open({script_abs!r}, encoding='utf-8').read(), {script_abs!r}, 'exec'), _ns)\n"
             "    _ok, _err = True, ''\n"

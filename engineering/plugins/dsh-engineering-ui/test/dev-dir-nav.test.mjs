@@ -112,10 +112,10 @@ function renderPage(page) {
 let pass = 0, fail = 0;
 const check = (n, ok, d = '') => { console.log((ok ? '  ✅ ' : '  ❌ ') + n + (d ? '  → ' + d : '')); ok ? pass++ : fail++; };
 
-console.log('\n=== 1. 首页：栏目入口仍是两张卡片 ===');
+console.log('\n=== 1. 首页：受约束压缩器删除后只保留「开发者使用」入口 ===');
 const home = renderPage('home');
 check('首页出现「栏目入口」', home.text.includes('栏目入口'));
-check('首页有「日常使用」卡片', home.text.includes('日常使用'));
+check('首页不再有「日常使用」卡片（压缩历史已删）', !home.text.includes('日常使用'));
 check('首页有「开发者使用」卡片', home.text.includes('开发者使用'));
 check('首页不再直接渲染日志面板', !home.text.includes('外部监控插件 · 诊断日志'));
 
@@ -137,7 +137,8 @@ check('目录页有说明「只读」', dev.text.includes('只读'));
 check('★ 目录页不渲染任何日志面板', !dev.text.includes('外部监控插件 · 诊断日志'));
 check('目录页不渲染分析面板', !dev.text.includes('分析运行日志\u0000') && !dev.text.includes('子步骤进度'));
 check('有返回「栏目首页」按钮', dev.text.includes('← 栏目首页'));
-check('有「切换到日常使用」按钮', dev.text.includes('切换到日常使用'));
+check('开发者目录可返回栏目首页', dev.text.includes('← 栏目首页'));
+check('不再有「切换到日常使用」按钮（压缩历史已删）', !dev.text.includes('切换到日常使用'));
 
 console.log('\n=== 3. 子面板：只渲染自己那一块 ===');
 const seven = renderPage('dev-seven');
@@ -152,29 +153,13 @@ check('★ 监控器页【不含】分析面板', !mon.text.includes('子步骤�
 check('★ 返回按钮是「← 开发者目录」', mon.text.includes('← 开发者目录'));
 check('提供互跳按钮「看分析日志」', mon.text.includes('看分析日志'));
 
-console.log('\n=== 4. 日常使用 = 两级（2026-11-28） ===');
-const daily = renderPage('daily');
-check('日常使用是目录页', daily.text.includes('日常目录'));
-check('目录含「主对话压缩历史」', daily.text.includes('主对话压缩历史'));
-check('目录含「子代理压缩历史」', daily.text.includes('子代理压缩历史'));
-check('★ 目录页不渲染压缩面板', !collectComponents(renderTree('daily')).includes('EngCompactPage'));
-check('返回「栏目首页」', daily.text.includes('← 栏目首页'));
-check('切换到开发者使用', daily.text.includes('切换到开发者使用'));
-
-const dmain = renderPage('daily-main');
-const dagent = renderPage('daily-agent');
-check('主对话页标题正确', dmain.text.includes('主对话压缩历史'));
-check('主对话页返回「← 日常目录」', dmain.text.includes('← 日常目录'));
-check('子代理页标题正确', dagent.text.includes('子代理压缩历史'));
-check('子代理页返回「← 日常目录」', dagent.text.includes('← 日常目录'));
-check('主对话页提供互跳', dmain.text.includes('看子代理压缩历史'));
-check('子代理页提供互跳', dagent.text.includes('看主对话压缩历史'));
-check('★ 主对话页渲染 EngCompactPage', collectComponents(renderTree('daily-main')).includes('EngCompactPage'));
-check('★ 子代理页渲染 EngCompactPage', collectComponents(renderTree('daily-agent')).includes('EngCompactPage'));
-// forceTab 必须分别锁死两条链 —— 否则两个页面会长得一模一样
-const srcDaily = readFileSync(path.join(PLUGIN, 'lib', 'client.js'), 'utf8');
-check('daily-main 锁 forceTab=main', /forceTab:\s*'main'/.test(srcDaily));
-check('daily-agent 锁 forceTab=agent', /forceTab:\s*'agent'/.test(srcDaily));
+console.log('\n=== 4. 日常使用（压缩历史）已随受约束压缩器删除 ===');
+const srcNav = readFileSync(path.join(PLUGIN, 'lib', 'client.js'), 'utf8');
+check('不再注册日常使用入口', !srcNav.includes("entry('daily', '日常使用'"));
+check('不再有 EngCompactPage / EngCompactPanel 组件或导出', !/function\s+EngCompactPage\b/.test(srcNav) && !/exports\.EngCompact(Page|Panel)\b/.test(srcNav));
+check('不再有压缩历史页签（eng-dtabs）', !srcNav.includes("className: 'eng-dtabs'"));
+check('不再有日常栏目 DAILY_TABS', !srcNav.includes('DAILY_TABS'));
+check('旧日常路由渲染为开发者面板且不抛错', (() => { try { renderPage('daily-main'); return true; } catch (e) { return false; } })());
 
 console.log('\n=== 5. 面板互斥：任何时刻只渲染一块 ===');
 // ⚠️ 判据必须用【组件根节点的 className】，不能用文案：

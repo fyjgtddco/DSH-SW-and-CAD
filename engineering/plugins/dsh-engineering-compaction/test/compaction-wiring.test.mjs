@@ -46,13 +46,13 @@ function repoTest(name, fn) {
   test(name, { skip: MISSING_REPO ? '本副本没有仓库对照源（装在 profile node_modules 下）' : false }, fn);
 }
 
-repoTest('① preset 的 compaction 子项引用【受约束记忆压缩器】（2026-11-16 换后端）', () => {
-  // 用户要求换后端且「后面的历史不消失」：本包源码保留可回退，但不再被 preset 引用。
-  assert.ok(!PRESET.includes("name: 'dsh-engineering-compaction'"),
-    '已切到 dsh-engineering-memory-guarded，同组不得再挂本包');
-  assert.ok(PRESET.includes("name: 'dsh-engineering-memory-guarded'"));
-  assert.ok(!PRESET.includes("name: '@deepseek-ai/dsh-compaction-basic'"),
-    '同一 compaction 组不能挂两个压缩服务');
+repoTest('① preset 的 compaction 组只引用官方 compaction-basic（2026-12-22 受约束压缩器已删除）', () => {
+  // 2026-12-22：用户要求删除「受约束记忆压缩」；官方 compaction-basic 接回工程 preset，
+  //   上一代 dsh-engineering-compaction 源码仍保留作历史对照但同样不被引用。
+  assert.ok(!PRESET.includes("name: 'dsh-engineering-compaction'"), '本包不再被 preset 引用');
+  assert.ok(!PRESET.includes("name: 'dsh-engineering-memory-guarded'"), '受约束压缩器已删除');
+  assert.ok(PRESET.includes("name: '@deepseek-ai/dsh-compaction-basic'"), 'compaction 组应引用官方 compaction-basic');
+  assert.equal((PRESET.match(/name: '@deepseek-ai\/dsh-compaction-basic'/g) || []).length, 1, '同一 compaction 组只能挂一个压缩服务');
 });
 
 test('② 引擎构造时落"已加载"标记，且失败不影响构造', () => {
@@ -67,33 +67,4 @@ test('② 标记文件与账本落在同一个状态目录', () => {
   assert.ok(ENGINE_SRC.includes('compaction_engine.json'), '标记文件名固定');
   assert.ok(ENGINE_SRC.includes('resolveStateDir()'), '必须用 history.js 的同一解析');
   assert.ok(HISTORY_SRC.includes("process.env.DSH_STATE_DIR"), '状态目录优先级与 Python _store 一致');
-});
-
-repoTest('③ 宿主把 engine 标记透给面板', () => {
-  assert.ok(HOST.includes('function readCompactionEngine()'), '宿主必须读标记');
-  assert.ok(HOST.includes('engine: readCompactionEngine()'), '返回体必须带 engine 字段');
-  // 账本不存在时也要带（那正是最需要诊断的时刻）
-  assert.ok(/exists: false[^}]*engine: readCompactionEngine\(\)/.test(HOST),
-    '账本为空时同样要返回 engine，否则无法区分两种空态');
-});
-
-repoTest('③ 面板空态必须区分三种原因', () => {
-  assert.ok(CLIENT.includes('压缩引擎未加载'), '缺引擎的文案');
-  assert.ok(CLIENT.includes('降级模式'), '降级的文案');
-  // 【2026-11-08 文案修正】正常空态改成更具体的说法（并带出当前阈值），
-  //   原写法「还没有发生压缩：引擎已就绪」会让人误以为"没启动"。
-  assert.ok(CLIENT.includes('引擎已就绪') && CLIENT.includes('还没有压缩过'),
-    '正常空态的文案');
-  // 并且必须把阈值带出来，用户才能判断"是没到阈值"还是"真坏了"
-  assert.ok(CLIENT.includes('到阈值才会自动压缩'),
-    '正常空态要说明阈值机制');
-});
-
-repoTest('④ 前端必须把 engine/threshold 带进 D（否则永远误报未加载）', () => {
-  // 现场 bug：dataSt 只回填 entries/counts，engine 被丢弃 →
-  //   面板空态永远走"未加载"分支，与磁盘上的 mode:"real" 矛盾。
-  assert.ok(CLIENT.includes('engine: j.engine || null'),
-    '必须回填 engine');
-  assert.ok(CLIENT.includes('threshold: j.threshold || null'),
-    '必须回填 threshold');
 });

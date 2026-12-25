@@ -1,165 +1,30 @@
-import { randomUUID } from 'node:crypto';
-
-export const INPUT_FIELDS = [
-  ['use','用途与工件','要完成什么动作？操作什么工件或对象？说明实际使用场景。',null],
-  ['load','工作载荷','最不利工况的载荷、单位和作用条件是什么？若空载可填 0 N，并说明末端工具情况。','kg|g|kN|N|N[·⋅]m|Nm|kPa|MPa|Pa|千克|公斤|牛顿'],
-  ['space','尺寸与安装','请给工作范围、行程或空间上限的数值和单位，并说明安装位置、基座或对接条件。','mm|cm|m|°|deg|毫米|厘米|米|度'],
-  ['acceptance','验收要求','请给至少一个带数值和单位的验收指标，例如定位误差、节拍、速度或工作寿命，并说明验收条件。','mm/s|m/s|mm|µm|μm|um|ms|s|min|h|rpm|°C|℃|°|deg|%|MPa|dB|次/分|次/min|件/小时|件/分|小时|分钟|毫米|秒|次'],
-];
-const usable = v => typeof v==='string' && v.trim().length>=3 && v.length<=2000
-  && !/未知|待定|留空|占位|随便|没有数据|不清楚|不知道|待填|^(?:TBD|N\/A|无|略)$/i.test(v.trim());
-const lengthUnits='mm|cm|m|毫米|厘米|米';
-const geometry=[
-  ['cad_dimensions','逐件尺寸','请按零件名称填写外形、截面和安装孔位等关键尺寸，逐项带单位。',lengthUnits],
-  ['cad_datum','装配基准','基座装在哪个面？请注明定位面、轴线、原点和各部件的相对位置。'],
-  ['cad_fit','配合与公差','对接尺寸、间隙、公差带或配合代号是什么？无配合要求请写明原因。'],
-  ['cad_material','材料与型号','请逐件填写材料牌号或采购件型号，以及需要的表面处理。'],
-  ['cad_source','尺寸依据','请给出对应的图号及版次、实测记录编号，或明确哪些尺寸是本次新设计的确认目标和依据。']
-];
-const armGeometry=[
-  ['cad_reach','工作空间定义','工作空间的实际数值、单位和基准是什么？说明是半径、直径、行程还是包络边长。',lengthUnits],
-  ['cad_links','连杆长度','各连杆（L1、L2 等）的两端轴心距分别是多少？请注明单位。',lengthUnits],
-  ['cad_offsets','轴心偏置','逐关节填写轴心相对上一级基准的偏置及方向，同轴请明确填 0 mm。',lengthUnits],
-  ['cad_limits','零位与限位','各关节的零位和允许运动区间是多少？转动用 °，直线用 mm。','deg|°|度|mm|毫米']
-];
-export function cadFields(s) {
-  const arm=/机械臂|机械手|机器人手臂|robot(ic)? arm|manipulator/i.test(
-    [s.baseline.requirement.text,s.baseline.inputs.use?.value,...(s.baseline.frozen?.functions??[])].join(' '));
-  return arm ? [...geometry,...armGeometry] : geometry;
+// 【2026-12-23 · BUG-003 后续修复】usable 的不确定措辞判定不能再裸子串一票否决：
+//   现场（task 20261223_174157_2462AEBA，2.1 route）modelChecks 的 criterion 里
+//   「缺证不采购不填占位」「占位禁止验收：未核型号规格不进入model.parts」都是合规的否定句/规则声明，
+//   旧正则只看到「占位」二字就判非法，导致 modelPlan 抛「校核缺少对象或判据」，总控连续 5 次盲改。
+//   现在：先剥离引号内引用（「…」/“…”/"…"），再按小句判断；命中词所在小句含否定/排除/规则措辞
+//   （不、未、禁止、严禁、不得、无、免、非、排除…）时视为合规声明，只有非否定地使用不确定措辞才拒绝。
+//   同时保留整串为占位标签（TBD、N/A、无、略…）的拦截。
+const UNCERTAIN_WORDS=/未知|待定|留空|占位|随便|没有数据|不清楚|不知道|待填|TBD|N\/A/i;
+const PLACEHOLDER_TAGS=/^(?:TBD|N\/A|无|略|未知|待定|占位|待填)$/i;
+// 否定/规则线索：只认明确的否定动词或规则措辞，不认裸「未/无」——避免「型号未定」这类真占位被放行。
+const NEGATION_CUES=/(?:禁止|严禁|不得|不能|不可|不允许|不[准可]|不需要|不用|不要|不填|不[能会]?填|不[会能]?虚构|不[会能]?带|不含|不涉及|不作|不[会能]?作|不[会能]?视为|不视为|不算|不[会能]?算|不以|不凭|不靠|不依赖|不[会能]?输出|不[会能]?进入|不[会能]?采用|不[会能]?作为|不[会能]?列入|不[会能]?给出|未(?:虚构|核|经|作|做|进行|采用|涉及|包含|使用|提供|得到|获得|输出|给出|列入|填入|进入|开展)|无需|无须|免除|排除|避免|免填|勿|没有任何?|没有|并非|不是|而非|而不是)/;
+const stripQuoted=v=>String(v??'').replace(/「[^」]*」/g,'').replace(/“[^”]*”/g,'').replace(/"[^"]*"/g,'');
+function uncertainIn(v){
+  const s=stripQuoted(v);
+  if(PLACEHOLDER_TAGS.test(s.trim()))return true;
+  for(const clause of s.split(/[，。；;,.!?！？\n]/)){
+    if(!UNCERTAIN_WORDS.test(clause))continue;
+    if(NEGATION_CUES.test(clause))continue;
+    return true;
+  }
+  return false;
 }
-
-// 只把真人回执中的具体值作为输入，证据分类、选型档位和模型概括都不能代填。
-export function inputIssue([key,,,units],row) {
-  const value=typeof row?.value==='number' ? row.value+' '+row.unit : row?.value?.trim?.();
-  if (!row?.source?.messageId || !row.source.questionId || !value || value.length>2000 ||
-      /未知|待定|待补|待查|待核|待测|待提供|不清楚|不知道|暂[无缺]|占位|随便|补证|缺关键|缺安装基准|无资料|没有数据|已足够|先登记|^(?:TBD|N\/A|无|略|没有|按默认|同上|已确认|不确定|未提供|跳过|(?:目前|现在)?(?:无|没有)(?:参数|图纸|实测|资料|数据|依据|尺寸)[。！]?)$/i.test(value))
-    return '需要具体资料';
-  if (units) {
-    const sign=['cad_offsets','cad_limits'].includes(key)?'[+-]?':'';
-    const pattern=new RegExp('(?:^|[^0-9.+-])'+sign+'(\\d+(?:\\.\\d+)?)\\s*('+units+')(?![a-z0-9/])','gi');
-    const zero=['load','cad_offsets','cad_limits'].includes(key);
-    if (![...value.matchAll(pattern)].some(m=>Number.isFinite(+m[1]) && (zero || +m[1]>0)))
-      return '请填写有效数值和单位';
-  } else if (value.length<2 || (key!=='cad_material' && /^[\d.]+$/.test(value))) return '请说明具体内容';
-  if (key==='space'&&/^[\d\s.,×x*~\-≤]+(?:mm|cm|m|毫米|厘米|米|度|°)$/i.test(value))return '需补充安装位置或对接条件';
-  if (key==='cad_reach'&&!/半径|直径|边长|行程|轴距|距离|radius|diameter|stroke/i.test(value))return '需说明范围含义';
-  if (key==='cad_source'&&!/(?:图号|图纸|实测|记录|编号|drawing|record)\s*[:：# ]*[\w-]+|[A-Z]+[-_ ]*\d|设计目标|设计依据|确认目标|目标值|设计要求|设计输入/i.test(value))return '需明确来源或设计目标';
-  if (key==='cad_fit'&&!/\d|无配合|不涉及|不适用/.test(value))return '需配合代号、数值或不涉及原因';
-}
-export const missingInputs=(values,fields=INPUT_FIELDS)=>fields.filter(f=>inputIssue(f,values[f[0]]));
-
-// ══ 【2026-12-21 · BUG-008 修复】参数采集题恢复为选择题（每题 2–4 个选项，最多 4 个）══════════
-// 现场：task 20261221_113838_F9990C1E。codex 把 INPUT_FIELDS / cadFields 的必填参数追问接入主流程后，
-//   inputQuestion() 生成的 items 只有 question 文字、没有 options，主对话只能把「用途与工件 / 工作载荷 /
-//   尺寸与安装 / 验收要求」等题以填空题弹给真人（真人取消作答）。
-// 处理：每个已知参数题都带 2–4 个具体、可直接采用的候选答案（推荐项放首位）；选项只是快捷候选，
-//   真人仍可在宿主弹窗的「自定义」栏填写实际数值、单位与依据（≤4 个选项不会挤掉自定义填空区）。
-//   所有选项文案都必须能通过 inputIssue() 的校验，否则真人点选后会被当成无效答案而重复追问。
-//   宿主 ask_user_question 的 options 项格式为 {label,description}，与旧版 inputQuestions() 保持一致。
-export const PARAMETER_OPTIONS = {
-  use: [
-    '抓取并搬运工件',
-    '按预设轨迹做空运行展示',
-    '定位、装配或夹持辅助',
-    '教学演示或功能验证',
-  ],
-  load: [
-    '空载 0 N（仅自重，末端无工具）',
-    '轻载 5 N（工件及末端工具）',
-    '中载 20 N（工件及末端工具）',
-    '重载 100 N（含动载余量）',
-  ],
-  space: [
-    '桌面固定安装，工作范围 300 mm',
-    '桌面固定安装，工作范围 500 mm',
-    '落地基座安装，工作范围 800 mm',
-    '落地基座安装，工作范围 1200 mm',
-  ],
-  acceptance: [
-    '重复定位误差 ≤ 1 mm',
-    '重复定位误差 ≤ 0.1 mm',
-    '末端定位误差 ≤ 5 mm（空载演示）',
-    '连续空运行 30 min 无故障',
-  ],
-  cad_dimensions: [
-    '按图纸：长 120 mm × 宽 80 mm × 高 60 mm',
-    '按实测：长 150 mm × 宽 100 mm × 高 80 mm',
-    '按设计目标：长 200 mm × 宽 150 mm × 高 100 mm',
-    '按设计目标：长 250 mm × 宽 200 mm × 高 150 mm',
-  ],
-  cad_datum: [
-    '底面中心为原点，Z 轴向上',
-    '底面四角螺孔定位，中心为原点',
-    '底座安装面为基准，前端轴线为 X 轴',
-    '按图纸标注的基准面与轴线',
-  ],
-  cad_fit: [
-    '轴承位 H7/g6，其余间隙配合 0.05 mm',
-    '销孔 H7/m6，螺栓孔间隙 0.2 mm',
-    '无配合要求，按一般公差加工',
-    '不涉及配合，单件打印即可',
-  ],
-  cad_material: [
-    '6061 铝合金，阳极氧化',
-    '45 钢，调质处理',
-    '304 不锈钢，拉丝',
-    'PLA/PETG 3D 打印',
-  ],
-  cad_source: [
-    '图纸 F-01 R2，关键尺寸按图',
-    '实测记录 M-01，关键尺寸按实测',
-    '设计目标：本次新设计的确认尺寸',
-    '设计依据：按已确认的载荷与行程计算',
-  ],
-  cad_reach: [
-    '工作半径 300 mm（基座轴线到末端）',
-    '工作半径 500 mm（基座轴线到末端）',
-    '工作半径 800 mm（基座轴线到末端）',
-    '工作直径 600 mm（基座轴线到末端）',
-  ],
-  cad_links: [
-    '大臂 L1 150 mm，小臂 L2 150 mm',
-    '大臂 L1 200 mm，小臂 L2 200 mm',
-    '大臂 L1 250 mm，小臂 L2 250 mm',
-    '大臂 L1 180 mm，小臂 L2 220 mm',
-  ],
-  cad_offsets: [
-    'J1 0 mm，J2 0 mm，J3 0 mm（同轴）',
-    'J1 0 mm，J2 20 mm，J3 20 mm',
-    'J1 0 mm，J2 30 mm，J3 30 mm',
-    'J1 0 mm，J2 40 mm，J3 25 mm',
-  ],
-  cad_limits: [
-    '零位 0°，J1 ±90°，J2 ±45°，J3 ±45°',
-    '零位 0°，J1 ±180°，J2 ±90°，J3 ±90°',
-    '零位 0°，J1 ±60°，J2 ±30°，J3 ±30°',
-    '零位 0°，各关节限位 ±45°',
-  ],
-};
-// 设计岗在 CAD 交接时临时提出的补充资料题（key 为 cad_supplement_N，无固定单位校验）：
-// 同样给出 2–4 个具体选项；选项表达补充方式，真实数值/图号/实测记录由真人在「自定义」栏填写。
-export const SUPPLEMENT_OPTIONS = [
-  '按正式图纸补齐缺项（请在自定义栏填写图号、版次与数值）',
-  '按实测记录补齐缺项（请在自定义栏填写记录编号与实测值）',
-  '按设计确认值补齐缺项（请在自定义栏填写数值、单位与用途）',
-  '按缺项说明补齐资料（请在自定义栏逐项填写）',
-];
-export function parameterOptions(key) {
-  return PARAMETER_OPTIONS[key] ?? SUPPLEMENT_OPTIONS;
-}
-export function inputQuestion(s,fields,stage,issues={}) {
-  const id='eng_'+randomUUID().replaceAll('-','');
-  return {kind:'input',designIntake:true,stage,step:stage==='baseline'?'1.1':s.active?.identity.stepId??'2.'+(s.cards.length+1),
-    instruction:'主对话将 items（含 options）原样交给 ask_user_question，不要改写题面或选项、不要省略 options。仅用宿主答复消息 ID 调用 capture。选项只是快捷候选；选项不合适时由真人在宿主「自定义」栏填写具体数值、单位与依据。',
-    items:fields.map(([key,header,question])=>({key,id:id+'_'+key,header,
-      question:(issues[key]?issues[key]+'。':'')+question,
-      options:parameterOptions(key).map(label=>({label,description:label}))}))};
-}
-
+const usable = v => typeof v==='string' && v.trim().length>=3 && v.length<=2000 && !uncertainIn(v);
 const token = value => typeof value==='string' && /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,79}$/u.test(value) && value!=='ground';
 const vector = value => Array.isArray(value) && value.length===3 && value.every(Number.isFinite);
 const dimensionUnits = ['mm','deg'];
-export function checkCadSpec(spec) {
+export function checkCadSpec(spec,dependencies) {
   const bad = message => { throw Error('CAD_SPEC_INVALID: '+message); };
   const parts = spec?.parts, placement = spec?.placement;
   if (!Array.isArray(parts) || !parts.length || parts.length>200 || !Array.isArray(placement) ||
@@ -175,6 +40,11 @@ export function checkCadSpec(spec) {
         !p.dimensions.some(d=>d.unit==='mm') ||
         new Set(p.dimensions.map(d=>d.name)).size!==p.dimensions.length)
       bad(p.id+' 需要成形定义、材料或型号，以及有依据的毫米尺寸；拒绝空白参数。');
+    if (dependencies) for (const d of p.dimensions) {
+      const source=dependencies.find(row=>row.name===d.basis);
+      if(!source || source.unit!==d.unit || source.value!==d.value)
+        bad(p.id+'.'+d.name+' 的 basis 必须指向数值、单位相同的已归档 卡号.输出名。缺计算用 support 退回总控。');
+    }
   }
   const linked = new Map();
   for (const row of placement) {
@@ -189,4 +59,171 @@ export function checkCadSpec(spec) {
     if (pos!=='ground') bad('装配定位链必须连到 ground，且不能循环。');
   }
   return spec;
+}
+export const selectionCriteria=['相关性','完整性','必要性','专业性','组合合理性'];
+export const modelHelp='实体建模同时提交 parameters.modelParts 数组。每件 {id,to,datum,shape,dimensions}，id 是零件名，to 为 ground 或父零件 id，datum 为定位基准，shape 取 box/cylinder/tube/sphere/custom，dimensions 是尺寸名到 题号.输出名 的对象，单位 mm。箱体长宽高，圆柱直径和长度，管外径内径和长度，球直径，异形至少两个独立成形尺寸并说明特征。只声明实际需要的零件，不得用包络代替机构。每个已选卡及专项题都要经 dependencies 通向零件尺寸，或由 parameters.modelChecks:[{part,basis,criterion}] 关联到具体的验收项（part 为零件 id 或 assembly，basis 为题号.输出名）。cardPlan.requiredChecks 中每个已确认条件必须在相应 modelChecks 条目用 scopeKey 引用，并写实际判据。';
+const minimum={box:3,cylinder:2,tube:3,sphere:1,custom:2};
+// ══ 【2026-12-25 第二轮 · BUG-08 修复】methodOnly 卡清单：复核退回常补的材料/紧固/安全/接口/公差选法
+//   等方法类卡天然难以挂到成形尺寸或校核上；过去它们被悬空题判据一律打回 →「补卡→判悬空→再补」循环。
+//   现在这些卡在 route 里被标为 methodOnly（不强制挂尺寸），但必须写清采用依据/落到哪道题或零件。
+//   其余卡（结构、尺寸、计算类）仍按严格判据：未接入尺寸/校核即打回。
+//   白名单只收真正的条款/方法类卡（公差选法、术语、控制方式归档、材料牌号、紧固件等级、行程开关等）；
+//   尺寸结果题（如 V5-C01-015）、设计计算题（V5-C01-019）等必须照常接入尺寸或校核，不得借此绕过。
+export const methodOnlyCards=new Set([
+  'B04-027','B03-006','B03-007','B03-017','B02-DIM-002','B02-TOL-001',
+  'V3-L01-014','V3-N04-006','V5-A01-061','V5-B04-018','D01-015',
+  'V5-C01-001','V5-C01-002','V5-C01-003',
+  'V5-H04-003','V5-H04-006','C02-023','C02-024','V2-E02-008','V2-E02-011','V5-H03-011','V5-H03-016',
+]);
+export function modelPlan(parts,checks,tasks,assembly,reviews=[],requiredChecks=[]){
+  // 【2026-12-23 · BUG-003 后续修复】modelPlan 的每个校验失败都带可操作 hint：error 仍以
+  //   PROJECT_MODEL_PLAN_INVALID 开头（兼容旧断言），hint 精确指出出错条目、字段与改法；
+  //   与 bindParameters / additions 同一条约定，工具回执会把 hint 直接交给总控，不再盲改。
+  const fail=(msg,hint)=>{const e=Error('PROJECT_MODEL_PLAN_INVALID: '+msg);if(hint)e.hint=hint;throw e;};
+  if(!Array.isArray(parts)||!parts.length||parts.length>200||!Array.isArray(checks))fail('需提交 modelParts 和可选的 modelChecks',
+    'parameters.modelParts 必须是 1～200 项的数组，每件 {id,to,datum,shape,dimensions}；parameters.modelChecks 必须是数组（可为空 []）。');
+  if(assembly && parts.length<2)fail('整机或机构只列了一件，缺少配套零件及装配接口',
+    '本项目需要整机/机构装配，modelParts 至少列出 2 件实际零件（不能只列包络件），并用 to 指向 ground 或父零件 id。');
+  const outputs=new Map(tasks.flatMap(t=>t.outputs.map(f=>[t.id+'.'+f.key,{task:t,unit:f.unit}])));
+  const ids=new Set(parts.map(p=>p?.id));
+  const used=new Set();
+  const use=(basis,size)=>{
+    const src=outputs.get(basis);
+    if(!src || size && (src.unit!=='mm'||src.task.role==='analyst'))fail('缺少已声明的'+(size?'毫米尺寸':'校核输出')+' '+basis,
+      `引用 ${JSON.stringify(basis)} 未指向本次 problems 已声明的输出。可用输出：${[...outputs.keys()].join('、')||'（无）'}。请改成 题号.输出名 的形式；尺寸须为 mm 且不能是 analyst 输出。`);
+    used.add(src.task.id);
+  };
+  if(ids.size!==parts.length)fail('零件 id 重复',`modelParts 的 id 有重复：${parts.map(p=>p?.id).join('、')}。每个零件 id 必须唯一。`);
+  for(const p of parts){
+    const why=[];
+    if(!token(p?.id)||p.id==='assembly')why.push('id 须为字母或数字开头的合法标识且不能叫 assembly');
+    if(!usable(p?.datum))why.push('datum 须为 ≥3 字的确定定位基准（不得含未知/待定/占位等字样）');
+    if(!Object.hasOwn(minimum,p.shape))why.push('shape 须取 box/cylinder/tube/sphere/custom 之一');
+    if(!p.dimensions||typeof p.dimensions!=='object'||Array.isArray(p.dimensions))why.push('dimensions 须为 {尺寸名:"题号.输出名"} 对象');
+    if(why.length)fail('零件、形状、尺寸或定位基准缺失 '+p?.id,`modelParts 中 id=${JSON.stringify(p?.id)} 不合格：${why.join('；')}。`);
+    const names=Object.keys(p.dimensions), refs=Object.values(p.dimensions);
+    if(names.some(n=>!n.trim())||refs.length>100||new Set(refs).size<minimum[p.shape]){
+      // ══ 【2026-12-25 第二轮 · BUG-06 修复】旧 hint 写「当前 N 个」却列出全部尺寸名，
+      //   个数是去重后的参数引用数、列举却是尺寸名，导致「当前 2 个：length、width、height」自相矛盾。
+      //   现在直接列出每个尺寸名→参数引用，并点明被重复引用的参数 ID（真正要改的地方）。
+      const pairs=names.map(n=>`${n}→${String(p.dimensions[n])}`);
+      const counts=new Map();
+      for(const r of refs)counts.set(r,(counts.get(r)||0)+1);
+      const dup=[...counts].filter(([,n])=>n>1).map(([r,n])=>`${r}（被 ${n} 个尺寸名引用）`);
+      const why=[];
+      if(names.some(n=>!n.trim()))why.push('存在空的尺寸名');
+      if(refs.length>100)why.push(`尺寸引用 ${refs.length} 个，超过 100 个上限`);
+      if(dup.length)why.push(`重复引用的参数：${dup.join('、')}`);
+      else if(names.length<minimum[p.shape])why.push(`只提供了 ${names.length} 个尺寸名，还缺 ${minimum[p.shape]-names.length} 个`);
+      fail(p.id+' 成形尺寸不足 '+p.shape,
+        `零件 ${p.id}（shape=${p.shape}）至少需要 ${minimum[p.shape]} 个互不相同的成形尺寸引用（不同尺寸名必须指向不同的 题号.输出名 参数）。`
+        + `当前共 ${names.length} 个尺寸名、去重后 ${new Set(refs).size} 个不同参数引用：${pairs.join('、')||'无'}。`
+        + (why.length ? `原因：${why.join('；')}。` : '')
+        + `请把重复引用改成不同参数，或补足缺失的成形尺寸后重新提交（若本件确为异形件，shape 可改用 custom）。`);
+    }
+    for(const ref of refs)use(ref,true);
+    let parent=p.to;
+    for(let i=0;i<ids.size&&parent!=='ground';i++)parent=parts.find(r=>r.id===parent)?.to;
+    if(parent!=='ground')fail(p.id+' 装配参照缺失或循环',
+      `零件 ${p.id} 的 to=${JSON.stringify(p.to)} 必须指向 "ground" 或某个已在 modelParts 声明的父零件 id，且最终能连到 ground、不能成环。`);
+  }
+  if(assembly && parts.every(p=>p.to==='ground'))fail('缺少零件间装配参照',
+    '整机/机构至少有一个零件的 to 应指向另一零件 id（装配参照），不能全部直接挂 ground。');
+  for(const [i,c] of checks.entries()){
+    if(!usable(c?.criterion)||c.part!=='assembly'&&!ids.has(c.part)){
+      const why=[];
+      if(!usable(c?.criterion)){
+        const v=typeof c?.criterion==='string'?c.criterion:'';
+        const hits=(v.match(/未知|待定|留空|占位|随便|没有数据|不清楚|不知道|待填|TBD|N\/A/gi)||[]);
+        why.push(v.trim().length<3?'criterion 须为 ≥3 字的确定验收判据':hits.length?`criterion 含不确定措辞（${[...new Set(hits)].join('、')}），且不在否定/规则声明语境中；若是否定句或规则声明请写成「不得…/不填…/禁止…」等明确否定措辞，或改用确定判据`:'criterion 超过 2000 字');
+      }
+      if(c?.part!=='assembly'&&!ids.has(c.part))why.push(`part=${JSON.stringify(c?.part)} 既不是 assembly 也不是已声明的零件 id（已声明：${[...ids].join('、')}）`);
+      fail('校核缺少对象或判据',
+        `modelChecks[${i}]（basis=${JSON.stringify(c?.basis)}）不合格：${why.join('；')}。modelChecks 每条须为 {part, basis, criterion}：part 填零件 id 或 assembly，basis 填 题号.输出名 且必须是本次已声明的输出，criterion 写 ≥3 字的确定判据（可用否定句如「不得…」表达禁止项）。`);
+    }
+    use(c.basis,false);
+  }
+  for(const key of requiredChecks)if(!checks.some(c=>c.scopeKey===key))fail('缺少 modelChecks 中的现场条件校核 '+key+'，请用 scopeKey 关联',
+    `cardPlan.requiredChecks 的每个已确认条件 ${key} 都必须在某条 modelChecks 里用 scopeKey:${JSON.stringify(key)} 引用，并写实际判据。`);
+  const byId=new Map(tasks.map(t=>[t.id,t]));
+  for(const id of used)for(const d of byId.get(id).dependencies)used.add(d.cardId);
+  const detached=tasks.filter(t=>!used.has(t.id)&&(t.expertCard||reviews.some(r=>r.problemId===t.id)));
+  if(detached.length){
+    // 【BUG-08】区分两类未接入题：
+    //   · 方法类卡（methodOnlyCards）—— 不强制挂尺寸/校核；只要题内 cardReview.why / 题目说明写清
+    //     采用依据即可留在题集（仍参与求解，但不会被判成悬空题）；
+    //   · 其余（结构/尺寸/计算类）—— 仍严格判悬空，并指明具体缺什么。
+    const methodOnly=[], structural=[];
+    for(const t of detached){
+      const why=String(t?.cardReview?.why ?? t?.method ?? '').trim();
+      if(methodOnlyCards.has(t.id) && why.length>=6) methodOnly.push(t); else structural.push(t);
+    }
+    if(structural.length){
+      const names=structural.map(t=>t.id);
+      const missing=structural.map(t=>{
+        const hasCard=!!t.expertCard;
+        return `${t.id}${hasCard?'（专家卡）':''}：既未出现在任何零件尺寸的 dimensions 引用里，也未被 modelChecks 的 basis 引用，也没有设计/计算题依赖它`;
+      });
+      fail('没有接入尺寸或校核的题 '+names.join('、'),
+        `以下题目悬空：${missing.join('；')}。请任选其一修正：① 在某个零件 dimensions 里引用它的 mm 输出（题号.输出名）；② 在 modelChecks 里用 basis 引用它的输出；③ 让下游题在 dependencies 登记它。若它是方法/条款类卡（如公差选法、停止类别、安全等级）且确不需要接入尺寸，请在其题内 cardReview.why 写明本项目采用证据（≥6 字），系统将按方法类卡放行。`);
+    }
+    if(methodOnly.length) return {parts,checks,methodOnly:methodOnly.map(t=>t.id)};
+  }
+  return {parts,checks};
+}
+
+// 只在相关来源都已归档后派发。几何参数来自上游，Coding 只编排工序和尺寸引用。
+export function readyParts(model,results,drafts) {
+  return (model?.parts??[]).flatMap(p=>{
+    if(Object.hasOwn(drafts??{},p.id))return [];
+    const dimensions=[];
+    for(const [name,basis] of Object.entries(p.dimensions)){
+      const [card,key]=basis.split('.');
+      const d=results[card]?.parameters[key];
+      if(!d)return [];
+      if(d.unit!=='mm'||!Number.isFinite(d.value)||d.value<=0)throw Error('DRAFT_DIMENSION_INVALID: '+basis);
+      dimensions.push({name,basis,mm:d.value});
+    }
+    return [{...p,dimensions}];
+  });
+}
+
+export const codingHelp='为 parts 中每件编写受限 SW COM 初版。提交 parameters:{scripts:[{part,op,dimensions,plane,note}]}。op 为 box、cylinder、tube、sphere，dimensions 只填尺寸名数组，依次为宽高深、直径和深度、外径内径和深度、球直径。plane 为 Front Plane、Top Plane 或 Right Plane，球用 Front Plane。note 写依据、未完成特征与后续加工。异形件如有明确基础特征，可用已有尺寸建立该特征并标明尚缺内容。无法表达时仅异形件用 op:"manual",dimensions:[],note 写明原因。严禁估尺寸、写任意 Python 或声称已建模。';
+
+export function compileDrafts(parts,scripts) {
+  if(!Array.isArray(scripts)||scripts.length!==parts.length)throw Error('DRAFT_PARTS_REQUIRED');
+  return parts.map(p=>{
+    const {op,plane,dimensions,note}=scripts.find(x=>x?.part===p.id)??{};
+    const fail=()=>{throw Error('DRAFT_SCRIPT_INVALID: '+p.id+'，核对 op、基准面和尺寸名称及顺序')};
+    if(!usable(note)||!Array.isArray(dimensions)||p.shape!=='custom'&&op!==p.shape)fail();
+    if(op==='manual'&&!dimensions.length)return {part:p.id,op,note,program:[]};
+    if(!Object.hasOwn(minimum,op)||op==='custom'||dimensions.length!==minimum[op]||
+      !['Front Plane','Top Plane','Right Plane'].includes(plane)||op==='sphere'&&plane!=='Front Plane')fail();
+    const mm=dimensions.map(name=>p.dimensions.find(d=>d.name===name)?.mm);
+    if(!mm.every(v=>Number.isFinite(v)&&v>0)||new Set(dimensions).size!==dimensions.length||op==='tube'&&mm[0]<=mm[1])fail();
+    const [a,b]=mm;
+    const program=op==='sphere' ? [['create_sphere',0,0,0,a/2]] : [
+      ['begin_sketch',plane],op==='box'?['rect',0,0,a,b]:['circle',0,0,a/2],
+      ...(op==='tube'?[['circle',0,0,b/2]]:[]),['end_sketch'],['extrude',mm.at(-1)]
+    ];
+    return {part:p.id,op,dimensions,plane,note,program};
+  });
+}
+
+export function checkModel(spec,model,results){
+  if(!model)return;
+  const fail=msg=>{throw Error('CAD_SPEC_INVALID: '+msg+'，用 support 退回补算或修订建模清单')};
+  if(spec.parts.length!==model.parts.length)fail('零件数量与编排不一致');
+  for(const item of model.parts){
+    const part=spec.parts.find(p=>p.id===item.id), pose=spec.placement.find(p=>p.part===item.id);
+    if(!part||pose?.to!==item.to||pose.datum!==item.datum)fail(item.id+' 零件或装配基准不一致');
+    for(const [name,ref] of Object.entries(item.dimensions)){
+      if(!part.dimensions.some(d=>d.name===name&&d.basis===ref&&d.unit==='mm'))fail(item.id+' 缺少 '+name+' ← '+ref);
+    }
+    for(const d of part.dimensions){
+      const [id,key]=d.basis.split('.');
+      const b=results[id]?.boundParameters?.[key];
+      if(b && b.part!==item.id && b.part!=='assembly')fail(d.basis+' 属于 '+b.part+'，不能用作 '+item.id+' 的尺寸');
+    }
+  }
 }

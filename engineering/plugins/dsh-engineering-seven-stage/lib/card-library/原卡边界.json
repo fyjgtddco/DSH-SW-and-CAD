@@ -78,5 +78,53 @@
     "end": 728,
     "revisionLines": [],
     "sha256": "69cc3ff1806998d2d8a4d821af42929cdb601d8a83ce9b60571b49ab79a7b2c1"
+  },
+  "B01-K1": {
+    "location": "6_现代设计与创新设计/各岗原始产物/B01.md#L690",
+    "end": 727,
+    "revisionLines": [],
+    "sha256": "c78b7efc27073141ac2fc6eac071b0473588dc99b61fb417ea64c1957547171d"
+  },
+  "V5-C01-001": {
+    "location": "5/各岗原始产物/C01/cards.md#L14",
+    "end": 51,
+    "revisionLines": [],
+    "sha256": "0892968dc8f0b2669b754122581c8ad0da955a8291fc6a63572f3308ca383280"
+  },
+  "V5-C01-006": {
+    "location": "5/各岗原始产物/C01/cards.md#L219",
+    "end": 255,
+    "revisionLines": [],
+    "sha256": "d707d74fa76d1cb088e1f478960f1303af960a629e09f7738c7b5e222e92aa0c"
+  },
+  "V5-C01-008": {
+    "location": "5/各岗原始产物/C01/cards.md#L300",
+    "end": 340,
+    "revisionLines": [],
+    "sha256": "58ea934a323652be030842026fe45198e7ba080523967817ca566680946b5932"
+  },
+  "V5-C01-010": {
+    "location": "5/各岗原始产物/C01/cards.md#L407",
+    "end": 447,
+    "revisionLines": [],
+    "sha256": "d9d233fac9afea5842be2c416fd386c4e545600dba99a87126ee4592b2a3e064"
+  },
+  "V5-C01-014": {
+    "location": "5/各岗原始产物/C01/cards.md#L606",
+    "end": 655,
+    "revisionLines": [],
+    "sha256": "4b5fb14c88c4cce3fdf93dee83b233564275785d2ecccc1390b93687c4931329"
+  },
+  "V5-C01-015": {
+    "location": "5/各岗原始产物/C01/cards.md#L660",
+    "end": 705,
+    "revisionLines": [],
+    "sha256": "6fab8ff00e75c5e2f72d5c9542fc4bcbab6f74109b964ea5fcf8d63ea82d93a7"
+  },
+  "V5-C01-021": {
+    "location": "5/各岗原始产物/C01/cards.md#L981",
+    "end": 1032,
+    "revisionLines": [],
+    "sha256": "4dffc3230534a76b4bee732a269f3c5787556781b06f91d600260b326acc9e9b"
   }
 }

@@ -225,19 +225,22 @@
 
                 【工程设计分析】真实主对话调用 engineering_analysis_step action=start。
                   可用 messages 查看原始需求消息 ID，再传 requirementMessageId 和 depth。
-                  1.x 由总控只核实功能、工况、约束和验收。真人确认基线后，2.1 总控按依赖编排任务。
+                  2.1 先按需求召回候选专家卡，只问影响选卡的机械范围。确认范围后由总控按选卡和依赖编排任务。
                   · 插件把问题写进 status.question 时，用 ask_user_question 原样问用户，
                     再用 action=capture 回填【宿主答复的消息 ID】；禁止用正文代替提问，禁止自拟用户答复；
-                  · ★实际参数题（question.designIntake=true）直接用 ask_user_question 自填，不加 options、档位或默认值，按原题一次提交。
-                    waitingForData=true 时说明缺项并停下等资料，用户准备好后再按题面提问，禁止代填和反复派工。
-                    其余选择题请原样透传 status.question.items 的 options（label/description 不改写、不增删），
+                  · 具体设计参数交 AI 按卡推导、计算、校核和存档，缺计算退回总控补题。禁止让用户提供设计尺寸或代算。
+                    原样透传 status.question.items 的 options（label/description 不改写、不增删），
                     禁止把带选项的题改成开放式填空，禁止自拟选项，禁止用正文列问题让用户手写答案；
-                    若非实际参数题没有 options 或选项不合法，不要自行补题，回报插件错误等待修复；
-                  · 编程助手按受支持规则计算，设计工程师负责选型取舍。只有可比结果才派分析师。
-                  · 全部问题存档后，插件派系统工程师独立复核功能、性能、风险和接口。退回时以 action=retry_cards
+                    若题目没有 options 或选项不合法，不要自行补题，回报插件错误等待修复；
+                  · 总控编排后由 Design 按五项审查选卡、查漏。缺专卡只能通过插件查国家标准全文公开系统，题录不作验收。
+                  · Math 负责数值、单位校核及可比方案的差值，Design 负责设计取舍。Coding 用已归档的上游尺寸编写 SW 初版。
+                  · 全部问题存档后，插件派 Systems 在 4.1 独立复核功能、性能、风险和接口。退回时以 action=retry_cards
                     指定问题编号，现场输入变化用 action=revise 再收取真人答复。
                   · 独立复核通过后展示建模规格和审核结论，并收取真人批准。
                     批准后主对话执行 mode2_flow.py register-design，才允许 select。
+                  · 把返回的 coding_drafts 和 draft_runner 路径交对应建模小屋。按原规则开房后，先执行
+                    python sw_bridge.py run "<draft_runner>" "<零件ID>" --room "<本房间名>"，以回执中的新文档为初版继续加工。
+                    未成功要报告原因。manual 项按 note 单独设计。未保存初版不能算正式零件，禁止覆盖用户文件。
                   没批准/没登记就 select → EXPERT_HANDOFF_REQUIRED；用户改答后不重登记 → EXPERT_DESIGN_CHANGED。
 
                 【串行E】todo 列全 → 逐房间：mode_gate.py room-start(须在建 subagent 前) → subagent_fork → 等完成(list_agents)
@@ -261,8 +264,6 @@
                   · 波 3 一次出图很多件（10 张图 + DWG + CADX）时，可再拆成 2 个子代理
                     （零件图 / 总装图）分别串行跑，别让一个屋扛全部。
 
-                【记忆契约】压缩遵守 memory_gate.py compaction-prep 返回的保真红线。
-                reset/recover 前先过 page-check --dirty；脏页须落盘并建立检查点。
                 载荷、约束、授权和台账以当前任务磁盘文件为准；Evidence 指针需回读核实。
                 
                 【并行D】房间表以编制为准，select 给几个就开几个（空=全完成）。
@@ -576,210 +577,24 @@
             isolate:
               compaction: true
               toolResultPruner: true
-              # 新一代压缩器要 provide('engineeringCompactionAudit')（独立审核插件）。
-              # 不放进 isolate 的话，审核服务会落到外层作用域，与压缩器不在同一个
-              # 隔离上下文里，commit 复核读不到自己的 journal。
-              engineeringCompactionAudit: true
-              engineeringStepMemory: dsh-engineering-step-memory
             config:
-              # ── 【2026-11-08】换成工程模式专用压缩器 ────────────────────────
-              # 用户要求：「压缩历史的插件是在工程模式下面的，只在工程模式里面触发，
-              #   不要跑到其他模式里面触发」。
-              #
-              # 为什么换 name 而不是在宿主层再挂一次：
-              #   压缩服务在同一上下文只能有一个实例（ctx.compaction）。把它写在
-              #   【本 preset 的 compaction 子项】里，天然就只在 engineering 会话
-              #   上下文内生效；标准/极简等其它预设读的是它们自己的 compaction-basic，
-              #   两边互不相干，绝不会串台。
-              #
-              # 它继承 @deepseek-ai/dsh-compaction-basic，只覆盖 summarize() ——
-              # 选区/锁/事件/计量全部沿用父类，替换压缩器不会破坏会话存档。
-              # 配置项与父类完全一致（阈值口径见下方注释）。
-              # ══ 【2026-11-16 换成受约束记忆压缩器】══════════════════════════
-              # 用户要求：「放在工程模式插件内部和 DSH-工程记忆压缩插件 内部，
-              #   和工程模式配套，只有工程模式可以替代内部的压缩插件历史；
-              #   非工程模式一页是可以使用这个插件的」。
-              #
-              # 因此 name 从 dsh-engineering-compaction 改成
-              # dsh-engineering-memory-guarded：
-              #   · 它只在【本 preset 的 compaction 子项】里出现，天然只在
-              #     engineering 会话上下文生效 —— 标准/极简等其它预设读的是
-              #     它们自己的 compaction-basic，绝不会串台；
-              #   · 同一上下文只能有一个 ctx.compaction，所以这是"替换"而不是
-              #     "并存"，不能同时挂两个压缩后端。
-              #
-              # 新一代引擎做什么（详见该包 README）：
-              #   · 不调 LLM 写摘要，改用确定性快照：活动尺寸约束 + 依赖图 +
-              #     用户原文页；模型改不了摘要内容；
-              #   · 派生值必须登记 parents，上游一改就级联撤下；
-              #   · 提交要过独立审核（重新读回已落盘会话核对真实替换事件）；
-              #   · 断点可恢复（agent.previous.json + pending 重做）。
-              # 每个会话的压缩历史写独立账本 compaction_history_v2.jsonl，
-              # 与旧插件的 compaction_history.jsonl 在【同一个 state_dir】，
-              # UI 侧合并展示（图一/图二那两条黄圈），换后端不会让面板变空。
-              #
-              # ⚠️ 注释必须写在【- id: 上方】。tools/check_preset_keys.py 只在
-              #   `- id: compaction-engineering` 之后 8 行内找 `config:`，
-              #   把大段注释塞在两者之间会让它报"没有 config:"（实测踩过）。
-              - id: compaction-engineering
-                name: 'dsh-sw-and-cad/memory-guarded'
+              # ── 【2026-12-22】压缩后端换回官方 @deepseek-ai/dsh-compaction-basic ──────────
+              # 受约束记忆压缩器（dsh-engineering-memory-guarded）及其审核、账本、
+              # 压缩历史面板与记忆契约（memory_gate）已整体删除；本组只保留官方压缩器，
+              # 并继续显式配置阈值，保持 200K 触发口径不变：
+              #   · thresholdRatio: 0.2   → 1M 窗口 × 0.2 = 200K 触发（用户指定）
+              #   · headroomTokens: 8000   → 预留余量不变
+              #   · maxTokens: 16000       → 显式声明摘要输出上限，切断与 headroom 的联动
+              #   · retainRatio: 0.16      → 最近原文保留比例
+              #   · modelPolicies          → HY4 Flash 供应商计量差补偿，保留 16,000 tokens 原文
+              # ⚠️ 只能写官方白名单里的键（见 tools/check_preset_keys.py 的 HOST_ALLOWED_KEYS）。
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
                 config:
-                  # ══ 【A14 修复】阈值必须跟【实际窗口】成比例，不能钉死在 ~100K ══
-                  # 现场（2026-11-07 会话）：6 次压缩触发点全落在
-                  #   99,838 – 100,025 token（见 :1116/:1636/:2304/:3206/:4186/:4506），
-                  #   而 :224 记录的 contextWindow 是 **200000**。
-                  #   也就是说：窗口 200K，却在 100K 就压缩 —— 白白丢掉一半可用上下文，
-                  #   长任务被迫压缩 6 次，每次都要重发 70–100K 前缀。
-                  #
-                  # 口径（对齐 02 文档「修复」）：阈值 = contextWindow × 0.7。
-                  #
-                  # ══ 【BUG-A14 修复·核算结论】只调 ratio 是【不够】的 ════════════
-                  # 宿主真实公式（@deepseek-ai/dsh-compaction-basic/lib/index.js:124-147
-                  #   resolveCompactSpec，逐字核对，勿凭猜）：
-                  #     messageBudgetTokens  = contextWindow − reservedCompletionTokens
-                  #     pressureBudgetTokens = messageBudgetTokens − policy.headroomTokens
-                  #     thresholdTokens      = min(contextWindow × thresholdRatio,
-                  #                                pressureBudgetTokens)
-                  # 其中（同文件 757-759 reservedCompletionTokens）：
-                  #     reservedCompletionTokens = header.config.maxTokens
-                  #                              ?? defaultMaxTokens ?? 0
-                  #
-                  # 判据（200K 窗口反推）：
-                  #   · reserved=0    → 预算项 152000，比例项 140000 → **比例项生效 = 140K** ✓
-                  #   · reserved=65536→ 预算项  86464，比例项 140000 → **预算项生效 =  86K** ✗
-                  #     也就是说：reserved 一高，改 ratio 不但没用，阈值反而【比原来
-                  #     ~100K 更低】—— 压缩更早发生，正是 A14 要治的病。
-                  #   · 要让 140K 生效，必须满足 200000−reserved−48000 ≥ 140000
-                  #     → reserved ≤ 12000。而适配器给的 defaultMaxTokens 可能是 256K
-                  #     （llm-deepseek:450），那样 messageBudget 直接为负、
-                  #     宿主抛 TargetPressureConfigError（压缩彻底不工作）。
-                  #
-                  # 现实约束（不硬凑）：reserved 由【适配器/路由】决定，不是本 yml 能配的；
-                  #   所以这里给出一组【在 reserved=0 与 reserved=64K 两侧都安全】的值：
-                  #     headroom 从 48000 降到 8000 → 预算项 = 窗口−reserved−8000，
-                  #     reserved=64K 时 = 200000−65536−8000 = 126464（仍是预算项生效，
-                  #     但比 86K 明显更接近 140K，且保留 8K 安全余量）。
-                  #   ⚠️ 把它压到 0 会把"网关真实上限低于声明窗口"的保护一起拿掉
-                  #     （192K 声明/100K 真实的场景会一路压到超限才动），所以不取 0。
-                  #
-                  # 结论（如实写）：200K 窗口下，该宿主在本配置下实际阈值 ≈126K，
-                  #   达不到名义上的 140K —— 但那仍然是"用满窗口的 63%"，
-                  #   相比修复前的 50%（100K）是实打实的改善。
-                  #   真实生效值请以 /dsh-engineering-ui/compaction-history 返回的
-                  #   threshold{value, limiter:'ratio'|'budget'} 为准（那是按真实
-                  #   contextWindow 现算的，不是抄 yml 的名义值）。
-                  #
-                  # ══ 【2026-11-11 修正·与官方默认平齐】0.7 → 0.8 ══════════════
-                  # 用户提问：「那个压缩的为啥一直都不压缩？按理来说官方的都会
-                  #   压缩几次，要不要把阈值往下调一点？和官方的压缩平齐会更好？」
-                  #
-                  # ── 先回答"为什么一直不压缩"（这不是配置问题）──────────────
-                  # 实测（验收会话 20261111_131815，9 个会话的 usage 字段逐个统计
-                  #   inputTokens + cacheReadTokens）：
-                  #     峰值上下文最高 384,522 token，窗口 1,000,000。
-                  #   阈值 0.7 → 700,000。384K 远达不到 700K，所以【零次压缩是
-                  #   预期行为，不是故障】。"官方都会压几次"的前提是窗口 200K 级别
-                  #   （跑 30 万 token 的会话自然要压好几次）；本机是 1M 窗口。
-                  #
-                  # ── 为什么是"往上"而不是"往下"调 ────────────────────────────
-                  # 原话里说"往下调一点"，但方向要反过来：
-                  #   阈值 = min(窗口×ratio, 窗口−reserved−headroom)
-                  #   往下调 ratio = 更早压缩 = 更频繁丢细节 + 每次重发长前缀，
-                  #   正是 A14 要治的病（历史上 200K 窗口在 100K 就压，白丢一半）。
-                  #   要"更容易触发压缩"，只能【抬高】ratio 或【减小】headroom。
-                  #
-                  # ── 与官方平齐（本次决定）──────────────────────────────────
-                  # 官方 @deepseek-ai/dsh-compaction-basic 的内置默认（从安装体
-                  #   lib/index.js 逐字核对）：
-                  #     DEFAULT_THRESHOLD_RATIO = 0.8
-                  #     headroomTokens 默认      = 65536
-                  #     DEFAULT_RETAIN_RATIO     = 0.16
-                  # 这里取【ratio 平齐官方 0.8】，但 headroom 保留工程模式更小的
-                  #   8000 —— 理由是机械设计会话单轮工具输出极大（整段 JSON /
-                  #   建模脚本），需要更多消息预算；headroom 只影响"预算项"是否
-                  #   成为瓶颈，取 8000 能让比例项稳定生效（1M 窗口 → 800K）。
-                  #   实测口径：1M 窗口下两者都得 800K，reserved=0 与 65536 同值，
-                  #   所以这条只是"更贴近官方语义"，不是"更激进"。
-                  # retainRatio 同步平齐官方 0.16（保留更多原文，少丢数值）。
-                  #
-                  # ══ 【2026-11-12 修复·压缩"压不动"的真因】══════════════════════
-                  # 上面那句"headroom 只影响预算项"是【错的】，必须纠正（保留原文
-                  #   以供对照，别删）：
-                  #
-                  # 宿主 dsh-compaction-basic/lib/index.js:63-64 逐字是：
-                  #     const headroomTokens = config.headroomTokens ?? 65536;
-                  #     const maxTokens      = config.maxTokens ?? headroomTokens;
-                  # → **没显式配 maxTokens 时，headroomTokens 同时就是摘要器的
-                  #   输出上限**。它不只影响"何时开始压"，还决定"摘要能写多长"。
-                  #
-                  # 现场证据（46 个发生过压缩的会话、277 次 compaction/end）：
-                  #   · headroom=48000 时期（11-01 / 11-07）：maxTokens=48000，
-                  #     183 次 compaction/summary，压缩基本正常；
-                  #   · 本文件把 headroom 降到 8000（11-08）后：maxTokens 跟着变
-                  #     8000，而 prompt.js 要求"Copy EVERY F-number and M-number
-                  #     ... one per line"（现场要抄 5000~7000 条）→ 输出必然被截断
-                  #     → 日志里 **54 次 `trae: llm response empty stream (code=3003)`**。
-                  #   · 另有 **26 次 `ENG_COMPACTION_NOT_SMALLER`**：
-                  #     "after L0 fact restoration the checkpoint is not smaller
-                  #      (input 165343 chars, output 461129 chars)" —— 输出是输入的
-                  #     2.79 倍，压缩把自己撑爆了。
-                  #
-                  # 结论：**降 headroom 会同时削弱摘要输出能力**，是一处隐蔽的
-                  #   耦合。修法不是把 headroom 调回去（那会让阈值降成 86K），
-                  #   而是【显式配 maxTokens】把两个概念拆开：
-                  #     · headroomTokens = 8000  → 只管阈值
-                  #     · maxTokens      = 48000 → 只管摘要输出上限（足够抄完编号）
-                  #
-                  # ══ 【2026-11-12 用户指定】阈值改成 200K（原 800K）══════════════
-                  # 用户原话：「改成200k压缩，不要800k」。
-                  #
-                  # 为什么是 ratio 0.2：当前默认路由 marvis/main-auto 的
-                  #   contextWindow = 1,000,000（日志 request/context 实测），
-                  #   而阈值 = min(窗口×ratio, 窗口−reserved−headroom)。
-                  #   reserved = header.config.maxTokens ?? 0 = 0（marvis 信封
-                  #   刻意不声明 maxTokens），headroom = 8000
-                  #   → 预算项 = 992000，远大于比例项 → **比例项生效**。
-                  #   要得到 200,000 → ratio = 200000/1000000 = 0.2。
-                  #
-                  # ⚠️ 这是【按窗口比例】而不是绝对 token 数：换成 200K 窗口的
-                  #   provider 时阈值会变成 40000，那对小窗口是过频压缩。
-                  #   若将来固定走小窗口模型，应改回较高 ratio 或改用 modelPolicies
-                  #   按模型单独设阈值（宿主支持 modelPolicies[].thresholdRatio）。
-                  #
-                  # ⚠️ 200K 阈值意味着【压缩会频繁发生】（当前会话峰值已到 ~480K，
-                  #   即每涨到 200K 就压一次）。压缩本身是有损的，必须先保证
-                  #   "压得动"—— 见下面 maxTokens 与 facts 回填的三处修复。
                   thresholdRatio: 0.2
                   headroomTokens: 8000
-                  # ⚠️ 显式声明摘要输出上限，切断与 headroomTokens 的联动。
-                  #    不写这行 = 上限被 headroom 压到 8000 = 必截断 = empty-stream。
-                  #
-                  # 【2026-11-12 调整】48000 → 16000。
-                  # 为什么：当前主路由 buddy/deepseek-v4.1-flash 的
-                  #   header.config.maxTokens = 128000（日志实测），
-                  #   而摘要请求体量 = 输入(分段字符预算) + 输出(maxTokens)。
-                  #   原来输入 ≈64000 字符 + 48000 输出 ≈ 112K，贴着 128K 上限
-                  #   → 网关易判超限/截断 → 用户看到压缩报错。
-                  #   现在输入 36000 字符（由插件内置默认）+ 16000 输出 ≈ 52K。
-                  #   ⚠️ 48000 曾是 11-01/11-07 的成功值，但那时是 trae 网关、
-                  #      窗口 200K 的配置；现在路由与窗口都变了，照搬旧值反而贴边。
-                  #
-                  # ⛔ 【严禁在此处写 chunkChars】—— 血的教训（2026-11-12）：
-                  #   宿主 resolveConfig() 第一行就是
-                  #     validateKeys(config, BASIC_COMPACT_CONFIG_KEYS, "BasicCompactionConfig")
-                  #   BASIC_COMPACT_CONFIG_KEYS 是【严格白名单】，只有：
-                  #     thresholdRatio / headroomTokens / retainRatio / retainTokens /
-                  #     summarizationProvider / summarizationModel / maxTokens /
-                  #     compactionRetries / maxOverflowRetries / modelPolicies / auto
-                  #   一旦多写一个键（例如 chunkChars），宿主直接抛
-                  #     "BasicCompactionConfig: unknown key chunkChars"
-                  #   → **整个 engineering preset 装载失败、工程模式从列表里消失**。
-                  #   分段字符预算请走环境变量 DSH_ENG_COMPACTION_CHUNK_CHARS
-                  #   （那是插件自己读的，不经宿主 schema 校验）。
                   maxTokens: 16000
                   retainRatio: 0.16
-                  # HY4 Flash 的供应商用量与本地消息计量有差值。近期原文保留 16,000
-                  # tokens，给 192,000 tokens 的触发线留出余量，避免逐工具步压缩。
                   modelPolicies:
                     - provider: buddy
                       model: hy4flash-free
@@ -800,7 +615,6 @@
 
           # ── 委派和工作流 ────────────────────────────────────────────────────────────
           # 支持子代理并行处理复杂设计任务（如同时计算多个零件的尺寸）
-
           - id: delegation
             name: cordis:group
             group: true
@@ -917,6 +731,15 @@
                 PYTHONUTF8: '1'
               failOnStartupError: false
 
+          # 金鱼记忆只隔离分析子代理，任务和结果仍由工程设计分析管理。
+          # 【2026-12-22】步骤记忆（engineeringStepMemory）已并入本包：apply() 会一并
+          #   安装并提供该服务；下面的 isolate 标签让 seven-stage 解析到同一实例。
+          - id: engineering-context-isolation
+            name: 'dsh-sw-and-cad/context-isolation'
+            isolate:
+              engineeringStepMemory: dsh-engineering-step-memory
+              engineeringContextIsolation: dsh-engineering-context-isolation
+
           # 🔴 【2026-11-18 事故修复 · 配置默认值】
           #   现场报错：webserver: duplicate exact route "/dsh-engineering-ui/agents"
           #   根因：workerProvider/stateDir 之前写成 ''（空串），install() 见空串就
@@ -941,6 +764,7 @@
             name: 'dsh-sw-and-cad/seven-stage'
             isolate:
               engineeringStepMemory: dsh-engineering-step-memory
+              engineeringContextIsolation: dsh-engineering-context-isolation
             config:
               # 留空 = 交给插件自己解析（它按 DSH_SEVEN_STAGE_* → DSH_STATE_DIR
               # → DSH_HOME/.agent-presets/engineering/tools → homedir()/.dsh

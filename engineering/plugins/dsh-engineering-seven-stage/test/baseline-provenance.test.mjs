@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { install } from '../lib/index.js';
-import { createStepMemory } from '../../dsh-engineering-memory-guarded/lib/step-memory.js';
+import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
 
 // 回归（2026-12-18 · BUG-004，现场任务 20261218_203331_BEE3FA79）：
 //   真人已确认 3 项输入，worker 把归纳后的 profile 条目标成 origin=真人确认 提交 baseline 1.1，

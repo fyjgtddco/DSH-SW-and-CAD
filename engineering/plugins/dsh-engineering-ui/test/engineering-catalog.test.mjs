@@ -113,20 +113,23 @@ test('STAGES：七阶段顺序与 README 一致', () => {
 test('resolveCatalog：installed / source / missing 三态判定正确', () => {
   const root = mkdtempSync(join(tmpdir(), 'eng-catalog-'));
   try {
-    // 造一个假的包根：只有七阶段插件的仓库副本存在
+    // 造一个假的包根：只有七阶段与金鱼记忆插件的仓库副本存在
     const pkgRoot = join(root, 'pkg');
     mkdirSync(join(pkgRoot, 'plugins', 'dsh-engineering-seven-stage'), { recursive: true });
     writeFileSync(join(pkgRoot, 'plugins', 'dsh-engineering-seven-stage', 'package.json'),
       JSON.stringify({ name: 'dsh-engineering-seven-stage', version: '9.9.9' }));
+    mkdirSync(join(pkgRoot, 'plugins', 'dsh-engineering-context-isolation'), { recursive: true });
+    writeFileSync(join(pkgRoot, 'plugins', 'dsh-engineering-context-isolation', 'package.json'),
+      JSON.stringify({ name: 'dsh-engineering-context-isolation', version: '0.1.0' }));
     // tools/ 也要有：sw-bridge 等 engine 条目的 repo 指向它（临时根里必须存在，
     //   否则测出来的是"missing"而不是我们要验的"source"）。
     mkdirSync(join(pkgRoot, 'tools'), { recursive: true });
     writeFileSync(join(pkgRoot, 'tools', 'sw_bridge.py'), '# fixture\n');
-    // 造一个假的 profile：只有 memory-guarded 被装进去
+    // 造一个假的 profile：只有「金鱼记忆」被装进去
     const profile = join(root, 'profiles', 'desktop');
-    mkdirSync(join(profile, 'node_modules', 'dsh-engineering-memory-guarded'), { recursive: true });
-    writeFileSync(join(profile, 'node_modules', 'dsh-engineering-memory-guarded', 'package.json'),
-      JSON.stringify({ name: 'dsh-engineering-memory-guarded', version: '1.0.1' }));
+    mkdirSync(join(profile, 'node_modules', 'dsh-engineering-context-isolation'), { recursive: true });
+    writeFileSync(join(profile, 'node_modules', 'dsh-engineering-context-isolation', 'package.json'),
+      JSON.stringify({ name: 'dsh-engineering-context-isolation', version: '0.1.0' }));
     const dshHome = join(root, 'home');
     mkdirSync(dshHome, { recursive: true });
 
@@ -136,8 +139,8 @@ test('resolveCatalog：installed / source / missing 三态判定正确', () => {
 
     assert.equal(byId['seven-stage'].status, 'source', '仓库有、没装 → source');
     assert.equal(byId['seven-stage'].version, '9.9.9', '版本必须从 package.json 读');
-    assert.equal(byId['memory-guarded'].status, 'installed', '装进 profile → installed');
-    assert.equal(byId['memory-guarded'].version, '1.0.1');
+    assert.equal(byId['context-isolation'].status, 'installed', '装进 profile → installed');
+    assert.equal(byId['context-isolation'].version, '0.1.0');
     assert.equal(byId['sw-bridge'].status, 'source', 'tools 在仓库里有 → source');
     assert.equal(byId['skill-sw-design'].status, 'missing', '技能两边都没有 → missing');
   } finally {

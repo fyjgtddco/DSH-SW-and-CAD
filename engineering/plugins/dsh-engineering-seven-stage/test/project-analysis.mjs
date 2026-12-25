@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { install } from '../lib/index.js';
-import { createStepMemory } from '../../dsh-engineering-memory-guarded/lib/step-memory.js';
+import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
+import { apply as installIsolation } from '../../dsh-engineering-context-isolation/lib/index.js';
 import { projectEngineeringWorkflow } from '../../dsh-engineering-ui/lib/run-log/run-log-route.mjs';
 
 const dir=mkdtempSync(join(tmpdir(),'dsh-project-'));
@@ -13,7 +14,7 @@ try {
   const workflowFile=join(dir,'workflow.json');
   const statePath=join(dir,'job.expert.json');
   const state=()=>JSON.parse(readFileSync(statePath,'utf8'));
-  writeFileSync(workflowFile,JSON.stringify({task_id:'job',seven_stage_root_session_id:'root',analysis_engine:'seven_v03',param_depth:'full'}));
+  writeFileSync(workflowFile,JSON.stringify({task_id:'job',seven_stage_root_session_id:'root',analysis_engine:'seven_v03'}));
   const awakenings=[], agents=new Map(), hooks=new Map();
   const rootMessages=[{id:'raw',role:'user',source:{kind:'user'},
     content:[{type:'text',text:'Civilian shaft and hub fixture. Width is to be measured. No axial sliding.'}]}];
@@ -34,7 +35,11 @@ try {
   let tool, attemptsToSpawn=0;
   const fresh=process.argv.includes('--fresh');
   const launched=[];
-  install({agents,engineeringStepMemory:memory,subagents:{
+  const services = new Map([['engineeringStepMemory', memory]]);
+  const get = name => services.get(name);
+  installIsolation({get, provide:(k,v)=>services.set(k,v), on:(k,f)=>hooks.set(k,f)});
+  const isolated = agent => memory.project({sessionId:agent.session.id}).step.isolated === true;
+  install({agents,get,subagents:{
     async startActivation(spec){
       attemptsToSpawn++;
       assert.ok(fresh);
@@ -88,16 +93,6 @@ try {
     checks:[{id:'fit',criterion:'The fixture fits the mounting envelope'}]};
 
   let status=await call(root,'start',{requirementMessageId:'raw'});
-  assert.deepEqual(status.question.items.map(q=>q.key),['use','load','space','acceptance']);
-  assert.equal(status.active,undefined);
-  const fields=status.question.items;
-  assert.equal((await reply(fields.map(q=>({...q,question:'改写'})),'伪造')).error,'EXPERT_ANSWER_INCOMPLETE');
-  status=await reply(fields,{use:'轴毂定位',load:'空载 0 N',space:'300',acceptance:''});
-  assert.equal(status.question.waitingForData,true);
-  assert.deepEqual(status.question.items.map(q=>q.key),['space','acceptance']);
-  assert.equal((await call(root,'dispatch')).question.items[0].id,status.question.items[0].id);
-  status=await reply(status.question.items,{space:'300 mm 台面螺栓安装',acceptance:'室内重复定位误差 1 mm'});
-  assert.equal(state().active.packet.confirmedInputs.load.value,'空载 0 N');
   assert.equal(status.active.stepId,'1.1',JSON.stringify(status));
   if (fresh) {
     assert.deepEqual(launched,[{label:'工程总控',parent:'root'}]);
@@ -115,6 +110,7 @@ try {
     console.log('On-demand creation passed');
   } else {
   assert.deepEqual(awakenings,['planner']);
+  assert.equal(isolated(planner),false);
   assert.equal(attemptsToSpawn,0);
   assert.equal((await call(foreign,'read',{},status.active)).error,'EXPERT_STEP_IDENTITY_MISMATCH');
   assert.match(JSON.stringify(projected(planner).messages),/Width is to be measured/);
@@ -146,6 +142,7 @@ try {
   status=await reply(status.question.items[0],'批准',true);
   assert.equal(status.active.stepId,'2.1');
   assert.equal(state().active.worker,'planner');
+  assert.equal(isolated(planner),true);
   assert.equal((await submit(planner,{problems:[{...fit,role:'review'}]})).error,'PROJECT_ROLE_INVALID');
   assert.equal((await submit(planner,{problems:[{...fit,role:'programmer',rule:'unapproved'}]})).error,'PROJECT_CALCULATION_RULE_REQUIRED');
   assert.equal((await submit(planner,{problems:[{...fit,role:'analyst'}]})).error,'PROJECT_COMPARABLE_RESULTS_REQUIRED');
@@ -164,6 +161,7 @@ try {
   assert.equal((await submit(planner,{problems:jobs})).phase,'closing');
   status=await turn(planner);
   assert.equal(status.active.stepId,'2.2');
+  assert.equal(isolated(agents.get(state().active.worker)),true);
   if (extended) {
     assert.equal(state().active.worker,'programmer');
     assert.equal((await submit(programmer,{width:{value:240,unit:'mm'}})).error,'PROJECT_CALCULATION_MISMATCH: width');
@@ -208,24 +206,8 @@ try {
   renameSync(archives+'-saved',archives);
   assert.equal((await submit(design,{width:{value:25,unit:'cm'}})).phase,'closing');
   status=await turn(design);
-  assert.equal(status.phase,'blocked');
-  assert.equal(status.active,undefined);
-  const baseVersion=status.baselineVersion, priorFit=state().results.fit.receipt;
-  assert.deepEqual(status.question.items.map(q=>q.key),['cad_dimensions','cad_datum','cad_fit','cad_material','cad_source']);
-  status=await reply(status.question.items,{cad_dimensions:'需按图纸或实测补证',cad_datum:'底面中心',
-    cad_fit:'H7/g6',cad_material:'6061',cad_source:'图纸 F-01 R2'});
-  assert.deepEqual(status.question.items.map(q=>q.key),['cad_dimensions']);
-  status=await reply(status.question.items,'定位板宽 250 mm');
+  assert.equal(status.question,undefined);
   assert.equal(status.active.cardId,'dsh-cad-handoff');
-  assert.equal(state().active.packet.inputs.cad_material.value,'6061');
-  assert.equal((await call(design,'support',{reason:'还缺固定孔间距及图纸位置'},status.active)).phase,'blocked');
-  status=await call(root,'status');
-  assert.equal(status.question.items[0].key,'cad_supplement_1');
-  assert.equal((await call(design,'submit',{},status.active)).error,'EXPERT_STEP_ACTION_DENIED');
-  status=await reply(status.question.items,'图纸 F-01 R2 固定孔距 50 mm');
-  assert.equal(status.baselineVersion,baseVersion);
-  assert.deepEqual(state().results.fit.receipt,priorFit);
-  assert.equal(state().active.dependencies.find(dep=>dep.name==='cad_supplement_1').value,'图纸 F-01 R2 固定孔距 50 mm');
   assert.notEqual(first.sessionId,projected(design).sessionId);
   assert.equal(state().active.dependencies.find(item=>item.name==='fit.width').value,250);
   assert.doesNotMatch(JSON.stringify(projected(design)),/OLD_HISTORY/);
@@ -240,6 +222,7 @@ try {
   assert.equal(status.question,undefined);
   assert.equal((await call(root,'review',{rooms})).error,'PROJECT_REVIEW_AUTOMATIC');
   assert.equal(state().active.worker,'review');
+  assert.equal(isolated(review),false);
   assert.doesNotMatch(JSON.stringify(projected(review)),/OLD_HISTORY|originalRequirement/);
   gate(false);
   const findings={function:'Location checked',performance:'Fit checked',risk:'Envelope checked',
@@ -265,7 +248,7 @@ try {
   gate(false);
   assert.equal((await reply(status.question.items[0],'批准',true)).phase,'approved');
   gate(true);
-  assert.equal(projectEngineeringWorkflow(state()).stages[2].steps[1].status,'complete');
+  assert.equal(projectEngineeringWorkflow(state()).stages[3].steps[1].status,'complete');
   assert.equal(projectEngineeringWorkflow({...state(),analysisKind:undefined}).stages[1].title,'按卡求解');
   assert.deepEqual([...new Set(awakenings)],process.argv.includes('--support') ?
     ['planner','programmer','analyst','design','review'] : ['planner','design','review']);

@@ -85,7 +85,7 @@ let mod = null;
 }
 
 test('client.js 能导出核心组件（模块可执行）', () => {
-  for (const name of ['SubagentConsole', 'EngPartsBoard', 'EngCompactPanel', 'apply']) {
+  for (const name of ['SubagentConsole', 'EngPartsBoard', 'EngPluginCatalog', 'apply']) {
     assert.equal(typeof mod[name], 'function', '应导出 ' + name);
   }
 });
@@ -106,11 +106,6 @@ test('EngPartsBoard 紧凑模式：样式类必须带上 compact', () => {
   assert.ok(el.p && String(el.p.className || '').includes('eng-parts-board'),
     '容器类名应为 eng-parts-board 系列，实际: ' + JSON.stringify(el.p && el.p.className));
   assert.ok(String(el.p.className).includes('compact'), '紧凑模式应带 compact 类，实际: ' + String(el.p.className));
-});
-
-test('EngCompactPanel 可渲染（开关关/开两种）', () => {
-  assert.doesNotThrow(() => mod.EngCompactPanel({ rootSessionId: 'x', selectedId: 'y' }),
-    'EngCompactPanel 渲染抛错 → 左列下半区消失');
 });
 
 test('SubagentConsole 可渲染（preset 不匹配时返回 null 是正常的）', () => {

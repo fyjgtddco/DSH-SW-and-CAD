@@ -111,8 +111,51 @@ const mtimeOf = (file) => {
 
 // 【2026-12-10 · 七阶段下线】七阶段（63 小步 / steps.json）已整体删除，
 // 分析路径只剩专家卡：
-//   · 有 <taskId>.expert.json → 按「开工审核 / 按卡求解 / 人工审核」三阶段投影；
+//   · 有 <taskId>.expert.json → 展示开工审核、按依赖求解、已选专家卡和审核。
 //   · 没有侧车 → 明确返回"尚未开始分析"，不再回退任何按步号投影的旧路径。
+
+// 只向界面传递卡号、标题和依据状态。匹配词里可能含有用户原话。
+const cardLayers=['基础原则','按需设计'];
+function recallSummary(state) {
+  // 【2026-12-25 第三批 · BUG-03】主状态文件只保留 recall 摘要（examples 置空、omitted:true），
+  //   完整候选元数据外置在 <taskId>.expert.payload.json；这里按需合并，界面展示不受影响。
+  let recorded=state.cardPlan?.recall ?? state.active?.packet?.recall;
+  let projectPlanRecall=false;
+  if(state.cardPlan?.recallRef==='payload') projectPlanRecall=true;
+  else if(state.active?.packet?.recallRef==='payload' && !state.cardPlan?.recall) projectPlanRecall=true;
+  if(projectPlanRecall && typeof state.__payloadRecall==='undefined' && typeof state.__payloadFile==='string'){
+    try {
+      const raw=fs.readFileSync(state.__payloadFile,'utf8');
+      const p=JSON.parse(raw);
+      state.__payloadRecall=p?.packetCardPlanRecall ?? p?.packetRecall ?? null;
+    } catch { state.__payloadRecall=null; }
+  }
+  if(Array.isArray(state.__payloadRecall) && (!Array.isArray(recorded) || recorded.every(g=>g?.omitted))) recorded=state.__payloadRecall;
+  if(!Array.isArray(recorded)) return [];
+  return cardLayers.map(layer=>{
+    const group=recorded.find(g=>g?.layer===layer);
+    return {layer,count:group?.count ?? 0,examples:(group?.examples ?? []).map(({id,title,reason})=>({id,title,reason}))};
+  });
+}
+
+async function recallDetails(state) {
+  const groups=recallSummary(state);
+  const b=state.baseline;
+  if (b?.frozen && state.cardPlan?.recall && groups.some(g=>g.count>g.examples.length)) {
+    try {
+      const {recallForDisplay}=await import('../../../dsh-engineering-seven-stage/lib/card-library/catalog.js');
+      const all=recallForDisplay({...b.frozen,inputs:b.inputs,scopeFirst:state.scopeFirst,expandCards:state.expandCards});
+      for(const group of groups){
+        const full=all.find(g=>g.layer===group.layer);
+        if(full?.count!==group.count || full.examples.length!==group.count ||
+           !group.examples.every((c,i)=>full.examples[i]?.id===c.id)) continue;
+        group.examples=full.examples.map(({id,title,reason})=>({id,title,reason}));
+        group.replayed=true;
+      }
+    } catch { /* 卡包不可用时仍可展示当时实际存档的样例。 */ }
+  }
+  return groups;
+}
 
 export function projectEngineeringWorkflow(state) {
   if (state?.schema==='dsh-expert-cards@1') {
@@ -123,30 +166,72 @@ export function projectEngineeringWorkflow(state) {
     const finished=state.phase==='approved';
     const hasStartup=Boolean(state.startupApproval);
     const phase=finished ? 'ready' : state.phase;
-    const cardStatus=card=>active?.cardId===card.id ? (state.phase==='blocked' ? 'waiting' : 'active')
+    const job=state.active?.packet;
+    const coding=active?.cardId==='dsh-coding';
+    const calculating=active?.cardId==='dsh-math';
+    const auditing=active?.cardId==='dsh-design-audit';
+    const cardStatus=card=>active?.cardId===card.id || calculating&&job?.target===card.id ? (state.phase==='blocked' ? 'waiting' : 'active')
       : Object.hasOwn(state.results ?? {},card.id) ? 'complete' : 'pending';
     const row=(id,title,status,outputs=[])=>({id,title,status,outputs});
+    // 重排时保留最近一次已签发清单，不能把本轮预选或自编题当成已签发卡。
+    const choosing=!!(routed && (!hasStartup || state.pendingRoute || state.waitingForBranch ||
+      ['route','route-options','route-screen'].includes(active?.cardId)));
+    const last=state.route?.parameters?.selected;
+    const previous=choosing && Array.isArray(last) && last.length>0;
+    const chosen=choosing ? last : state.chosenCards ?? last;
+    const selected=new Map((Array.isArray(chosen)?chosen:[]).filter(c=>c?.id).map(c=>[c.id,c]));
+    const expertSteps=[];
+    if(!choosing || previous) for(const task of cards){
+      const c=selected.get(task.id) ?? (!project ? task : !chosen ? task.expertCard : null);
+      if(!c || task.id==='dsh-cad-handoff') continue;
+      const ent=state.enterpriseChecks?.[task.id];
+      const drafts=state.coding?.filter(batch=>batch.parameters.sources.includes(task.id)).flatMap(batch=>batch.parameters.scripts)??[];
+      const progress=coding&&job?.sources?.includes(task.id)?'Coding 正在编写初版':
+        calculating&&job?.target===task.id?'Math 正在计算':[
+          state.mathResults?.[task.id]?'Math 已计算':'',
+          ...drafts.map(d=>d.part+(d.op==='manual'?' 需单独建模':' 已编写 SW 初版'))
+        ].filter(Boolean).join(' · ');
+      const source=ent?.choice==='采用企业卡' ? ['企业卡',ent.card?.doc,ent.card?.version].filter(Boolean).join(' ') : '';
+      expertSteps.push({...row('3.'+(expertSteps.length+1),task.id+' · '+(c.title || task.problem || task.id),cardStatus(task)),
+        cardId:task.id,layer:c.layer ?? task.expertCard?.layer,detail:[c.layer,source,progress,c.why || task.expertCard?.reason].filter(Boolean).join(' · ')});
+    }
+    const empty=choosing || (!state.route && !cards.length) ? '待选卡' : '无选卡记录';
+    const recall=recallSummary(state);
+    const totalRecall=recall.reduce((n,g)=>n+g.count,0);
+    const summary=previous ? '重排中 · 上版 '+expertSteps.length+' 张' : expertSteps.length ? '已选 '+expertSteps.length+' 张' : empty;
+    const version=state.route?.identity?.baselineVersion;
+    const missing=/CARD_DECISION_MISSING: ([A-Za-z0-9-]+)/.exec(state.lastError ?? '');
+    const note=previous ? (missing ? '本轮编排漏交 '+missing[1]+'，尚未通过。' : '本轮正在重排。')+
+      '以下为上次签发'+(version?'（v'+version+'）':'')+'的清单。' : choosing && state.cardPlan?.coverage?.needsReview
+        ? [state.cardPlan.coverage.status,...(state.cardPlan.reviewTopics ?? [])].join(' · ')
+        : state.route?.parameters?.noMatchReason ? '专项资料缺口 · '+state.route.parameters.noMatchReason : '';
     return {ok:true,expert:true,analysisKind:state.analysisKind,phase,taskId:state.taskId,revision:Number(state.baselineVersion),
       analysisError:state.lastError,completed:cards.filter(c=>cardStatus(c)==='complete').length,total:cards.length,
-      current:active ? {id:active.stepId,title:active.cardId==='baseline' ? '任务基线' :
-        active.cardId==='route' ? '总控编排求解任务' : active.cardId==='final-review' ? '系统工程师独立复核' :
+      current:active ? {id:active.cardId==='final-review' ? '4.1' : active.cardId==='baseline' ? '1.1' : active.stepId,title:active.cardId==='baseline' ? '任务基线' :
+        active.cardId==='route' ? '总控编排求解任务' : active.cardId==='final-review' ? 'Systems · 系统工程师独立复核' :
+          auditing||coding?job?.problem:calculating?'Math · '+job?.problem:
           cards.find(c=>c.id===active.cardId)?.problem ?? (project ? '工程问题' : '专家卡'),waiting:state.phase==='blocked'} : null,
       stages:[
-        {id:1,title:'开工审核',steps:[row('1.1',routed ? '总控核实设计前提与人工确认基线' : project ? '系统工程师查漏与人工确认基线' : '确认任务基线与选卡',hasStartup ? 'complete' :
+        {id:1,title:'开工审核',steps:[row('1.1',state.scopeFirst ? '确认机械范围、工况与验收目标' : routed ? '总控核实设计前提与人工确认基线' : project ? '系统工程师查漏与人工确认基线' : '确认任务基线与选卡',hasStartup ? 'complete' :
           ['startup_review','blocked'].includes(state.phase) ? 'waiting' : 'active')]},
         {id:2,title:project ? '按依赖求解' : '按卡求解',steps:routed ? [
-          row('2.1','总控编排求解任务',active?.cardId==='route' ? (state.question ? 'waiting' : 'active') :
+          row('2.1',state.scopeFirst?'按机械范围选择专家卡并编排求解任务':'总控编排求解任务',active?.cardId==='route' ? (state.question ? 'waiting' : 'active') :
             state.route && !state.pendingRoute ? 'complete' : 'pending'),
+          ...(state.fourRoles?[row('2.1.audit','Design · 审核已选卡与机械方案完整性',
+            auditing?'active':state.designAudit?.parameters.verdict==='pass'?'complete':state.designAudit?'revisit':'pending')]:[]),
           ...cards.map((task,index)=>row('2.'+(index+2),task.problem,cardStatus(task),task.outputs.map(item=>item.key)))
         ] : cards.length ? cards.map((c,i)=>row('2.'+(i+1),c.problem,cardStatus(c),
           (c.outputs ?? []).map(f=>f.key))) : [row('2','等待需求基线确认','pending')]},
-        {id:3,title:project ? '独立复核与人工审核' : '人工审核',steps:project ? [
-          row('3.1',routed ? '系统工程师独立复核功能、性能、风险和接口' : '系统工程师复核功能、机构、工况及互换性',
+        {id:3,title:'已选专家卡',steps:expertSteps,previous,note,recall,
+          summary:summary+(recall.length?' · 召回 '+totalRecall+' 张':''),
+          emptyText:empty==='待选卡'?'总控确定路线后，这里会显示已选专家卡。':'本版任务没有已选专家卡记录。'},
+        {id:4,title:project ? '独立复核与人工审核' : '人工审核',steps:project ? [
+          row('4.1',routed ? 'Systems · 系统工程师独立复核功能、性能、风险和接口' : '系统工程师复核功能、机构、工况及互换性',
             state.independentReview?.parameters?.verdict==='pass' && !state.pendingClose ? 'complete' :
               state.phase==='returned' ? 'revisit' : active?.cardId==='final-review' ? 'active' : 'pending'),
-          row('3.2','人工批准当前建模规格版本',finished ? 'complete' :
+          row('4.2','人工批准当前建模规格版本',finished ? 'complete' :
             state.phase==='final_review' ? 'waiting' : state.phase==='returned' ? 'revisit' : 'pending')
-        ] : [row('3.1','核对专家卡及建模规格',finished ? 'complete' :
+        ] : [row('4.1','核对专家卡及建模规格',finished ? 'complete' :
           state.phase==='returned' ? 'revisit' : ['ready_for_review','final_review'].includes(state.phase) ? 'waiting' : 'pending')]}
       ]
     };
@@ -234,9 +319,18 @@ export function createRunLogHandler(deps) {
           try {
             const candidate=JSON.parse(fs.readFileSync(path.join(dir,wf.task_id+'.expert.json'),'utf8'));
             if (candidate.schema==='dsh-expert-cards@1' && candidate.root===rootSessionId
-                && candidate.taskId===wf.task_id) { state=candidate; break; }
+                && candidate.taskId===wf.task_id) {
+              // 【2026-12-25 第三批 · BUG-03】附带 payload 伴随文件路径，recallSummary 可按需读取完整候选。
+              state={...candidate,__payloadFile:path.join(dir,wf.task_id+'.expert.payload.json')};
+              break;
+            }
           } catch { /* A missing sidecar is normal for an earlier analysis. */ }
         }
+      }
+      if(q.get('recall')==='1'){
+        if(!state || state.taskId!==q.get('taskId') || String(state.baselineVersion)!==q.get('revision'))
+          return send(res,409,{ok:false,error:'任务版本已变化，请刷新流程。'});
+        return send(res,200,{ok:true,groups:await recallDetails(state)});
       }
       const analysis = projectEngineeringWorkflow(state);
       const board = wf?.user_choice && readMonitorBoard ? await readMonitorBoard(wf.task_id).catch(() => null) : null;

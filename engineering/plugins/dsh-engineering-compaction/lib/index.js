@@ -41,7 +41,7 @@
 import { execFile as memoryExec } from 'node:child_process';
 import { promisify as memoryPromisify } from 'node:util';
 import memoryPath from 'node:path';
-import { appendFile as memoryAppend, mkdir as memoryMkdir } from 'node:fs/promises';
+import { appendFile as memoryAppend, mkdir as memoryMkdir, stat as memoryStat } from 'node:fs/promises';
 
 const runMemory = memoryPromisify(memoryExec);
 let BasicCompactionEngine;
@@ -235,9 +235,16 @@ class EngineeringCompactionEngine extends BasicCompactionEngine {
     const memoryPython = process.env.DSH_PYTHON || 'python';
     const memoryBudget = String(this.config?.memoryContract?.compactionBudget ??
                                 process.env.DSH_MEMORY_COMPACTION_BUDGET ?? 6000);
+    // 【2026-12-22】受约束记忆压缩器与 memory_gate.py 已删除；本包仅作历史对照保留，
+    //   不再被 preset 引用。若部署环境仍有 memory_gate.py 则沿用其保真页；没有时降级为
+    //   无记忆页（task 为空 → 不追加 engineering-memory 块、不写 compaction.prepared trace）。
     const prepareMemory = async () => {
+      const gatePath = memoryPath.join(memoryTools, 'memory_gate.py');
+      let exists = false;
+      try { exists = (await memoryStat(gatePath)).isFile(); } catch { exists = false; }
+      if (!exists) return { ok: true, task: null, summary: '', bytes: 0, coverage: {}, minimum: {} };
       const { stdout: memoryRaw } = await runMemory(memoryPython,
-      ['-B', memoryPath.join(memoryTools, 'memory_gate.py'), 'compaction-prep',
+      ['-B', gatePath, 'compaction-prep',
        '--state-dir', memoryDir, '--budget', memoryBudget], {
         timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true, signal,
         env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },

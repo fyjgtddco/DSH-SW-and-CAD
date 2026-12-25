@@ -146,8 +146,8 @@ test('③ preset 必须显式声明 maxTokens（否则被 headroom 压到 8000 �
   const txt = fs.readFileSync(yml, 'utf8');
   // 直接在整个文件的"末段配置区"找：compaction-engineering 之后、
   // tool-result-pruner 之前的 yaml 配置行（注释里出现过的值不算）
-  const start = txt.indexOf('- id: compaction-engineering');
-  assert.ok(start > 0, 'preset 里必须有 compaction-engineering 这一行');
+  const start = txt.indexOf('- id: compaction-basic');
+  assert.ok(start > 0, 'preset 里必须有 compaction-basic 这一行');
   const tail = txt.slice(start);
   const end = tail.indexOf('- id: command-compact');
   const block = end > 0 ? tail.slice(0, end) : tail;
@@ -156,7 +156,7 @@ test('③ preset 必须显式声明 maxTokens（否则被 headroom 压到 8000 �
     .filter((l) => !/^\s*#/.test(l))
     .join('\n');
   const m = cfg.match(/maxTokens:\s*(\d+)/);
-  assert.ok(m, 'compaction-engineering 必须显式配 maxTokens（实际配置区：\n' + cfg + '\n）');
+  assert.ok(m, 'compaction-basic 必须显式配 maxTokens（实际配置区：\n' + cfg + '\n）');
   // 【2026-11-12 调整】判据不再是"越大越好"：
   //   48000 在 11-01/11-07（trae/200K 窗口）时代能抄完编号，
   //   但当前路由 buddy 的 maxTokens=128000，chunkChars(36000字符)+maxTokens(16000)

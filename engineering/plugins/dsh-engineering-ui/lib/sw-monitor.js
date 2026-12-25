@@ -71,7 +71,12 @@ export function readConfig(stateDir) {
   try {
     const file = path.join(stateDir, CONFIG_NAME);
     if (!fs.existsSync(file)) return null;
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // 【2026-12-24 · BUG-003 修复】PowerShell 5.1 的 Set-Content -Encoding UTF8 会写入 BOM（EF BB BF）。
+    //   Python 侧用 utf-8-sig 能正常读，Node 侧 JSON.parse 遇到首字符 \uFEFF 直接 SyntaxError，
+    //   导致宿主桥认为 sw_monitor.json 不存在（enabled:false），而 Python 侧认为 enabled:true →
+    //   两侧对同一文件得出相反结论。这里剥掉 BOM 再解析，保证跨语言写入的配置都能被 Node 读取。
+    const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+    const raw = JSON.parse(text);
     if (!raw || typeof raw !== 'object' || raw.enabled !== true) return null;
     if (!raw.url || typeof raw.url !== 'string') return null;
     if (!raw.tokenFile || typeof raw.tokenFile !== 'string') return null;

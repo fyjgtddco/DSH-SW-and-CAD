@@ -1,3 +1,4 @@
+import {fieldNeeds,refineScope} from './fields.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,6 +7,20 @@ import { resolveCardIndexDir, readCardMarkdown, parseCardMarkdown } from './card
 const json = name => JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const prompts = json('角色提示词.json');
 const pins = json('原卡边界.json');
+// 单段正文的机械校验清单只授权审读，不能自动签发或替代验收。
+const bodies = json('逐卡正文校验.json');
+// ══ 【2026-12-23 · BUG-002 修复】专家卡「可读」判定必须同时认「原卡边界核定」的 21 张卡 ══
+//   现场（task 20261223_174157_2462AEBA）：search_cards 显示 V5-C01-010、V5-C01-014 为 readable=false；
+//   read_cards 读取已选卡 V5-C01-015 返回 CARD_REVIEW_UNAVAILABLE，总控与 Design 无法复核原卡正文，
+//   审核记录只能标「待核卡面说明（非阻断项）」靠间接证据通过。
+//   根因：canInspect 只查 逐卡正文校验.json（重新分类版里 6090 张通过单段机械校验的正文）；
+//   而 V5-C01-010/014/015 等 21 张是原卡边界.json 逐张锁定起止行、修订行与 sha256 的已核定卡，
+//   fullCard() 对它们本就能按 pin 读出完整正文（已实测 4 张全部可读且哈希吻合），
+//   但 search_cards 的 readable 字段与 read_cards 的准入都只认 canInspect → 被判不可读、被拒。
+//   修复：canInspect = 在正文校验清单里 或 在原卡边界核定清单里（且该卡不是暂停卡）。
+//   注意：仍须以 catalog() 加载成功为前提（未下载卡包时 catalog() 抛 CARD_INDEX_NOT_FOUND），
+//   这里保持纯函数判定，不提前触发加载；暂停卡由调用方/ fullCard 拦截。
+export const canInspect=id=>Object.hasOwn(bodies,id) || Object.hasOwn(pins,id);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 // ══ 【2026-12-19 · 专家卡唯一数据源：弹窗下载的专家卡包】══════════════════════════════
 // 只认工程模式首次启动弹窗第 2 步下载并解压到插件目录的 dsh-sw-and-cad-card：
@@ -42,7 +57,12 @@ const INDEX_SETS = {
 };
 const layers = ['基础原则','按需设计'];
 const prerequisites = new Set(['前置字段','条件前置']);
-export function requireCard(ok,code) { if (!ok) throw Error(code); }
+// 【2026-12-22 · BUG-002 修复】第三参数 hint 原样随错误抛出：routing.js 等调用方的修正提示
+//   此前被这里静默丢弃，worker 只能看到裸错误码（如 CARD_DESIGN_DERIVATION_REQUIRED）反复盲猜。
+//   error 文案保持原样以兼容既有断言；hint 由工具回执/状态 lastReject 单独回传。
+export function requireCard(ok,code,hint) {
+  if (!ok) { const error=Error(code); if (hint) error.hint=hint; throw error; }
+}
 
 /** 列出候选索引目录（导出供测试）。只认弹窗下载的专家卡包内「数据与核对」。 */
 export function cardIndexCandidates() {
@@ -96,8 +116,11 @@ export function catalog() {
   throw Error('CARD_INDEX_NOT_FOUND: 找不到可用的专家卡索引（全卡.jsonl/关系.jsonl/复核线索.json/验证报告.json）。已查找：'+(tried.join('；')||'（无）')+'。专家卡只读取首次启动弹窗第 2 步下载到插件目录的专家卡包 dsh-sw-and-cad-card；尚未下载或下载不完整时请重新打开弹窗下载。');
 }
 // 只有逐段定位且内容版本吻合的正文可以进入工作包。索引、勘误和相邻段落绝不拼接。
-export function fullCard(id) {
-  const db=catalog(), pin=pins[id], row=db.cards.get(id);
+export function fullCard(id,expanded=false) {
+  const db=catalog(), row=db.cards.get(id);
+  const digest=expanded && db.format==='reclassified' && canInspect(id) && bodies[id];
+  const pin=pins[id] || (digest && {location:row?.locations.find(l=>l.includes('.md#L')&&!l.includes('速览')),
+    end:digest[0],sha256:digest[1],revisionLines:[]});
   requireCard(row && !db.paused.has(id),'CARD_PAUSED_OR_UNKNOWN: '+id);
   requireCard(pin && row.locations.includes(pin.location),'CARD_BODY_UNREVIEWED: '+id);
   // 【2026-12-19】正文只从下载卡包的「逐卡/<层级>/第N卷/<卡号>.md」解析（不再读 Z:/可）。
@@ -115,24 +138,79 @@ export function fullCard(id) {
     evidence:'资料待独立复核，仅供设计推理，不得作为验收凭据'};
 }
 
-export function recall(terms) {
+// 先找完整术语，再按标题和关键词命中度排序；保留完整卡号精确检索。
+const generic=/^(?:大型|小型|高速|低速|精密|高精度|自动|连续|液体|中心|生产|断面|工件|平台|主机|全套|整套|整机|机械|设计|任务|工况|要求|条件|选择|方案|设备|系统|工作|使用|需要|确认|功能|过程|问题|计算|用于|工具|是否|进行|结构|可以|标准|对象|不能|一种|项目|其他|方法|已有|没有|根据|以及|本次|产品|不同|给出|采用|判断|相关|必须|确定|模型|参数|中文|输出|测试|范围|实际|说明|现场|未知|一个|所有|同时|下来|修好|所以|文字|完成|改变|区域|局部|工艺|作业|参数|通用|情况|中文|交流|机器|运动|执行|自由|帮我|演示|md)$/;
+let dictionary;
+function expandTerms(terms,db){
+  if(!dictionary){
+    dictionary=new Set();
+    for(const c of db.cards.values()){
+      for(const word of [...c.keywords,c.topic,c.domain]){
+        if(typeof word==='string' && word.length>=2 && word.length<=24 && !generic.test(word))dictionary.add(word);
+      }
+    }
+  }
+  const corpus=terms.join(' ').slice(0,12000);
+  const found=new Set(corpus.match(/[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+/g)?.map(x=>x.toUpperCase())??[]);
+  for(const word of dictionary) if(corpus.includes(word) && (!/^[A-Za-z]+$/.test(word)||terms.includes(word))) found.add(word);
+  for(const {segment,isWordLike} of new Intl.Segmenter('zh',{granularity:'word'}).segment(corpus)){
+    if(isWordLike && segment.length>=2 && !generic.test(segment) && !/^\d+$/.test(segment))found.add(segment);
+  }
+  for(const term of terms) if(typeof term==='string' && term.length>=2 && term.length<=20 && !generic.test(term))found.add(term.trim());
+  const sorted=[...found].filter(x=>x.length>=2).sort((a,b)=>b.length-a.length);
+  return sorted.filter(x=>x.length>2 || !sorted.some(y=>y.length>2 && dictionary.has(y) && y.includes(x))).slice(0,64);
+}
+
+export function recall(terms,limit=8,expanded=false,hints=[]) {
   const db=catalog();
-  const words=[...new Set(terms.flatMap(x=>String(x).split(/[，、。？！ ,;；\n]+/)).filter(w=>w.length>=2))];
+  const words=expanded ? expandTerms(terms,db) : [...new Set(terms.flatMap(x=>String(x).split(/[，、。？！ ,;；\n]+/)).filter(w=>w.length>=2))];
+  const source=expanded ? terms.join(' ') : '';
+  const conflicts=[
+    [/隧道|掘进|盾构|\bTBM\b/i,/隧道式|隧道效应|隧道电流|隧道结/],
+    [/风电|风力发电/,/汽轮|燃气轮|水轮|柴油/],
+    [/泵组|涡轮泵|离心泵/,/变矩器|偶合器|双涡轮|分流式|外分流|内分流/],
+    [/连铸|连续铸/,/铸钢件|铸钢.*选材|选材.*铸钢|铸钢.*回火|铸钢.*正火/],
+    [/人形|仿人|足式|医疗|手术/,/喷砂|压铸|弧焊|冲压|喷涂|采摘|挤奶|插秧|剪羊毛/],
+    [/掘进|采煤|挖掘机|矿山/,/挖掘机器人|机器人化/],
+    [/晶圆|半导体/,/耐火砖|冲压机|喷涂/],
+    [/涡扇|航空发动机/,/雷达罩|柴油|汽油机/],
+    [/轨道交通|动车组|转向架/,/工具钢|转向器|汽车转向/],
+    [/加工中心|数控机床|车床/,/非圆齿轮|切屑卡刀/]
+  ].filter(([when,other])=>when.test(source)&&!other.test(source)).map(([,other])=>other);
+  const primary=new Set(words);
+  for(const w of hints)if(!words.includes(w))words.push(w);
   const scored=[];
   for (const card of db.cards.values()) {
-    const matches=words.filter(w=>card.id===w || card.title.includes(w) || card.keywords.includes(w));
+    const matches=words.filter(w=>card.id===w || card.title.includes(w) || card.keywords.includes(w) ||
+      (expanded && primary.has(w) && w.length>=3 && card.trigger?.includes(w)));
     if (!matches.length) continue;
-    const score=matches.reduce((s,w)=>s+(w===card.id ? 100 : card.keywords.includes(w) ? 4 : 2),0);
+    if(expanded && !matches.includes(card.id)){
+      if(conflicts.some(p=>p.test(card.title)))continue;
+      if(/掘进|盾构|隧道/.test(source)&&matches.every(w=>w==='隧道'))continue;
+      if(/连续铸/.test(source)&&matches.every(w=>w==='铸钢'))continue;
+      // 单个泛词或词内片段不足以把另一种设备当专业候选。
+      if(matches.every(w=>/^(航空|海上|矿山|推进|转向|液体|中心|联动|断面|回转|测量|动力|识别|控制|压力|稳定性|温度|振动)$/.test(w)) && !terms.some(t=>matches.includes(t)))continue;
+    }
+    let score=matches.reduce((s,w)=>s+(expanded
+      ? w===card.id ? 10000 : Math.min(w.length,10)*(primary.has(w)?3:1)*(card.title.includes(w)?5:card.keywords.includes(w)?2:1)
+      : w===card.id ? 100 : card.keywords.includes(w) ? 4 : 2),0);
+    if(expanded && !matches.includes(card.id)){
+      if(db.paused.has(card.id) || card.use==='仅参考' || db.unresolved.has(card.id) || db.cycles.has(card.id)) score*=0.12;
+      else if(!canInspect(card.id)&&!Object.hasOwn(pins,card.id))score*=0.5;
+      if(/实例|示例|算例|历史归档/.test(card.title))score*=0.4;
+      if(hints.length && matches.length===1 && !card.title.includes(matches[0]))score*=0.5;
+    }
     const reason=db.paused.has(card.id) ? '暂停，禁止单独触发' :
       card.use==='仅参考' ? '仅参考，不能验收' : db.cycles.has(card.id) ? '前置循环，待定迭代边界' :
       db.unresolved.has(card.id) ? '引用未对齐，待核' :
-      Object.hasOwn(pins,card.id) ? '候选，须核工况与原文' : '待核原文边界与适用规则';
+      Object.hasOwn(pins,card.id) ? '候选，须核工况与原文' :
+      expanded && canInspect(card.id) && db.format==='reclassified' ? '可审读，须核适用、排除和前置' : '待核原文边界与适用规则';
     scored.push({id:card.id,title:card.title,layer:card.layer,matches,score,reason});
   }
   scored.sort((a,b)=>b.score-a.score);
   return layers.map(layer=>{
     const items=scored.filter(row=>row.layer===layer);
-    return {layer,count:items.length,examples:items.slice(0,8)};
+    return {layer,count:items.length,examples:items.slice(0,limit)};
   });
 }
 
@@ -185,10 +263,110 @@ export function baselineProfile(p,baseline,version) {
   });
 }
 
-export function decide(baseline) {
-  const db=catalog();
+// 领域词只扩展检索。设计决定只读取原需求与已确认输入，不能把联想词当作工况。
+const domains=[
+  [/减速|增速|变速|传动|传扭/,'减速器 机械传动 传动比 轴系 转矩','传动装置要完成哪一段工作？',['整机动力传递','已有传动改型','仅选购现成部件']],
+  [/热泵|温控|制冷|空调|冷却|加热|散热|换热/,'换热 传热 制冷 温度控制 热负荷 热源 散热','温度调节的对象是什么？',['房间或厂房空气','设备或工艺介质','移动设备舱内环境']],
+  [/物流|分拣|分选|输送|搬运|分流|包装|码垛|上下料/,'物料流 输送 搬运 识别 分流 节拍','现场要处理哪一段物料流？',['从入料到出料整线','单个工位机构','仅改既有产线接口']],
+  [/车辆|汽车|行驶|移动平台|底盘/,'车辆 车轮 转向 行驶 制动 驱动','主要在哪种环境运行？',['道路行驶','厂内物流','非道路作业']],
+  [/新能源|电动|混合动力|储能/,'电动机 储能 能量流 动力电池 电机驱动'],
+  [/机床|精密加工|切削|加工中心|磨削/,'主轴 进给 导轨 机床 定位误差 精度设计','主要加工任务是哪类？',['车削或回转加工','铣削或多轴加工','磨削或精整']],
+  [/液压|油缸|液力/,'液压系统 液压缸 油路 压力损失 液压泵'],
+  [/气动|气缸|真空吸/,'气动回路 气缸 真空吸盘 气源'],
+  [/泵|风机|压缩机|管路/,'流量 压力 管路 密封 振动'],
+  [/升降|吊装|起重|提升/,'起升 制动 钢丝绳 卷筒 稳定性'],
+  [/夹持|抓取|装夹|夹紧/,'夹紧力 末端执行器 定位 夹具'],
+  [/跟踪|检测|传感|控制|视觉|闭环/,'检测 反馈 传感器 控制系统 信息流'],
+  [/精密|精度|公差/,'精度设计 公差分配 误差源 定位精度'],
+  [/搅拌|混合机|搅拌釜|破碎/,'搅拌 轴系 联轴器 密封 载荷'],
+  [/焊接|焊缝|焊装/,'焊接 接头 焊缝 变形'],
+  [/分度|间歇|转位|节拍/,'分度机构 间歇运动 工作循环图']
+];
+function positiveFacts(text){
+  return text.replace(/(?:不(?:要|用|需要|采用|涉及|考虑|使用|含|做|允许)|禁止|禁用|无需|排除|取消|非(?!标|接触)|尚未确定|是否(?:使用|采用)?|待定)[^，。；、,\n]{1,50}/g,' ');
+}
+function scopeTerms(text){
+  return [...domains.filter(([pattern])=>pattern.test(text)).flatMap(([,words])=>words.split(' ')),
+    ...fieldNeeds(text).flatMap(f=>f.terms)];
+}
+
+// 每个已确认问题独立提取检索词，词只用于发现候选，不能替代适用性证据。
+function answerGroups(inputs){
+  return Object.entries(inputs).filter(([key,v])=>key.startsWith('scope')&&v.source?.messageId&&v.unit==='text')
+    .map(([key,v])=>{
+      const answer=positiveFacts(v.value);
+      const keywords=expandTerms([answer],catalog());
+      const more=[
+        [/沿用现有安装面|安装孔/,'安装基准 配合 定位'],
+        [/输入输出轴/,'轴伸 轴系 配合'],
+        [/频繁换向|反复启停/,'动载荷 运动传递链'],
+        [/失电必须保持/,'保持转矩 制动'],
+        [/接触边缘|边缘接触|背面接触/,'夹持 接触面'],
+        [/磨损寿命/,'磨损率 适用域'],
+        [/精度/,'误差源 测量基准'],
+        [/温度监测|测温/,'温度传感器'],
+        [/滚珠丝杠/,'导程 预紧']
+      ];
+      for(const [pattern,words] of more)if(pattern.test(answer))keywords.push(...words.split(' '));
+      return {key,question:v.question,answer:v.value,keywords:[...new Set(keywords)].slice(0,10)};
+    });
+}
+
+export function scopePlan(baseline,limit=8) {
+  const raw=baseline.requirement.text, inputs=baseline.inputs;
+  const arm=/机械臂|机械手|机器人手臂|robot(ic)? arm|manipulator/i.test([raw,inputs.scopePurpose?.value].join(' '))
+    && !/单轴模组|不(?:用|涉及|设计)机械臂/.test(raw);
+  const field=baseline.expandCards && fieldNeeds(positiveFacts(raw))[0];
+  const spaceArm=arm && field && /深空|航天|在轨|航天器|月面|星载/.test(raw);
+  const questions=[];
+  const add=(key,question,options)=>{
+    if (!inputs[key]?.source?.messageId && !questions.some(q=>q.key===key)) questions.push({key,question,unit:'text',group:'functions',options});
+  };
+  if (arm) {
+    if(spaceArm && !/抓取|搬运|采样|展开|对接|检修/.test(raw))
+      add('scopePurpose','机械臂主要完成什么任务？',['采样与抓取','展开与对接','观测或检修']);
+    else if (!spaceArm && !/空载|空运行|抓取|搬运|焊接|喷涂|码垛|上下料|装配作业/.test(raw) && !inputs.primaryFunction)
+      add('scopePurpose','机械臂主要完成哪类工作？这决定是否需要夹具、工具和带载分析。',['空载轨迹演示','抓取搬运工件','带工具完成工艺作业']);
+    if(spaceArm && !/在轨|表面作业|地面模拟/.test(raw))add('scopeSite',field.question,field.options);
+    else if (!spaceArm && !/桌面|台式|工作台|工位|作业半径|工作范围|工作空间|跨区域/.test(raw) && !inputs.workspace_scale)
+      add('scopeSite','需要覆盖什么范围？这决定工作空间和布置约束。',['桌面局部区域','单个生产工位','跨工位作业']);
+    if (!/平面|空间轨迹|姿态|三维|垂直升降/.test(raw))
+      add('scopeMotion','末端需要怎样运动？这会影响自由度和构型选择。',['平面内移动','空间定位，工具方向固定','空间定位并改变工具姿态']);
+  }
+  const terms=[raw,...Object.values(inputs).filter(r=>r.source?.messageId).map(r=>r.value)];
+  if(baseline.expandCards){
+    const explicit=positiveFacts(terms.join('，'));
+    if(!arm && /液压缸|液压油缸/.test(explicit) && /同步/.test(explicit) && !/同步速度|速度同步|同步位移|位移同步|位置同步|行程同步/.test(explicit))
+      add('scopeMotion','多缸同步主要要保证什么？这决定同步回路的筛选条件。',['速度同步','位移同步','双向位移同步','速度和位置同步']);
+    if(/倾斜|上运/.test(explicit) && /逆转|倒转|逆止/.test(explicit) && !/不允许回退|禁止回退|允许少量回退|允许短时回退/.test(terms.join('，')))
+      add('scopeConstraints','停电或停车时物料是否允许短时回退？这会影响逆止和制动方案。',['不允许回退','允许少量回退','按既有制动规范']);
+    if(baseline.modelScope && /仿真|模拟程序/.test(raw) && !/仅仿真|只做仿真|纯仿真|无需建模|不需要建模/.test(raw))
+      add('scopeDelivery','仿真之外需要交付实体建模规格吗？',['需要实体建模和仿真','仅仿真，无需建模']);
+    if(!arm && !Object.values(inputs).some(r=>r.source?.messageId) && raw.trim().length<=16 &&
+       !/仅|只做|已有|仿真|计算|校核|选型|齿轮|轴毂|怎么|如何|[0-9]|主从式|被动持镜|非接触搬运|行走与操作|完整液压系统|整机布局|固定支承|接触式测量/.test(raw)){
+      if(field)add('scopePurpose',field.question,field.options);
+      else {
+        const domain=domains.find(([pattern,,q])=>q&&pattern.test(explicit));
+        add('scopePurpose',domain?.[2]??'这次设计要覆盖哪一部分？',domain?.[3]??['新整机','单个机构','既有产线局部改造']);
+      }
+    }
+  }
+  if(baseline.modelScope && !questions.length){
+    refineScope(raw,inputs,add);
+    questions.splice(3);
+  }
+  const groups=baseline.modelScope ? answerGroups(inputs) : [];
+  if(baseline.expandCards) return {arm,questions,groups,recall:recall(terms.map(t=>positiveFacts(String(t))),limit,true,
+    [...groups.flatMap(g=>g.keywords),...scopeTerms(positiveFacts(terms.join('，'))),...(arm?['机器人','工作空间','自由度','关节','本体结构','机器人运动学','关节驱动','关节力矩','末端执行器']:[])])};
+  if(arm)terms.push('机器人','工作空间','自由度','关节','本体结构');
+  return {arm,questions,recall:recall(terms,limit,baseline.expandCards)};
+}
+
+function recallContext(baseline,limit=8) {
   const raw=baseline.requirement.text;
-  const text=[raw,...baseline.profile.filter(r=>r.state==='是' && r.key!=='keywords' &&
+  const scope=baseline.scopeFirst && scopePlan(baseline,limit);
+  const text=[raw,...Object.values(baseline.inputs).filter(r=>r.source?.messageId && r.unit==='text').map(r=>r.value),
+    ...baseline.profile.filter(r=>r.state==='是' && r.key!=='keywords' &&
     r.origin!=='模型假设').map(r=>r.value)].join(' ');
   const gear=/齿轮|齿圈|齿条|啮合/.test(text) && !/(?:不用|禁用|不采用|无需|不涉及)齿轮/.test(raw);
   const hub=/轴毂连接|轮毂.{0,10}传扭|周向连接|轴与毂|轴与轮毂/.test(text) &&
@@ -198,17 +376,320 @@ export function decide(baseline) {
   const terms=[...baseline.profile.filter(r=>r.key==='keywords').map(r=>r.value),text,
     ...(layout?['齿轮怎么放','支点']:[]),...(hub?['轴毂连接','轮毂','传扭','花键','键连接','胀紧套']:[]),
     ...(shape?['圆柱齿轮','齿轮副','模数','齿廓','几何','承载能力']:[])];
-  const plan={recall:recall(terms),selected:[],excluded:[],pending:[],alternatives:[],questions:[],relations:[]};
+  if(baseline.expandCards) terms.push(...(baseline.functions??[]),...(baseline.operatingConditions??[]),...(baseline.boundaries??[]));
+  return {raw,scope,text,hub,layout,shape,recall:scope?.arm ? scope.recall : baseline.expandCards ? recall(terms.map(t=>positiveFacts(String(t))),limit,true,[...(scope?.groups??[]).flatMap(g=>g.keywords),...scopeTerms(positiveFacts(text))]) : recall(terms,limit)};
+}
+
+// 详情按需复算。模型仍只收到每层的前 8 张示例，不扩大任务包。
+export function recallForDisplay(baseline) {
+  return recallContext(baseline,Infinity).recall;
+}
+
+export function decide(baseline) {
+  const db=catalog();
+  const {raw,scope,text,hub,layout,shape,recall}=recallContext(baseline);
+  const plan={recall,selected:[],excluded:[],pending:[],alternatives:[],questions:[],relations:[]};
+  const expand=baseline.expandCards && db.format==='reclassified';
+  const facts=[raw,...Object.values(baseline.inputs).filter(r=>r.source?.messageId && r.unit==='text').map(r=>r.value)].join('，');
+  const positive=positiveFacts(facts);
+  if(expand) {
+    plan.expanded=true;
+    plan.requiredReview=[];
+    plan.negativeTerms=[...new Set([...facts.matchAll(/(?:不用|不使用|禁止|禁用|不采用|不需要|不要|排除|无需)(?:使用|采用)?([一-龥A-Za-z0-9-]{2,20})/g)].map(m=>m[1]))];
+  }
   const excluded=(id,why)=>plan.excluded.push({id,why});
   const pending=(id,why)=>plan.pending.push({id,why});
   const selected=(id,why)=>{
     const card=db.cards.get(id);
     requireCard(!db.paused.has(id) && !db.cycles.has(id) && !db.unresolved.has(id) &&
       card?.use!=='仅参考','CARD_SELECTION_REVIEW_REQUIRED: '+id);
-    const source=fullCard(id);
-    plan.selected.push({id,why,layer:card.layer,sha256:source.sha256,location:source.location,
+    const source=fullCard(id,expand);
+    plan.selected.push({id,title:card.title,why,layer:card.layer,sha256:source.sha256,location:source.location,
       exclusionCheck:card.exclude.startsWith('未拆出') ? '核对整卡正文，无独立排除栏' : card.exclude});
   };
+  const parallel=expand && /并联(?:式|型)?(?:机械臂|机械手|机器人)|Delta机器人/i.test(positive) && !/串联|对比|比较/.test(positive);
+  if(parallel){
+    if(scope?.arm)plan.questions.push(...scope.questions);
+    selected('V5-C02-001','按并联支链和动平台检查机构类型，禁止直接套用串联臂路线。');
+    selected('V5-C02-003','按支链登记各运动副，约束分析使用明确的关节序列。');
+    selected('V5-C02-004','由支链及约束核对自由度，过约束时另补判据。');
+    if(/轨迹|高速|加速度|速度控制|运动学/.test(positive)){
+      selected('V5-C02-012','按支链几何关系建立逆解，共用驱动变量必须联立。');
+      selected('V5-C02-014','在目标工作区排查奇异位形及约束奇异。');
+      selected('V5-C02-019','按速度和加速度工况核驱动映射，冗余驱动不得强行求逆。');
+    }
+    for(const [i,c] of plan.selected.entries())if(i)
+      plan.relations.push({owner:c.id,target:plan.selected[i-1].id,mode:'全选：先核支链与运动映射'});
+  } else if (scope?.arm) {
+    const purpose=baseline.inputs.scopePurpose?.value||baseline.inputs.primaryFunction?.value||raw;
+    const motion=baseline.inputs.scopeMotion?.value||raw;
+    plan.questions.push(...scope.questions);
+    const add=(suffix,why,previous=[])=>{
+      const owner='V5-C01-'+suffix;
+      selected(owner,why);
+      for(const ref of previous)plan.relations.push({owner,target:'V5-C01-'+ref,mode:'全选：本项目计算依赖'});
+    };
+    add('021','确定本体、控制、末端与外围设备接口。');
+    add('001','定义基座、工件和工具坐标系。',['021']);
+    add('006','从作业所需位置和姿态求自由度，不预设轴数。',['001']);
+    add('008','按作用点、姿态、载荷和作业范围推导有效工作空间。',['006']);
+    const serial=/串联|关节型/.test(positive) && !/并联|非串联/.test(raw);
+    const tracking=expand && /改变工具姿态|轨迹|轨道跟踪|逆解|逆运动学|连续焊|涂胶/.test(positive);
+    const drive=!/空载|空运行/.test(purpose) || /带载|搬运|抓取|焊接|工艺作业/.test(purpose) || /改变工具姿态|动态校核/.test(motion);
+    if(expand && /多自由度|高自由度|冗余|灵巧性/.test(positive))add('020','多自由度操作需核对任务维数与灵巧性，避免用方阵公式代替冗余分析。',['006']);
+    if(expand && /重复定位|位姿精度|定位精度|末端精度|公差分配/.test(positive)){
+      add('003','区分工艺所需的位姿准确度和重复性，确定验收口径。',['001']);
+      if(/公差分配|误差预算|±\s*\d/.test(positive)) add('018','按明确的末端精度目标做连杆与关节公差分配。',['003','006']);
+    }
+    if(expand && serial) add('007','确定串联坐标形式和轴系布置。',['006']);
+    if(expand ? serial : /串联|关节型/.test(raw) && !/并联|非串联/.test(raw))
+      add('010','按已确定的串联链推导连杆参数并核验正运动学。',['006','008']);
+    if(expand && serial) plan.relations.push({owner:'V5-C01-010',target:'V5-C01-007',mode:'全选：按选定的构型建模'});
+    if(expand && /手眼标定|视觉定位|相机标定|工件坐标系标定/.test(positive))
+      add('012','将传感器或工件测点映射到基座坐标系。',['001']);
+    if(tracking){
+      add('023','从点位或连续轨迹的要求核对控制接口。',['021','006']);
+      add('011','给定位姿和轨迹需要可达性、轴限与选解校核。先补齐构型、杆长及正解。',['008','023',...(serial?['010']:[])]);
+      if(/改变工具姿态|速度控制|奇异|连续轨迹/.test(positive))
+        add('013','核对速度映射、奇异位形和轴速限制。',['011']);
+    }
+    if(drive){
+      if(expand && !/已有完整动力学|只做动力学/.test(positive))add('019','缺完整动力学模型时先预估驱动规格。单独核对重力项，禁止用初估替代动力学校核。',['008']);
+      add('014','按轨迹与惯量计算关节力矩。先安排质量、质心、杆长和关节轨迹计算题。',
+        ['008',...['011','013','019'].filter(n=>plan.selected.some(c=>c.id==='V5-C01-'+n))]);
+    }
+    add('015','按运动与受力条件设计腰臂腕及执行器，输出实际设计尺寸与选型。',
+      ['008',...['010','014'].filter(n=>plan.selected.some(c=>c.id==='V5-C01-'+n))]);
+  } else if (scope && !hub && !shape && !layout && !/纯仿真|仅仿真|仅.*程序|只.*仿真/.test(raw)) {
+    if(expand && /既有产线|接口协议已定|已有整机接口|仅更换|只更换|仅校核/.test(positive))
+      excluded('B01-K1','既有系统边界保持不变，只处理局部设计。');
+    else {
+      const concept=expand && !/仿制|复制|单个机构|单个零件|单件建模|仅安装|仅承载|仅基础|仅工装|仅外围|仅输送|仅舱内|仅船体|仅选购|仅设计|只设计|仅做|只做|只需|选型|校核|仅改|只改/.test(positive);
+      if(concept){
+        if(!/合同|标准|指标已定|[≤≥±<>\d]/.test(facts)&& !baseline.acceptance?.length)
+          selected('A01-06','当前没有可测指标，先梳理可评价的需求，不代填数值。');
+        selected('B03-SK01','从任务原文提取整机总功能，避免提前限定实现路线。');
+      }
+      selected('B01-K1','界定机械系统边界和接口。既有边界只复核，后续另派设计与计算题。');
+      if(concept){
+        const owner='V7-J01-R3-02-003';
+        selected(owner,'按总功能与系统边界拆分主辅功能，列出物料、能量和信号接口。');
+        for(const target of ['B03-SK01','B01-K1'])plan.relations.push({owner,target,mode:'全选：总功能及接口边界'});
+      }
+    }
+    if(expand)plan.conceptCards=plan.selected.map(c=>c.id);
+  }
+  if(expand){
+    // 只对有明确工程条件且已查过适用/排除的决定直接派题。其他领域由总控按正文选入。
+    const needs=(owner,...targets)=>{
+      for(const target of targets)plan.relations.push({owner,target,mode:'全选：按适用工况先完成上游决定'});
+    };
+    const fields=fieldNeeds(baseline.modelScope?positive:positiveFacts(raw));
+    const assembly= !hub && !shape && !layout && !/仅校核|只更换|仅更换|仅选购|仅采购|只做|仅做|仅安装|仅外|仅基础|仅承载平台|仅船体|仅工装|单一零件|仅仿真|纯仿真/.test(positive);
+    const marine=/海上|海洋|海水|海工|深海|水下|船舶|潜水器|船用/.test(positive);
+    const precision=/高精度|精密|精度设计|定位精度|重复定位|误差预算/.test(positive);
+    const rotor=/转子|涡扇|涡轮泵|燃气轮机|汽轮机|透平|风力发电|风力机|全回转|旋转支承|主轴单元/.test(positive);
+    const robot=/机器人/.test(positive)&&!parallel&&!scope?.arm;
+    if(assembly && /坐标测量|三坐标|位移测量|位置传感|位置检测|位移反馈/.test(positive) && !/已有测量头|传感器已定/.test(facts))
+      selected('V5-A03-003','依据坐标行程、线性和分辨力核对位置感知方案，另核整机误差链。');
+    if(assembly && /油温监测|温度监测|温度闭环|测温|温度传感/.test(positive) && !/传感器已定/.test(facts))
+      selected('V5-A03-008','按测温对象与环境核对接触和非接触测量边界。');
+    if(assembly && /磨损寿命|磨损剩余寿命/.test(positive))
+      selected('E02-C04','先查磨损数据与寿命预测方法的适用边界。');
+    if(assembly){
+      if(marine && !/完全干燥|仅舱内|无凝露/.test(facts))
+        selected('D03-007','检查接触腐蚀介质的外表面、积液区和隔离边界，仅适用于暴露部位。');
+      if(/可靠性分析|失效模式|FMECA|故障树|安全关键|载人|航空|直升机|深空|航天|火箭|手术|轨道交通|动车组|转向架/i.test(positive)){
+        selected('F03-01','先定义系统任务、成功条件与失效事件，不从行业名称推定可靠度。');
+        selected('F03-07','对任务失效场景做定性薄弱环节检查，定量结论另取证。');
+        needs('F03-07','F03-01');
+      }
+      if(/动载荷|载荷谱|冲击载荷|重载|疲劳寿命|反复启停|频繁换向|起重|起吊|吊运|掘进|盾构|采煤|挖掘|截割|风力发电|风力机|转向架|轮对|直升机|旋翼|挥舞|海上|推进器|足式|双足|人形/.test(positive))
+        selected('V7-J02-R3-01-008','先辨识载荷随时间的变化及取证途径，再派发强度、疲劳或驱动题。');
+      if(/反复启停|频繁换向|起重|吊运|挖掘|截割|掘进|采煤|回转推进|转向驱动|自动搬运|多轴调姿|平面定位|行走与操作|运动传递链/.test(positive))
+        selected('V7-J02-R3-01-005','核对运动链、起停、换向和过载保护接口，不能直接决定传动参数。');
+      if(/起重机整机|整机吊运|设计起重机|起重机设计/.test(positive))
+        selected('V3-Q01-001','按整机吊运工况划分级别，单一机构另取独立运转谱。');
+      if(/载人|主从式操作|操纵机构|人工操控|遥控操作/.test(positive))
+        selected('V7-J02-R3-01-006','分别规定操纵指令、执行动作与异常反馈责任。');
+      if((rotor || precision && /车床|磨床|旋转轴/.test(positive)) && !/支承已定|仅壳体|无转轴/.test(facts))
+        selected('V5-A04-025','筛查回转件的支承方式与载荷、精度、环境约束，不预设轴承结构。');
+      if(/液压挖掘|液压系统初选|完整液压系统|新液压站/.test(positive)&& !/既有系统|油种已定|单一执行机构/.test(positive))
+        selected('V3-T02-006','按环境、泵材料和密封相容性审查液压介质，未知条件不得据此放行。');
+      if(/风力发电机|风电发电机/.test(positive)&&!/仅基础|仅偏航|仅传动|油润滑|无轴承/.test(facts)){
+        if(/轴承脂|脂润滑/.test(positive))selected('V3-T02-023','只针对已确认采用润滑脂的风电发电机轴承，不与齿轮箱或偏航润滑混用。');
+        else plan.reviewTopics=['发电机轴承润滑方式未定，不能默认脂润滑'];
+      }
+      if(/精密工件台|精密平台|直线导向|精密滑台|位移台|数控机床|加工中心|平面定位/.test(positive)&& !/固定支承|无导轨|纯回转|主轴单元/.test(facts))
+        selected('V5-A04-013','先区分导向支承方式，核对摩擦、上抬力和倾覆力矩，不默认滚动导轨。');
+      if(robot){
+        selected('V5-C01-021','分离本体、驱动控制和外围接口，不默认是串联工业臂。');
+        selected('V5-C01-022','核查机器人整机要求与各设计阶段的输入缺口。');
+        needs('V5-C01-022','V5-C01-021');
+        if(/主从式操作|主从式手术|主从手术/.test(positive)&&/手术|腔镜/.test(positive)&&!/被动持镜/.test(facts)){
+          selected('V5-C08-010','只核主从操作与反馈信息边界，不推定具有力反馈。');
+          needs('V5-C08-010','V5-C01-021');
+        }
+        if(/人形|仿人|高自由度|多自由度|足式|双足/.test(positive)){
+          selected('V5-C01-006','按实际作业和支承约束分解自由度，不能从外形推定轴数。');
+          needs('V5-C01-006','V5-C01-021');
+        }
+      }
+    }
+    if(assembly && !/主轴单元|手动仿形|纯手动|纯机械仿形/.test(positive) && /数控机床|加工中心|数控加工|数控系统/.test(positive)){
+      selected('V5-D01-001','核对数控装置、伺服、检测及被控对象边界。');
+      if(!/主轴单元|现有布局/.test(facts)){
+        selected('V7-J02-R3-20-007','核对进给自由度的分配及热振隔离，保留其他可行布局。');
+        needs('V7-J02-R3-20-007','V5-D01-001');
+      }
+      if(/联动|曲面加工|刀轴姿态/.test(positive)){
+        selected('V5-D01-003','核对曲面与刀轴姿态要求，验证联动轴数是否覆盖加工任务。');
+        needs('V5-D01-003','V5-D01-001');
+      }
+    }
+    if(assembly && (rotor || precision && /车床|磨床/.test(positive) || /主轴|轴系设计/.test(positive)&&/热误差|热变形|刚度|旋转精度|抗振/.test(positive)))
+      selected('V5-A04-031','核查轴系旋转精度、刚度、抗振和热变形。');
+    if(/升降|起升|提升|起重|吊装/.test(positive)&&/卷筒|钢丝绳提升|绳索提升/.test(positive)&&!/水平牵引|水平轴无位能/.test(positive)){
+      selected('V5-B04-001','先辨识运动轴的重力、惯性及阻力项。');
+      selected('V5-B04-006','提升与下放分别折算到驱动轴，禁止用单向力矩替代。');
+      needs('V5-B04-006','V5-B04-001');
+    }
+    if(/失电必须保持|制动|停车保持|防逆转|防倒转|连续下放|断电持载/.test(positive)&& !/无制动需求|无制动功能/.test(facts))
+      selected('V3-O06-001','区分停止、断电保持与滑摩工况，不把保持转矩当作动态制动能力。');
+    if(/防坠|防碰撞|挤压危险|防护装置|安全距离/.test(positive))
+      selected('K03-C10','初核人员危险区、隔离防护和信号，不能替代专用防坠或制动校核。');
+    if(/行星齿轮|行星传动|行星轮系/.test(positive)&& !/拓扑已定|拓扑已核|仅复算|仅查|仅校核|摆线针轮/.test(positive)){
+      selected('V2-I01-001','识别周转轮系基本构件、自由度及啮合关系。');
+      if(!/型号已定|型号锁定|指定型号|已选型号|已指定|标准件采购/.test(positive)){
+        selected('V2-I01-003','比较行星传动型式的适用范围，不凭设备名指定齿轮构型。');
+        needs('V2-I01-003','V2-I01-001');
+      }
+    }
+    if(/周期性|周期运动|工作循环图/.test(positive) && /送料|上料|工序清单|工序表/.test(positive) && !/无周期|起重|建筑机械/.test(facts))
+      selected('B02-05','由周期工序清单区分动作与分段，先建立工作循环图各行。');
+    if(/负载力矩|力矩变化|周期性转矩/.test(positive)&&/反复|周期性|频繁往复/.test(positive)&& !/单次|无重复周期/.test(facts))
+      selected('V5-B04-007','对重复周期负载按力矩均方根核发热。');
+    if(/滚动轴承/.test(positive)&&/额定寿命|寿命计算|寿命校核/.test(positive)&& !/摆动轴承|关节轴承/.test(positive))
+      selected('V3-N03-007','按转动工况与当量动载荷计算基本额定寿命，先核轴承类型。');
+    if(!scope?.arm && precision && !/无精度要求/.test(facts))
+      selected('D03-012','精度目标涉及误差源与测量基准，核对阿贝偏差，不能直接推定公差。');
+    if(assembly && /减速[机器箱]|增速[机器箱]|变速[机器箱]|动力传递|传动机构|机械传动|运动转换/.test(positive) && !/仅选购|传动型式已定|液力减速/.test(positive))
+      selected('V5-A04-001','按输入输出运动与转矩要求区分运动变换和动力变换，不预选传动型式。');
+    if((!hub && !layout && !shape || /整线|物料流|整机设计/.test(positive)) && /分拣|分选|输送|搬运|包装|入料|出料|上下料|码垛|送料|卷绕|连铸|连续铸|整机含出料/.test(positive) && !/仅选购|仅校核|仅更换|只更换|只做|仅做|单个机构/.test(positive))
+      selected('V7-J02-R3-01-003','跟踪物料从入口到出口的去向与工位接口，不预设输送结构。');
+    if(!/仅承载平台|仅基础|仅外围|仅安装|仅船体|仅后段输送|仅输送配套/.test(positive) && /能耗|能效|发热评审|驱动选型|更换驱动|新能源|混合动力|制冷|空调|热泵|换热|热管理|风力发电|涡轮泵|航空发动机|涡扇|推进器|液压挖掘|采煤|掘进|连续铸|连铸/.test(positive) && !/仅选购|仅更换外壳/.test(positive))
+      selected('V7-J02-R3-01-007','核对输入、有效输出、储能与损耗路径，效率和热负荷须另算。');
+    if(/闭环|反馈控制|伺服控制|温度控制|速度控制/.test(positive))
+      selected('V5-B01-001','划分控制对象、扰动及反馈端口，另核饱和边界。');
+    if(/传感器|视觉检测|在线检测|闭环|测量反馈|坐标测量|三坐标|精密测量|自动搬运|扫码识别|上游指令/.test(positive))
+      selected('V7-J02-R3-20-002','核对检测、传输和反馈责任，不推定传感器型号。');
+    if(/弹簧/.test(positive) && /选材|材料选择|选择牌号|牌号选择|选牌号/.test(positive) && !/指定牌号|材料已定/.test(positive))
+      selected('C03-024','按工作温度、截面、载荷性质筛选弹簧材料，已有牌号不得擅改。');
+    if(/凸轮/.test(positive) && /轮廓|压力角|曲率/.test(positive) && !/仅.*定性|不做.*轮廓/.test(facts))
+      selected('V2-K04-001','轮廓或压力角计算前统一凸轮几何基准。');
+    if(plan.selected.some(c=>c.id==='V2-K04-001') && /轮廓设计|压力角设计|设计.*凸轮|新凸轮/.test(positive)
+      && !/复算|构型已定|已有凸轮|既有凸轮|单向推压|局部改型/.test(facts)){
+      selected('V2-K04-002','在推导运动规律前确定平面或空间构型。');
+      selected('V2-K04-003','按接触与回程条件确定封闭方式。');
+      selected('V2-K04-004','按工艺动作及封闭方式建立运动分配图。');
+      needs('V2-K04-002','V2-K04-001');
+      needs('V2-K04-003','V2-K04-002');
+      needs('V2-K04-004','V2-K04-001','V2-K04-002','V2-K04-003');
+    }
+    if(/滚珠丝[杠杆]|滚珠螺旋/.test(positive)){
+      if(baseline.modelScope && /已有滚珠丝[杠杆]|沿用滚珠丝[杠杆]/.test(positive)){
+        excluded('V5-A04-006','已指定沿用丝杠，不重新选滚道及循环形式。');
+        selected('V5-A04-009','核对现有丝杠的直径、导程、长度、精度与接口，不能自行改写已有规格。');
+        if(/自锁/.test(positive))plan.reviewTopics=['复用丝杠与自锁要求须核对，禁止假定不会回驱'];
+      }else if(/(?:要求|须|需要|必须|依靠).{0,6}自锁|低成本优先|简单加工/.test(positive))
+        excluded('V5-A04-006','自锁或低成本、简单加工要求与滚珠螺旋选用条件冲突。');
+      else if(/直线|进给|滑台|回转.{0,5}直移/.test(positive) && /精度|高效|平稳|消隙|低磨损/.test(positive))
+        selected('V5-A04-006','滚珠丝杠直线进给须选择滚道与循环方式，核对防回驱要求。');
+    }
+    if(baseline.modelScope && plan.selected.some(c=>c.id==='V5-A04-006') && !/仅.*选型|只.*选型|仅.*复核/.test(positive)){
+      selected('V5-A04-009','核对丝杠直径、导程、长度和精度等级，必要时另算稳定与临界转速。');
+      needs('V5-A04-009','V5-A04-006');
+      if(/消隙|预紧|反向间隙/.test(positive)){
+        selected('V5-A04-007','按间隙要求复核预紧方式及力，须有独立依据。');
+        needs('V5-A04-007','V5-A04-009');
+      }
+    }
+    if(baseline.modelScope && /非接触搬运|只能接触边缘|仅边缘接触/.test(facts))
+      excluded('V4-W12-006','接触限制排除默认面接触真空吸盘，需核对取放界面。');
+    if(/链传动/.test(positive) && /平行轴|两轴平行/.test(positive) && !/不平行|非平行轴|低噪声|高速平稳/.test(facts))
+      selected('V5-A04-011','平行轴链传动的链型、齿数与工况适用性检查。');
+    if(!/非接触搬运|只能接触边缘|仅边缘接触/.test(facts) && /真空吸盘|真空发生器/.test(positive) && /多孔/.test(positive) && /搬运|抓取|吸持/.test(positive) && !/机械夹持|非多孔|仅选元件/.test(facts)){
+      selected('V4-W12-001','先确定吸附、搬运、释放的气动回路和计算边界。');
+      selected('V4-W12-006','多孔工件用真空吸附搬运，核对真空发生器选型及释放判据。');
+      plan.relations.push({owner:'V4-W12-006',target:'V4-W12-001',mode:'全选：原卡明确要求气动回路前置'});
+    }
+    if(/液压缸|液压油缸/.test(positive)&&/同步/.test(positive)){
+      if(/双向位移同步/.test(positive))
+        selected('V4-V03-024','双向位移同步核对容积同步条件，不能替代精度校核。');
+      else if(/速度同步/.test(positive))
+        selected('V4-V03-023','按多缸速度同步核对流量同步方案，检查压力及闭环要求。');
+      else if(/双缸|双液压缸/.test(positive)&&/位移同步|位置同步/.test(positive)&&/机械同步/.test(positive))
+        selected('V4-V03-022','双缸已指明机械同步时核对机械联动。');
+    }
+    if(/液压缸/.test(positive) && /安装方式|铰接安装|耳轴安装|法兰安装/.test(positive))
+      selected('V4-V08-004','按液压缸受力、支承及安装空间确定安装方式。');
+    if(/输送带|带式输送|带式运输/.test(positive)){
+      if(/钢丝绳芯/.test(positive) && !/织物芯/.test(positive))selected('V3-Q04-001','钢丝绳芯输送带需核实规格与交货验收边界。');
+      if(/织物芯/.test(positive) && !/钢丝绳芯/.test(positive))selected('V3-Q04-002','织物芯输送带需核实规格与交货验收边界。');
+      if(!hub && !shape && !layout && /带式输送机|带式运输机/.test(positive)&& !/仅更换|只更换|仅选|只选|只做|仅做|仅校核|仅验收|局部改造|仅改|单个机构/.test(facts)){
+        selected('V3-Q04-003','整机带路需要配套滚筒，先取得带宽、带结构和包角再核算。');
+        const belt=plan.selected.find(c=>['V3-Q04-001','V3-Q04-002'].includes(c.id));
+        if(belt)needs('V3-Q04-003',belt.id);
+        if(!/无托辊|滑床|气垫|悬挂式/.test(facts)&&/托辊|槽形/.test(positive))
+          selected('V3-Q04-007','按承载、缓冲和过渡段核对托辊布置。');
+        selected('V3-Q04-009','核对最低带张力与工作伸长，按带路确定拉紧需求。');
+      }
+    }
+    if(baseline.modelScope){
+      const ids=new Set(plan.selected.map(c=>c.id));
+      const link=(owner,target)=>{
+        if(ids.has(owner)&&ids.has(target))needs(owner,target);
+      };
+      // 工位交接点决定可达空间，导向和主轴方案应消费精度与布局要求。
+      link('V5-C01-008','V7-J02-R3-01-003');
+      link('V5-C02-012','V7-J02-R3-01-003');
+      link('V5-A04-006','D03-012');
+      if(!ids.has('V5-A04-006'))link('V5-A04-009','D03-012');
+      link('V5-A04-013','D03-012');
+      link('V5-A04-013','V7-J02-R3-20-007');
+      link('V5-A04-031','D03-012');
+      link('V5-A03-003','D03-012');
+      link('V5-A03-003','V7-J02-R3-20-002');
+      link('V5-A03-008','V5-B01-001');
+      link('V5-A04-001','V7-J02-R3-01-008');
+      link('V3-O06-001','V7-J02-R3-01-008');
+      const topics=[];
+      if(/上游指令|扫码识别|视觉检测识别/.test(facts))topics.push('识别、到位与分流动作的时序及异常处置');
+      if(/托盘|料盒/.test(facts))topics.push('载具定位、交接基准与运动净空');
+      if(/已有滚珠丝杠|已有直线电机/.test(facts))topics.push('已有进给件的行程、安装界面与供方证据');
+      if(/沿用现有|沿用既有/.test(facts))topics.push('原有接口的配合、安装基准与干涉需引用核实资料');
+      if(/非接触搬运|只能接触边缘|仅边缘接触|不能夹压/.test(facts))topics.push('按接触限制核查末端机构，禁止擅自采用面接触吸持或夹压');
+      if(/失电必须保持/.test(facts))topics.push('失电状态的保持能力与载荷路径');
+      if(/轮廓精度|绝对定位|测量精度/.test(facts))topics.push('精度验收口径与误差传递链');
+      plan.reviewTopics=[...(plan.reviewTopics??[]),...topics];
+    }
+    plan.reviewTopics=[...(plan.reviewTopics??[]),...fields.map(f=>f.topic)];
+    plan.specialtyChecks=fields.map(({subject,terms,topic})=>({subject,terms,topic}));
+    for(const [pattern,topic] of [
+      [/制冷|空调|热泵/,'热负荷、换热及制冷回路，不能由能量流卡代算'],
+      [/防坠|断电制动/,'失电与防坠的独立载荷路径、停止和保持校核'],
+      [/逆转|逆止|倒转/,'按回退限制核对逆止装置，不能默认带式停止器'],
+      [/轴承.*寿命/,'核对轴承类别、载荷谱及润滑边界'],
+      [/张力|卷绕/,'张力、卷径变化与驱动匹配'],
+      [/同步.*缸|缸.*同步/,'核对同步目标与回路适用范围'],
+      [/行驶|车辆|汽车/,'按用途核对行驶、制动和动力系统，不能直接套用移动机器人'],
+      [/并联机械|并联机器/,'按关节限制与干涉复核并联工作空间'],
+      [/分拣|分选/,'按物料、节拍和去向选择识别及分流机构'],
+      [/减速器|减速机|增速箱/,'依据速比范围、安装和负载核对传动路线及支承'],
+      [/精度|精密/,'按精度目标复核误差预算与测量基准']
+    ])if(pattern.test(positive))plan.reviewTopics.push(topic);
+    plan.specialtySearchRequired=fields.length>0 || !!plan.conceptCards && plan.selected.every(c=>plan.conceptCards.includes(c.id) || c.layer==='基础原则');
+  }
   const fact=key=>{
     const row=baseline.inputs[key];
     if (row?.source?.messageId && row.unit==='yes-no' && ['是','否'].includes(row.value)) return row.value;
@@ -299,8 +780,32 @@ export function decide(baseline) {
   for(const id of text.match(/[A-Z][A-Z0-9]*-[A-Z0-9]+(?:-[A-Z0-9]+)*/g) ?? []) {
     if(db.paused.has(id)) excluded(id,'暂停或已并入其他编号，禁止单独触发');
     else if(db.cards.has(id) && !plan.selected.some(c=>c.id===id) && !plan.excluded.some(c=>c.id===id)
-      && !plan.alternatives.some(c=>c.id===id) && !plan.pending.some(c=>c.id===id))
-      pending(id,'只有编号或未核实的适用规则，待查正文');
+      && !plan.alternatives.some(c=>c.id===id) && !plan.pending.some(c=>c.id===id)) {
+      if(expand && canInspect(id) && positive.includes(id)){
+        if(!plan.requiredReview.includes(id))plan.requiredReview.push(id);
+      } else if(!expand || positive.includes(id))pending(id,'只有编号或未核实的适用规则，待查正文');
+    }
+  }
+  if(expand){
+    if(baseline.modelScope){
+      plan.assemblyRequired=!!(scope?.arm || /整机|总成|机构|装配体|生产线|机械手|机器人|减速[机器箱]|输送机|工作站|机床|车床|发动机|加工中心|风电机组|发电机组|搬运系统|成套设备|挖掘机|采煤机|掘进机|测量机|装盒机|空调机|车辆|整车|分拣|转向架|推进器/.test(positive))
+        && !/单个零件|单件建模|仅.*(?:外壳|零件|支架|平台|底座)|只做.*零件/.test(positive);
+      const upstream=new Set(plan.relations.filter(r=>r.mode?.startsWith('全选')).map(r=>r.target));
+      plan.keywordGroups=scope?.groups??[];
+      plan.requiredChecks=plan.keywordGroups.filter(g=>(
+        ['scopeAccuracy','scopeWear','scopeThermal','scopeSignal'].includes(g.key) && !/仅验功能|热区外/.test(g.answer) ||
+        /沿用现有|沿用既有|失电必须保持|只能接触边缘|仅边缘接触|非接触搬运|不能夹压|已有滚珠丝杠|已有直线电机/.test(g.answer)
+      )).map(g=>g.key);
+      plan.selectionAudit={
+        相关性:plan.selected.map(c=>({id:c.id,reason:c.why})),
+        完整性:{待核:plan.reviewTopics,需绑定验收项:plan.requiredChecks,条件缺口:plan.pending,装配体:plan.assemblyRequired},
+        必要性:{待关联尺寸或校核:plan.selected.filter(c=>!upstream.has(c.id)).map(c=>c.id),排除:plan.excluded},
+        专业性:plan.specialtyChecks,组合合理性:plan.relations.filter(r=>upstream.has(r.target))
+      };
+    }
+    const special=plan.selected.filter(c=>c.layer==='按需设计');
+    plan.coverage={status:!special.length?'尚无按需设计卡':plan.specialtySearchRequired?'仅部分覆盖，须专项复核':'初选待复核',
+      needsReview:plan.specialtySearchRequired||!special.length,designCards:special.length};
   }
   return plan;
 }

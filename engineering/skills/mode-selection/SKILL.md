@@ -32,7 +32,7 @@ provider: filesystem
 |---|---|---|
 | **主对话（真实根会话）** | 通过 `engineering_analysis_step` 的 start / status / capture / dispatch / record / revise / retry_cards 协调分析。用 `ask_user_question` 收取真人答复 | 代填真人答复或绕开审核 |
 | **建模小屋** | 本房间建模、验证、`room-report`、`room-artifact` | `init` / `provide_context` / `select` / `confirm-assembly` 等门禁命令 |
-| **分析子代理** | 总控核对需求和派工。编程助手按规则计算，设计工程师做取舍，分析师按需比较，系统工程师独立终审。调用 `engineering_analysis_step` 原样回填四个身份字段 | shell、文件写入、再委派、直接向真人提问 |
+| **分析子代理** | 总控核对需求和派工。Design 查漏和设计，Math 计算和比较，Coding 生成初版，Systems 独立终审。调用 `engineering_analysis_step` 原样回填四个身份字段 | shell、文件写入、再委派、直接向真人提问 |
 
 > 主对话按需核对外部资料、标准和供应商规格。工程事实和审核由插件路由到主对话，请真人确认。
 
@@ -146,7 +146,7 @@ Windows PowerShell **5.1** 的 `Get-Content` 默认按系统 ANSI 代码页（�
 > ══ ★【流程已重排 · 2026-10-13】第一步不再是"参数需求强度" ★ ══════════
 > 用户明确要求：**第一步 = 确认模式 + 问并行/串行 + 问是否 AI 自主设计**；
 > 参数需求强度题**后移为第 2 步**；第 3 步走【工程分析】（engineering_analysis_step），
-> 真人澄清由插件按卡片声明的输入缺口触发。原"第一步（多子代理并行建零件）"整体后移。
+> 真人澄清由插件按影响专家卡选择的机械范围和工况缺口触发。原"第一步（多子代理并行建零件）"整体后移。
 >
 > ⚠️ 如果你（AI）按旧顺序问"参数需求强度"，用户会看到**和改造前一模一样**的行为 ——
 >    这正是本次改造要消除的。**必须以 `init` 命令的返回为准**，见下方第 1 步。
@@ -191,7 +191,7 @@ python "<工程模式根目录>\tools\workflow_gate.py" provide_context "<用户
   - 回答含「强需求 / 严格校核」→ **详细设计范围**
   - 回答含「不强 / 精简」或含糊 → **精简设计范围**
   - ⚠️ **题数区间已废除**：分析没有「强 10~50 / 弱 5~10」这种配额。
-    真人澄清由插件按**卡片声明的输入缺口**触发（status.question → ask_user_question → capture），
+    真人澄清由插件按**影响专家卡选择的机械范围和工况缺口**触发（status.question → ask_user_question → capture），
     数量取决于任务本身，不取决于档位。`mode2_flow.validate_question_budget`
     与 `QUESTION_LIMITS` 已随十阶段引擎一起删除。
 - ★ 返回内容会要求你**先走工程分析**（见 §3.6）。
@@ -201,10 +201,11 @@ python "<工程模式根目录>\tools\workflow_gate.py" provide_context "<用户
 ### 第 3.6 步：工程分析、独立复核与人工批准
 
 1. 主对话直接调用 `engineering_analysis_step(taskId="<task_id>", action="start")`。可在 `dataJson` 写 `requirementMessageId` 和 `depth`。需要锁定较早的需求消息时，先用 `messages` 获取真人消息 ID。
-2. 总控先核实需求。主对话用 `status` 查看拟定基线和问题，展示功能、边界、实际工况、验收标准与交付深度后，将 `question.items` 的 ID、题面和选项原样交给 `ask_user_question`。用 `capture` 的 `dataJson={"messageId":"<宿主答复消息 ID>"}` 回填。数值答案注明单位。
-3. 基线确认后，总控从 2.1 编排问题和依赖。四个执行岗位按需调用。编程助手按内置单位换算、同量纲加减规则计算，设计工程师权衡取舍，分析师按需比较同指标结果和对应的参数变化。子代理用 `support` 申请补充前置题，总控重新校验编排。当前步骤存档完成并关闭后才派下一题。用 `record` 查当前记录，也可传 `{"history":true}` 列出存档编号，再按 `archiveId` 查看原记录。
+2. 2.1 先按需求召回候选卡，只澄清决定路线的用途、工况和范围。主对话用 `status` 查看拟定基线和问题，展示功能、边界、实际工况、验收标准与交付深度后，将 `question.items` 的 ID、题面和选项原样交给 `ask_user_question`。用 `capture` 的 `dataJson={"messageId":"<宿主答复消息 ID>"}` 回填。禁止向用户索取设计值。
+3. 基线确认后，总控按选定专家卡编排任务和依赖，AI 负责设计参数的推导、计算、校核和归档。Design 选后按相关性、完整性、必要性、专业性和组合合理性复核。缺专卡时先查本地库，再通过 `search_standards` 查国家标准全文公开系统。题录不能当条文，缺证要退回。Math 推导数值与比较，Design 复核结果，Coding 在上游尺寸齐备后编写受限 SW 工序。子代理用 `support` 申请补充前置题，总控重新校验编排。当前步骤存档完成并关闭后才派下一题。用 `record` 查当前记录，也可传 `{"history":true}` 列出存档编号，再按 `archiveId` 查看原记录。
 4. 设计提交 CAD 规格和房间草案后，插件向系统工程师派发独立复核。复核退回时，依据具体问题用 `retry_cards`，在 `dataJson.cardIds` 填入退回的问题编号。复核通过时，主对话展示复核结论与规格，再通过宿主提问收取人工批准。修改已确认的后续现场输入用 `revise`，受影响问题及其下游需重算。
 5. `phase=approved` 后，主对话运行 `python "<根>\\tools\\mode2_flow.py" register-design`。进度用 `python "<根>\\tools\\workflow_gate.py" seven-status` 查看。
+6. 将 `register-design` 返回的 `coding_drafts` 与 `draft_runner` 交给对应建模小屋。完成原有选模式、编制和房间启动后，在该房间运行 `python "<根>\tools\sw_bridge.py" run "<draft_runner>" "<零件ID>" --room "<房间名>"`。由插件核验当前签核凭据和零件归属，仅新建未保存的初版。按回执标题继续完善，检查材料、细节和装配后再按原流程保存并验收。遇到 manual 按 note 单独建模。
 
 分析子代理只使用任务包公布的工具，调用 `engineering_analysis_step` 时原样回填四个身份字段。真人提问、工作流门禁和编制登记由主对话执行。
 
@@ -304,8 +305,9 @@ python "<工程模式根目录>\tools\workflow_gate.py" select <A|B|C>,<D|E>
 | 阶段 | 内容 | 完成判据 |
 |---|---|---|
 | 1 · 开工审核 | 总控分层查漏，真人确认需求基线 | `startupApproval` 已登记 |
-| 2 · 按依赖求解 | 编程助手按规则计算，设计工程师提交推荐方案，分析师按需比较可比结果 | 每个问题的结果和计算记录已存档 |
-| 3 · 独立复核及人工批准 | 系统工程师按冻结基线复核功能、性能、风险和接口。人工批准通过复核的版本 | `phase=approved` |
+| 2 · 按依赖求解 | Design 查漏和选型，Math 计算与比较 | 每个问题的结果和计算记录已存档 |
+| 3 · 已选专家卡 | 按依赖使用卡片，Coding 用已归档的尺寸编写初版工序 | 工序已归档，异形件注明未完成特征 |
+| 4 · 独立复核及人工批准 | Systems 系统工程师按冻结基线复核功能、性能、风险和接口。人工批准通过复核的版本 | `phase=approved` |
 
 - 每个问题须给出 `parameters` / `checks`（逐项 `passed:true` + 证据）/
   `calculations` / `basis` / `unresolved:[]`，缺一即 `EXPERT_EVIDENCE_OR_UNRESOLVED`；

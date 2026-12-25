@@ -9,9 +9,9 @@ const here=dirname(fileURLToPath(import.meta.url));
 const installed=join(homedir(),'.dsh','profiles','desktop','node_modules');
 const pkg=process.argv.includes('--installed') ? join(installed,'dsh-engineering-seven-stage') : join(here,'..');
 const {install}=await import(pathToFileURL(join(pkg,'lib','index.js')));
-const sibling=join(here,'../../dsh-engineering-memory-guarded/lib/step-memory.js');
+const sibling=join(here,'../../dsh-engineering-context-isolation/lib/step-memory.js');
 const {createStepMemory}=await import(pathToFileURL(existsSync(sibling) && !process.argv.includes('--installed') ?
-  sibling:join(installed,'dsh-engineering-memory-guarded','lib','step-memory.js')));
+  sibling:join(installed,'dsh-engineering-context-isolation','lib','step-memory.js')));
 const tools=process.argv.includes('--installed') ? join(homedir(),'.dsh','.agent-presets','engineering','tools')
   : join(here,existsSync(join(here,'../../tools/expert_stage_gate.py'))?'../../tools':'../../../tools');
 const trace=[];
@@ -174,10 +174,7 @@ async function run(sliding) {
     assert.equal(read().active.dependencies[0].name,hub+'.travel');
     assert.equal(read().active.dependencies[0].value,travel);
     assert.equal((await finish({faceWidth:{value:12,unit:'mm'}},{bindings:{faceWidth:{...bindings.position,
-      location:'轮毂两端面',meaning:'轮毂宽度',datum:'轮毂左端面'}}})).question.stage,'cad');
-    assert.equal((await reply({use:'齿轮轴毂传动',load:'10 Nm',space:'轴端 50 mm',acceptance:'定位误差 1 mm',
-      cad_dimensions:'轮毂宽度 12 mm',cad_material:'FIXTURE-01',cad_datum:'底面中心',
-      cad_fit:'H7/g6',cad_source:'图纸 FIXTURE-01'})).active.cardId,'dsh-cad-handoff');
+      location:'轮毂两端面',meaning:'轮毂宽度',datum:'轮毂左端面'}}})).active.cardId,'dsh-cad-handoff');
     const cadSpec={parts:[{id:'gear',geometry:'TEST 圆柱定位样件',materialOrModel:'FIXTURE-01',
       dimensions:[{name:'厚度',value:12,unit:'mm',basis:'TEST 临时样件'}]}],
       placement:[{part:'gear',to:'ground',datum:'底面中心',position_mm:[0,0,35],rotation_deg:[0,0,0]}]};

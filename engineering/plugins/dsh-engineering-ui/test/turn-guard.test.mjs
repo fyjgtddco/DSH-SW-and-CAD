@@ -21,14 +21,8 @@ import path from 'node:path';
 
 import {
   WAIT_EVIDENCE_WINDOW_MS,
-  COMPACTION_THRESHOLD_RATIO,
-  COMPACTION_THRESHOLD_FLOOR,
-  COMPACTION_THRESHOLD_FALLBACK,
   hasStandaloneMarker,
   readJsonSafe,
-  latestContextWindow,
-  resolveCompactionThreshold,
-  explainCompactionLimit,
   planPathCandidates,
   readAnalystSessionId,
   isAnalystAgent,
@@ -306,123 +300,6 @@ test('A11 · 任务目录缺失时回落到 toolsDir / load_cases（mode2_flow �
     const r = readAnalystSessionId(tools, { work_dir: path.join(tools, 'no-such-dir') });
     assert.equal(r.sessionId, 'sess-lc');
   } finally { rmSync(tools, { recursive: true, force: true }); }
-});
-
-// ══════════════════════════════════════════════════════════════════════════
-//  A14 · 压缩阈值 = contextWindow × ratio（ratio 默认 0.8，与官方/preset 平齐）
-// ══════════════════════════════════════════════════════════════════════════
-// 【2026-11-12】ratio 从 0.7 改成 0.8 后，下面这些断言不能再写死 140000/700000。
-// 改成【按 COMPACTION_THRESHOLD_RATIO 现算】，这样以后调 ratio 不用再逐个改
-// 测试数字（同时也避免"测试跟着实现改、改到失去意义"）。
-const RATIO = COMPACTION_THRESHOLD_RATIO;
-
-test('A14 · 200K 窗口 → 受 60K 下限保护（ratio 0.2 时 200K×0.2=40K < 60K）', () => {
-  // 【2026-11-12】ratio 改成 0.2 后，200K 窗口算出 40000，低于 60000 下限，
-  //   所以抬到下限并标 source=floor。这是【设计的保护】而不是回归：
-  //   小窗口按 0.2 压得太频繁（每 40K 就压一次），下限把它挡住。
-  //   用户要的"200K 阈值"针对的是 1M 窗口的主路由，见下一条测试。
-  const r = resolveCompactionThreshold(200000);
-  assert.equal(r.threshold, COMPACTION_THRESHOLD_FLOOR);
-  assert.equal(r.contextWindow, 200000);
-  assert.equal(r.source, 'floor');
-  assert.equal(r.exceedsWindow, false, '60K < 200K，阈值仍可达到');
-});
-
-test('A14 · 1M 窗口 → 200K 阈值（用户指定，不要 800K）', () => {
-  assert.equal(resolveCompactionThreshold(1000000).threshold, 200000,
-    '1M 窗口下阈值必须正好是 200K');
-  assert.equal(RATIO, 0.2);
-});
-
-test('A14 · 小窗口有下限：64K → 抬到 60K，且标记 source=floor', () => {
-  const r = resolveCompactionThreshold(64000);
-  assert.equal(r.threshold, COMPACTION_THRESHOLD_FLOOR,
-    '64K*' + RATIO + ' 太频，必须抬到下限');
-  assert.equal(r.source, 'floor');
-  assert.equal(COMPACTION_THRESHOLD_FLOOR, 60000);
-  assert.equal(r.exceedsWindow, false, '60K < 64K，阈值仍可达到');
-  // 32K 窗口同理
-  assert.equal(resolveCompactionThreshold(32000).threshold, 60000);
-});
-
-test('A14 · 窗口小于下限时必须标 exceedsWindow（否则阈值永远达不到、压缩成死配置）', () => {
-  // 32K*0.7 = 22.4K，抬到 60K 后【高于窗口本身】→ 压缩永不触发，
-  // 上下文会一路撞 CONTEXT_WINDOW_EXCEEDED。这个退化必须被如实标出来，
-  // 而不是"配了个不生效的值"却没人知道。
-  const r = resolveCompactionThreshold(32000);
-  assert.equal(r.exceedsWindow, true);
-  const ok = resolveCompactionThreshold(64000);
-  assert.equal(ok.exceedsWindow, false);
-});
-
-test('A14 · 刚好在边界上：窗口×ratio 高于下限 → 用比例值', () => {
-  // ratio 0.2 时需要一个足够大的窗口才会走比例项：500000×0.2=100000 > 60000
-  const r = resolveCompactionThreshold(500000);
-  assert.equal(r.threshold, Math.floor(500000 * RATIO));
-  assert.equal(r.source, 'contextWindow');
-});
-
-test('A14 · 拿不到 contextWindow → 回退原值并标 fallback（不崩）', () => {
-  for (const v of [null, undefined, 0, -1, NaN, '', 'abc']) {
-    const r = resolveCompactionThreshold(v);
-    assert.equal(r.threshold, COMPACTION_THRESHOLD_FALLBACK,
-      '非法输入必须回退，不得崩：' + String(v));
-    assert.equal(r.source, 'fallback');
-    assert.equal(r.contextWindow, null);
-  }
-  assert.equal(COMPACTION_THRESHOLD_FALLBACK, 100000, '回退值就是历史行为 ~100K');
-});
-
-test('A14 · 从 request/context 事件里取 contextWindow（真实日志形状）', () => {
-  // 逐字取自 test/log/session.v4.jsonl:224
-  const events = [
-    { type: 'request/context', seq: 12, data: { provider: 'raccoon', model: 'sn-x', contextWindow: 256000 } },
-    { type: 'assistant/message', seq: 20, data: {} },
-    { type: 'request/context', seq: 222, data: { provider: 'trae', model: 'mimo', contextWindow: 200000 } },
-  ];
-  assert.equal(latestContextWindow(events), 200000, '必须取【最后一条】，别用会话开头的旧值');
-  assert.equal(latestContextWindow([], { contextWindow: 128000 }), 128000, '事件里没有就读 header');
-  assert.equal(latestContextWindow([], {}), null);
-  assert.equal(latestContextWindow(null, null), null);
-  // 兼容 snake_case
-  assert.equal(latestContextWindow([{ type: 'request/context', data: { context_window: 64000 } }]), 64000);
-});
-
-test('A14 · 复刻宿主公式：只调 ratio 可能被【预算项】压住（200K + 48K headroom → 86464）', () => {
-  // 宿主源码 @deepseek-ai/dsh-compaction-basic/lib/index.js:124-147：
-  //   messageBudget  = contextWindow - reservedCompletionTokens
-  //   pressureBudget = messageBudget  - policy.headroomTokens
-  //   thresholdTokens = min(contextWindow*thresholdRatio, pressureBudget)
-  // reservedCompletionTokens = header.config.maxTokens ?? defaultMaxTokens ?? 0
-  const e = explainCompactionLimit(200000, 0.7, 48000, 65536);
-  assert.equal(e.limitRatioTokens, 140000, '比例项 = 200000 × 0.7');
-  assert.equal(e.limitBudgetTokens, 86464, '预算项 = 200000 − 65536 − 48000');
-  assert.equal(e.limiter, 'budget', '被预算项压住 —— 只改 ratio 反而更早压缩');
-  assert.equal(e.threshold, 86464);
-});
-
-test('A14 · reserved=0 时比例项生效，阈值就是 140000', () => {
-  const e = explainCompactionLimit(200000, 0.7, 48000, 0);
-  assert.equal(e.limitBudgetTokens, 152000);
-  assert.equal(e.limiter, 'ratio');
-  assert.equal(e.threshold, 140000);
-});
-
-test('A14 · explainCompactionLimit 对非法输入不崩', () => {
-  const e = explainCompactionLimit(null, 0.7, 48000, 0);
-  assert.equal(e.threshold, null);
-  assert.equal(e.limiter, 'window');
-  // 【2026-11-12】非法 ratio 现在回落到 COMPACTION_THRESHOLD_RATIO（0.8），
-  // 不是硬编码 0.7；headroom 缺省回落到 preset 的 headroomTokens（不再按 0）。
-  const f = explainCompactionLimit(200000, NaN, NaN, NaN);
-  assert.equal(f.threshold, Math.floor(200000 * RATIO),
-    '非法 ratio 应回落当前生效的 ratio（与 preset 一致）');
-});
-
-test('A14 · 端到端：1M 窗口（当前主路由）→ 200K 阈值', () => {
-  const events = [{ type: 'request/context', data: { contextWindow: 1000000 } }];
-  const r = resolveCompactionThreshold(latestContextWindow(events));
-  assert.equal(r.threshold, 200000, '用户指定：1M 窗口压到 200K 就该触发');
 });
 
 // ══════════════════════════════════════════════════════════════════════════

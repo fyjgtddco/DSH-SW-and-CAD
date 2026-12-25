@@ -6,7 +6,10 @@ from pathlib import Path
 import re
 import sys
 
-from page_contract import FIDELITY
+try:
+    from page_contract import FIDELITY
+except Exception:  # 2026-12-22：受约束记忆压缩器已删除；保留独立重放工具的本地定义
+    FIDELITY = ("Full", "Compressed", "Structured", "Pointer")
 
 
 def replay(rows, audit, budget, oracle=False):

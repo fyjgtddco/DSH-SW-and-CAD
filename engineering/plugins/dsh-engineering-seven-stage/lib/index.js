@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { installExpertCards } from './expert-cards.js';
 
 export const name = 'dsh-engineering-seven-stage';
-export const inject = ['tools','agents','subagents'];
+export const inject = ['tools','agents','subagents','engineeringContextIsolation'];
 
 const instances = new Set();
 const actorOf = agent => {
@@ -90,20 +90,9 @@ function engineeringAnswers(agent, record, question) {
     if (q.options) {
       const options=asked.get(q.id).options;
       const custom=answer?.custom?.trim() ?? '';
-      // 【2026-12-21 · BUG-008】参数采集题（designIntake）是选择题：点选候选项有效，
-      //   在宿主「自定义」栏填写的实际数值/图号/实测记录同样有效（选项只是快捷候选）。
-      //   非参数采集题（如 planner/design 的 request 题）维持原严格规则：只能从给定选项里单选。
-      if (question.designIntake) {
-        if (!Array.isArray(options)) {
-          // 升级前发出的旧填空题（题面无 options）：真人自填的文字（含留空）仍按原题接收。
-          return !answer?.selected?.length ? [[q.key,custom]] : [];
-        }
-        if (options.length!==q.options.length || !q.options.every((o,i)=>o.label===options[i]?.label)) return [];
-        if (answer?.selected?.length===1 && !custom && q.options.some(o=>o.label===answer.selected[0])) return [[q.key,answer.selected[0]]];
-        // 未点选任何候选项（选了「自定义」或在宿主里跳过留空）：按自填文字登记，空串交给 inputIssue 记为缺口。
-        if (!answer?.selected?.length) return [[q.key,custom]];
-        return [];
-      }
+      if (question.scope && custom && !answer?.selected?.length && Array.isArray(options) &&
+          options.length===q.options.length && q.options.every((o,i)=>o.label===options[i]?.label))
+        return [[q.key,custom]];
       if (custom || answer?.selected?.length!==1 || !Array.isArray(options) ||
         options.length!==q.options.length || !q.options.every((o,i)=>o.label===options[i]?.label) ||
         !q.options.some(o=>o.label===answer.selected[0])) return [];
@@ -112,8 +101,7 @@ function engineeringAnswers(agent, record, question) {
     if (!asked.get(q.id).options?.length && !answer?.selected?.length &&
         request.questions.filter(item=>item.id===q.id).length===1) {
       const custom=answer?.custom?.trim() ?? '';
-      // 真实跳过的必填项只登记缺口，保留其余同批回答。伪造或缺少回执仍整批拒绝。
-      if (custom || question.designIntake) return [[q.key,custom]];
+      if (custom) return [[q.key,custom]];
     }
     return [];
   }));
@@ -339,13 +327,54 @@ export function install(ctx, config, createUserMessage) {
     return wf;
   }
 
+  // 【2026-12-25 第二轮 · BUG-05】capture 允许直接带 answers 时，无需再走 messages 取 messageId：
+  //   主对话可把 ask_user_question 的答复原样经 dataJson.answers 传回，按与 engineeringAnswers
+  //   相同的形状校验（逐题核对题面与选项）。显式 messageId 仍优先并保持原有行为。
+  const answersFromPayload=(payload, question) => {
+    const rows=Array.isArray(payload) ? payload : [];
+    if(!rows.length) return {};
+    return Object.fromEntries(question.items.flatMap(q=>{
+      const hits=rows.filter(a=>a?.id===q.id);
+      if(hits.length!==1) return [];
+      const answer=hits[0];
+      if(!q.options){
+        const body=String(answer?.value ?? answer?.custom ?? (answer?.selected?.[0] ?? '')).trim();
+        return body ? [[q.key, body]] : [];
+      }
+      const labels=q.options.map(o=>o.label);
+      const selected=Array.isArray(answer?.selected) ? answer.selected : [];
+      if(selected.length){
+        if(selected.length!==1 || !labels.includes(selected[0])) return [];
+        return [[q.key, selected[0]]];
+      }
+      // 与 engineeringAnswers 一致：带选项的题只有在允许自由填写的范围题里才接受 custom。
+      if (!q.scope) return [];
+      const custom=String(answer?.custom ?? answer?.value ?? '').trim();
+      return custom ? [[q.key, custom]] : [];
+    }));
+  };
   const experts=installExpertCards(ctx,{stateDir,currentWorkflow,readWorkflow,actorOf,
-    userMessages:directUser,answersOf:engineeringAnswers,message:msg});
+    userMessages:directUser,answersOf:engineeringAnswers,message:msg,answersFromPayload,
+    // 【2026-12-24 · OBS-006】透传步骤记忆的 inFlight 残留复位：宿主冷恢复时用于清理 DSH 异常停机遗留的
+    //   inFlight:true（详见 expert-cards.js clearStaleInflight）。ctx 上的记忆服务可能是注入别名或
+    //   ctx.get('engineeringStepMemory')，这里两者都兼容。
+    clearStaleInflight: id => {
+      try {
+        const svc=ctx.engineeringStepMemory ?? ctx.get?.('engineeringStepMemory') ?? ctx.get?.('engineeringContextIsolation');
+        return svc?.clearStaleInflight?.(id) === true;
+      } catch { return false; }
+    }});
   instances.add(experts);
   ctx.on('agent/turn-stopping', ({agent}) => experts.afterTurn(agent));
   // 【2026-12-20 · BUG-001 修复】记录子代理状态：回合被中断/异常后宿主会置 idle/error，
   //   若状态机仍停在 solving，dispatch/status 据此自动唤醒同一 worker 续跑。
   ctx.on('agent/status', payload => experts.noteStatus?.(payload));
+  // 【2026-12-23 · BUG-006 修复】记录子代理回合失败码（EMPTY_RESPONSE 等）。宿主在回合因异常结束时
+  //   不会触发 agent/turn-stopping，只发 agent/error 并把状态置 idle；不订阅它就识别不出空响应，
+  //   插件会对同一坏会话反复唤醒直到上限。
+  //   【2026-12-24 修复】异常回合结束时同样触发监控回调 onAgentError（内部会先 noteError 再按
+  //   可退役失败码自动换人），不再只记录失败码等主对话下一次 dispatch。
+  ctx.on('agent/error', payload => experts.onAgentError?.(payload));
   const dispose=()=>{ if (instances.delete(experts)) experts.dispose(); };
   ctx.on('dispose',dispose);
   return dispose;

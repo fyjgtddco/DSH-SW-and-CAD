@@ -84,7 +84,7 @@ test('④ chunkChars 必须在 preset 里显式配置（否则 64000 默认值�
     path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'),
     '..', '..', 'dsh-engineering-ui', 'preset-engineering.patch.yml');
   const txt = fs.readFileSync(yml, 'utf8');
-  const start = txt.indexOf('- id: compaction-engineering');
+  const start = txt.indexOf('- id: compaction-basic');
   const tail = txt.slice(start);
   const end = tail.indexOf('- id: command-compact');
   const block = (end > 0 ? tail.slice(0, end) : tail)
@@ -128,7 +128,7 @@ test('⑤ 阈值必须是用户指定的 200K（1M 窗口 × 0.2）', () => {
     path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'),
     '..', '..', 'dsh-engineering-ui', 'preset-engineering.patch.yml');
   const txt = fs.readFileSync(yml, 'utf8');
-  const start = txt.indexOf('- id: compaction-engineering');
+  const start = txt.indexOf('- id: compaction-basic');
   const tail = txt.slice(start);
   const end = tail.indexOf('- id: command-compact');
   const block = (end > 0 ? tail.slice(0, end) : tail)
