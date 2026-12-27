@@ -3216,11 +3216,43 @@ def prepare_task_workdir(task, state=None):
                     "reports_dir": os.path.join(wd, "reports"),
                     # 给模型的唯一权威保存目录（相对路径解析基准）
                     "save_dir_hint": parts_dir,
-                    "dir_semantics": _info["dir_semantics"]})
+                "dir_semantics": _info["dir_semantics"]})
         return out
     except Exception as e:
         out["error"] = "创建任务交付目录失败: %r" % (e,)
         return out
+
+
+def _scan_sw_lock_files(delivery_root):
+    """【2026-12-26 · BUG-05 修复】扫描交付根目录下的 SolidWorks 临时锁文件 ~$*。
+
+    背景（机械臂任务 20261225_223517_73ABF890）：任务开始前交付根下残留 14 个
+    ~$*.SLDPRT / ~$*.SLDASM —— 这是 SolidWorks 崩溃或异常退出留下的锁文件，会导致
+    后续 save 失败或误报“文件被占用”。旧 init 的残留检测只查房间/子代理，不查
+    SW 锁文件，residue_note 报“未检出残留”。
+
+    只提示、不删除：锁文件可能属于正在运行的 SolidWorks 实例，由用户/主对话确认后再清理。
+    返回 {"ok": True, "count": N, "files": ["相对路径", ...]}（限制最多 200 条）。
+    """
+    import fnmatch as _fnmatch
+    found = []
+    try:
+        if not delivery_root or not os.path.isdir(delivery_root):
+            return {"ok": True, "count": 0, "files": []}
+        base = os.path.abspath(delivery_root)
+        for dp, dns, fns in os.walk(base):
+            dns[:] = [d for d in dns if d not in
+                      ("node_modules", ".git", "__pycache__", "venv", ".venv")]
+            for fn in fns:
+                if fn.startswith("~$") and _fnmatch.fnmatch(fn.lower(), "~$*"):
+                    found.append(os.path.relpath(os.path.join(dp, fn), base))
+                    if len(found) >= 200:
+                        break
+            if len(found) >= 200:
+                break
+        return {"ok": True, "count": len(found), "files": sorted(found)}
+    except Exception as e:
+        return {"ok": False, "count": 0, "files": [], "error": repr(e)}
 
 
 def cmd_init(task_desc):
@@ -3926,6 +3958,19 @@ def cmd_init(task_desc):
             #   mode_state_reset / mode_state_snapshot_before_reset）。
             #   这里补上权威的跨文件检查，让 init 阶段就能发现残留分裂。
             "sync": _cross_file_sync(),
+            # ── 【2026-12-26 · BUG-05 修复】交付根下 SolidWorks 临时锁文件 ~$* 提示 ──
+            #   只提示、不删除（锁文件可能属于仍存活的 SW 实例）。旧残留检测只查
+            #   房间/子代理，导致残留 14 个 ~$*.SLDPRT 时仍报“未检出残留”。
+            "sw_lock_files": (_sw_locks := (
+                _scan_sw_lock_files(_wd_info.get("delivery_root") or _default_delivery_root())
+                if _wd_info.get("ok") else {"ok": True, "count": 0, "files": []})),
+            "sw_locks_note": (
+                ("⚠️ 交付根目录检出 %d 个 SolidWorks 临时锁文件（~$*），可能导致后续保存失败或"
+                 "误报“文件被占用”：%s（仅提示，未删除；请确认无 SolidWorks 占用后手动清理）"
+                 % (_sw_locks.get("count", 0),
+                    "、".join((_sw_locks.get("files") or [])[:8])
+                    + (" 等" if _sw_locks.get("count", 0) > 8 else "")))
+                if _sw_locks.get("count", 0) > 0 else None),
             "residue_note": (
                 ("⚠️ 开始前残留检测失败（%s）—— 未能确认是否存在上一轮残留，"
                  "请检查 mode_gate.py residue-check 是否可用。"

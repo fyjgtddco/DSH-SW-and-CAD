@@ -171,7 +171,8 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
         frozen = state["baseline"]["frozen"]
         routed = state.get("routingVersion") == 2
         owner = state["workers"]["planner"] if routed else reviewer
-        records = [(initial, "baseline", "2.1" if state.get("scopeFirst") else "1.1", owner), (final, "final-review", "4.1" if state.get("scopeFirst") else "3.1", reviewer)]
+        merged = state.get("flowVersion") == 3
+        records = [(initial, "baseline", "2.1" if state.get("scopeFirst") and not merged else "1.1", owner), (final, "final-review", "4.1" if state.get("scopeFirst") else "3.1", reviewer)]
         if routed:
             if (len(set(state["workers"].values())) != len(state["workers"])
                     or final["parameters"]["approvedVersion"] != handoff
@@ -191,15 +192,25 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                 scripts = [d for r in coding for d in r["parameters"]["scripts"]]
                 numeric = {c["id"]: {f["key"] for f in c["outputs"] if f["unit"] not in ("text", "yes-no")}
                            for c in state["cards"] if c["role"] == "design" and c["id"] != "dsh-cad-handoff"}
+                reused = merged and state["route"]["parameters"].get("reusedAudit") == audit["receipt"]["result"]["sha256"]
+                if merged:
+                    order = [c["id"] for c in state["cards"]]
+                    plan = {"stepId": "2.5", "baselineVersion": state["baselineVersion"], "planner": owner,
+                            "route": handoff["route"], "audit": audit["receipt"]["result"]["sha256"], "order": order}
+                    if (state.get("executionPlan") != plan or handoff.get("executionPlan") != plan
+                            or state.get("stepLimit") or state.get("resumeLimited")
+                            or audit["parameters"]["selected"] != [c["id"] for c in state["chosenCards"]]
+                            or any(d["cardId"] not in order[:i] for i, c in enumerate(state["cards"]) for d in c["dependencies"])):
+                        return denied("2.5 执行计划、选卡或依赖与签核版本不一致。", code="PROJECT_ROUTE_STALE")
                 if (handoff.get("designAudit") != audit["parameters"] or audit["parameters"]["verdict"] != "pass"
-                        or audit["parameters"]["route"] != handoff["route"]
+                        or (not reused and audit["parameters"]["route"] != handoff["route"])
                         or handoff.get("mathResults") != [r["parameters"] for r in math.values()]
                         or {k for k, fields in numeric.items() if fields} != set(math)
                         or len(scripts) != len(handoff["cadSpec"]["parts"])
                         or {d["part"] for d in scripts} != {p["id"] for p in handoff["cadSpec"]["parts"]}
                         or handoff.get("drafts") != {d["part"]: d for d in scripts}):
                     return denied("岗位记录与复核版本不一致。", code="PROJECT_REVIEW_STALE")
-                records.append((audit, "dsh-design-audit", "2.1", state["workers"]["design"]))
+                records.append((audit, "dsh-design-audit", "2.4" if merged else "2.1", state["workers"]["design"]))
                 for target, calc in math.items():
                     values = calc["parameters"]["values"]
                     if (calc["parameters"]["target"] != target or set(values) != numeric[target]
@@ -278,6 +289,8 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
         return denied("缺少开工确认或求解任务。", code="EXPERT_RECORD_INVALID")
     for card in state["cards"]:
         row = state["results"][card["id"]]
+        if project and routed and merged and not re.fullmatch(r"3\.[1-9]\d*", row["identity"]["stepId"]):
+            return denied("该题不属于第三阶段。", code="PROJECT_ROUTE_STALE")
         if project and routed and (row["role"] != card["role"] or row["worker"] != state["workers"][card["role"]]
                                    or row["identity"]["cardId"] != card["id"]):
             return denied("求解记录与总控派工不符。", code="PROJECT_ROUTE_STALE")

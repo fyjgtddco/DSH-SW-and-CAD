@@ -202,6 +202,65 @@ test('BUG-05 capture 支持直接传 answers（免 messages 取 ID 的一跳）�
   } finally { host.cleanup(); }
 });
 
+test('BUG-003/004 flowVersion3 有宿主回执时直填答案可覆盖，三轮耗尽后 capture 仍能收口', async () => {
+  const host = makeHost();
+  try {
+    await host.call(host.root, 'start', { requirementMessageId: 'raw' });
+    const s = host.state();
+    const items = [{ id: 'expert_q1', key: 'scopePurpose', header: '工程分析', question: '主要用途？',
+      options: [{ label: '搬运', description: 'a' }, { label: '焊接', description: 'b' }] }];
+    s.flowVersion = 3;
+    s.question = { kind: 'input', scope: true, items };
+    s.inputFields = [{ key: 'scopePurpose', unit: 'text', question: '主要用途？', options: ['搬运', '焊接'], group: 'functions', required: true }];
+    s.active.requestKeys = ['scopePurpose'];
+    s.phase = 'returned';
+    s.rounds = { identity: s.active.identity, role: s.active.role, used: 3, limit: 3 };
+    s.stepLimit = { ...s.rounds, error: 'STEP_FINAL_SUBMISSION_REQUIRED' };
+    writeFileSync(host.statePath, JSON.stringify(s));
+    host.root.session.deriveMessages = () => [
+      { id: 'raw', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '机械臂' }] },
+      { role: 'assistant', content: [{ type: 'tool-call', name: 'ask_user_question', id: 'call_1', arguments: JSON.stringify({ questions: items }) }] },
+      { id: 'real-host-answer-id', role: 'tool', toolCallId: 'call_1', source: { kind: 'tool', callId: 'call_1' },
+        content: [{ type: 'text', text: JSON.stringify({ answers: [{ id: 'expert_q1', selected: ['焊接'] }] }) }] },
+    ];
+    const r = await host.call(host.root, 'capture', { answers: [{ id: 'expert_q1', selected: ['搬运'] }] });
+    assert.equal(r.ok, true, JSON.stringify(r).slice(0, 500));
+    assert.equal(host.state().baseline.inputs.scopePurpose.value, '搬运');
+    assert.equal(host.state().stepLimit, undefined);
+    assert.equal(host.state().rounds.used, 0);
+  } finally { host.cleanup(); }
+});
+
+test('BUG-004 replan：已有宿主回执时直接收口，不重复保留 question', async () => {
+  const host = makeHost();
+  try {
+    await host.call(host.root, 'start', { requirementMessageId: 'raw' });
+    const s = host.state();
+    const items = [{ id: 'expert_q1', key: 'scopePurpose', header: '工程分析', question: '主要用途？',
+      options: [{ label: '搬运', description: 'a' }, { label: '焊接', description: 'b' }] }];
+    s.flowVersion = 3;
+    s.question = { kind: 'input', scope: true, items };
+    s.inputFields = [{ key: 'scopePurpose', unit: 'text', question: '主要用途？', options: ['搬运', '焊接'], group: 'functions', required: true }];
+    s.active.requestKeys = ['scopePurpose'];
+    s.phase = 'returned';
+    s.rounds = { identity: s.active.identity, role: s.active.role, used: 3, limit: 3 };
+    s.stepLimit = { ...s.rounds, error: 'STEP_FINAL_SUBMISSION_REQUIRED' };
+    writeFileSync(host.statePath, JSON.stringify(s));
+    host.root.session.deriveMessages = () => [
+      { id: 'raw', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '机械臂' }] },
+      { role: 'assistant', content: [{ type: 'tool-call', name: 'ask_user_question', id: 'call_1', arguments: JSON.stringify({ questions: items }) }] },
+      { id: 'real-host-answer-id', role: 'tool', toolCallId: 'call_1', source: { kind: 'tool', callId: 'call_1' },
+        content: [{ type: 'text', text: JSON.stringify({ answers: [{ id: 'expert_q1', selected: ['焊接'] }] }) }] },
+    ];
+    const r = await host.call(host.root, 'replan', { reason: '上一轮已收到真人回执，直接采纳当前答案并继续当前步骤' });
+    assert.equal(r.ok, true, JSON.stringify(r).slice(0, 500));
+    assert.equal(r.adoptedHumanAnswer, true);
+    assert.equal(host.state().baseline.inputs.scopePurpose.value, '焊接');
+    assert.equal(host.state().question, undefined);
+    assert.equal(host.state().stepLimit, undefined);
+  } finally { host.cleanup(); }
+});
+
 test('BUG-11 routePlan 聚合多道坏题：一次列出全部不合格题目', () => {
   const goodDesign = { id: 'designA', role: 'design', problem: '确定连杆几何', method: '按卡设计', inputs: [], outputs: [{ key: 'len', unit: 'mm' }], dependencies: [], checks: [{ id: 'c1', criterion: '尺寸有依据' }] };
   const bad1 = { id: 'bad1', role: 'design', problem: '', method: 'x', inputs: [], outputs: [], dependencies: [], checks: [] };

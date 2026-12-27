@@ -74,6 +74,15 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     const submit=(parameters,extra={})=>act('submit',{parameters,calculations:'按临时夹具方案推导',
       recommendation:'保留设计验证余量',checks:[{id:'check',passed:true,evidence:'回放核对'}],
       basis:['临时夹具 R1'],unresolved:[],...extra});
+    // 负例分别使用同一未提交快照，验证字段拒收，不占用主路径的真实轮次。
+    const rejected=async fn=>{
+      const snapshot=readFileSync(statePath);
+      const result=await fn();
+      assert.equal(result.ok,false);
+      writeFileSync(statePath,snapshot);
+      return result;
+    };
+    const badSubmit=parameters=>rejected(()=>submit(parameters));
     const next=async a=>{
       hooks.get('agent/turn-stopping')({agent:agents.get(a.worker)});
       await new Promise(resolve=>setTimeout(resolve,25));
@@ -95,16 +104,19 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     let st=await call(root,'start',{requirementMessageId:'raw'});
     assert.ok(st.question,JSON.stringify(st));
     const items=st.question.items;
+    assert.equal((await call(root,'capture',{answers:items.map(q=>({id:q.id,selected:[q.options[0].label]}))})).error,'EXPERT_HOST_ANSWER_REQUIRED');
     expectChoices(items,'范围');
     assert.deepEqual(items.map(q=>q.key),['scopePurpose','scopeSite','scopeMotion']);
     assert.equal(spawned.length,0);
     assert.equal((await call(root,'capture',{messageId:'raw'})).error,'EXPERT_HOST_ANSWER_REQUIRED');
     assert.equal((await reply(()=>0,items.map(q=>({...q,options:[...q.options].reverse()})))).error,'EXPERT_ANSWER_INCOMPLETE');
-    st=await reply(q=>q.key==='scopePurpose'?1:0);
+    hostReply(items,rows=>rows.map(q=>({id:q.id,selected:[q.options[q.key==='scopePurpose'?1:0].label]})));
+    st=await call(root,'capture');
+    assert.equal(st.ok,true,JSON.stringify(st).slice(-180));
     assert.deepEqual(st.question.items.map(q=>q.key),['scopeInterface','scopeContact','scopeDuty']);
     expectChoices(st.question.items,'建模边界');
     st=await reply(q=>q.key==='scopeContact'?3:0);
-    assert.equal(st.active?.stepId,'2.1',JSON.stringify(st).slice(-500));
+    assert.equal(st.active?.stepId,'1.1',JSON.stringify(st).slice(-500));
     assert.ok(state().active.packet.recall);
     assert.equal(state().baseline.inputs.scopePurpose.value,'抓取搬运工件');
     const bad={group:'functions',fields:[{key:'scopeLoad',unit:'text',question:'连杆长度？',options:['长','短']}]};
@@ -115,6 +127,13 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     assert.equal((await reply()).active.cardId,'route');
     assert.match(state().active.packet.cardReviewHelp,/scope 逐字摘取/);
     const plan=state().cardPlan, ids=plan.selected.map(c=>c.id);
+    const projected=memory.project({sessionId:state().active.worker,messages:[],tools:[{name:'engineering_analysis_step'}]}).options;
+    const initial=JSON.parse(JSON.parse(projected.messages[1].content[0].text).packet);
+    assert.deepEqual(Object.keys(initial.submission.designDependencies),ids);
+    assert.deepEqual(initial.submission.dataJson.parameters.modelChecks.map(x=>x.scopeKey),plan.requiredChecks);
+    assert.deepEqual(initial.submission.dataJson.unresolved,[]);
+    assert.ok(initial.confirmedInputs.scopePurpose&&!initial.baseline.inputs);
+    for(const r of plan.relations.filter(r=>r.mode.startsWith('全选')))assert.ok(initial.submission.designDependencies[r.owner].includes(r.target));
     assert.ok(ids.includes('V5-C01-014') && ids.includes('V5-C01-015'));
     const free={...state().baseline.frozen,scopeFirst:true};
     free.inputs.scopePurpose.value='空载轨迹演示';
@@ -123,7 +142,12 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     // 总控从自动路线以外补选控制接口卡。不能伪造已读、跳过原文或用回执替代项目事实。
     const extra='V5-C01-023';
     assert.ok(!ids.includes(extra));
-    const page=await act('search_cards',{terms:['控制方式',extra]});
+    const page=await act('prepare',{terms:['控制方式',extra],ids:[extra]});
+    // 【2026-12-26 · 机械臂任务 20261226_161237_6AA8BB85 · BUG-06】只读取证类 prepare 不计入往返次数，
+    // 回执不再带 round/remaining；rounds.used 保持为 0，后续 submit 仍从 round=1 起计。
+    assert.equal(page.round,undefined);
+    assert.equal(page.remaining,undefined);
+    assert.equal(state().rounds.used,0);
     assert.ok(page.groups.some(g=>g.cards.some(c=>c.id===extra)),JSON.stringify(page).slice(0,150));
     ids.push(extra);
     const final='V5-C01-015';
@@ -137,31 +161,49 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
       inputs:[],outputs:id===final?Object.keys(values).map(key=>({key,unit:'mm'})):[{key:'decision',unit:'text'}],
       dependencies:plan.relations.filter(r=>r.owner===id).map(r=>({cardId:r.target,field:'decision',unit:'text'})),
       checks:[{id:'check',criterion:'校验适用性和设计结果'}]}));
-    assert.equal((await submit({problems:[{...problems[0],inputs:bad.fields}]})).error,'PROJECT_SCOPE_ONLY');
-    assert.equal((await submit({problems:[problems[0]]})).error,'PROJECT_DIMENSION_OUTPUT_REQUIRED');
-    assert.match((await submit({problems})).error,/CARD_READ_REQUIRED/);
-    const read=await act('read_cards',{ids:[extra]});
+    assert.equal((await badSubmit({problems:[{...problems[0],inputs:bad.fields}]})).error,'PROJECT_SCOPE_ONLY');
+    assert.equal((await badSubmit({problems:[problems[0]]})).error,'PROJECT_DIMENSION_OUTPUT_REQUIRED');
+    const miss=await badSubmit({problems});
+    assert.match(miss.error,/CARD_READ_REQUIRED/);
+    assert.equal(miss.cardBodies[0].id,extra);
+    assert.equal(miss.cardBodies[0].body,page.cards[0].body);
+    const read=page;
     assert.ok(read.ok,JSON.stringify(read).slice(0,150));
     const audit={scope:'抓取搬运工件',why:'搬运任务需明确点位运动控制接口',exclusionCheck:'本步仅作控制接口归类，不选择焊接轨迹模式',
       quote:read.cards[0].body.split('\n').find(line=>line.includes('已核用途')).slice(-24)};
     problems.at(-1).cardReview={...audit,scope:'虚构的现场条件'};
     // 【BUG-003】适用性拒收必须给出逐字段 hint，避免总控盲改形成死锁。
-    const scopeReject=await submit({problems});
+    const scopeReject=await badSubmit({problems});
     assert.match(scopeReject.error,/CARD_APPLICABILITY_REQUIRED/);
     assert.match(scopeReject.hint,/scope=.*未逐字出现在原需求或真人输入中/);
     problems.at(-1).cardReview={...audit,quote:'的距离'};
-    const quoteReject=await submit({problems});
+    const quoteReject=await badSubmit({problems});
     assert.match(quoteReject.hint,/quote 须摘取原卡连续原文至少 4 字/);
     problems.at(-1).cardReview={...audit,why:'本项目按点位控制方式归档并据此确定验收指标',exclusionCheck:'本项目待核后排除连续轨迹指标'};
-    const vagueReject=await submit({problems});
+    const vagueReject=await badSubmit({problems});
     assert.match(vagueReject.hint,/exclusionCheck 含待核.*不确定措辞/);
     problems.at(-1).cardReview={...audit,exclusionCheck:audit.why};
-    const sameReject=await submit({problems});
+    const sameReject=await badSubmit({problems});
     assert.match(sameReject.hint,/why 与 exclusionCheck 不得完全相同/);
     problems.at(-1).cardReview=audit;
-    assert.equal((await submit({problems,excluded:[{id:'dsh-cad-handoff',decision:'仅仿真'}]})).error,'PROJECT_DELIVERY_CONFIRMATION_REQUIRED');
-    assert.match((await submit({problems})).error,/PROJECT_MODEL_PLAN_INVALID/);
-    assert.match((await submit({problems,modelParts})).error,/没有接入/);
+    assert.equal((await badSubmit({problems,excluded:[{id:'dsh-cad-handoff',decision:'仅仿真'}]})).error,'PROJECT_DELIVERY_CONFIRMATION_REQUIRED');
+    assert.match((await badSubmit({problems})).error,/PROJECT_MODEL_PLAN_INVALID/);
+    assert.match((await badSubmit({problems,modelParts})).error,/没有接入/);
+    // 验收项直接使用的计算结果有效，虚构字段、悬空题和缺证仍被拒。
+    const calcTask={...problems[0],problem:'换算连杆可达距离',id:'reachMargin',role:'math',rule:'convert',
+      dependencies:[{cardId:final,field:'length',unit:'mm'}],outputs:[{key:'distance',unit:'mm'}]};
+    const byCheck={problems:[...problems,calcTask],modelParts,modelChecks};
+    assert.match((await badSubmit(byCheck)).error,/PROJECT_UNUSED_RESULT/);
+    const used={...byCheck,modelChecks:[...modelChecks,{part:'assembly',basis:'reachMargin.distance',criterion:'复核可达距离'}]};
+    assert.match((await badSubmit({...used,modelChecks:[...modelChecks,{...used.modelChecks.at(-1),part:'ghost'}]})).error,/PROJECT_MODEL_PLAN_INVALID/);
+    const failed=await rejected(async()=>{
+      const result=await submit(used,{basis:[]});
+      assert.equal(state().route,undefined);
+      assert.equal(state().cards.length,0);
+      assert.equal(state().chosenCards,undefined);
+      return result;
+    });
+    assert.equal(failed.error,'EXPERT_EVIDENCE_OR_UNRESOLVED');
     st=await finish({problems,modelParts,modelChecks});
     assert.equal(state().chosenCards.find(c=>c.id===extra).review.scope,audit.scope);
     const designAudit={verdict:'pass',missingSpecialty:false,gaps:[],findings:{
@@ -169,8 +211,10 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
       专业性:'已查机器人机构并根据平面运动筛选',组合合理性:'工作空间决定连杆，再传给装配'}};
     assert.equal(st.active.cardId,'dsh-design-audit');
     assert.equal(st.role,'design');
-    assert.equal((await submit({...designAudit,missingSpecialty:true})).error,'DESIGN_STANDARD_SEARCH_REQUIRED');
-    assert.equal((await act('search_standards',{terms:['https://example.com']})).error,'DESIGN_PUBLIC_TERMS_ONLY');
+    assert.equal(st.active.stepId,'2.4');
+    assert.equal(state().executionPlan,undefined);
+    assert.equal((await badSubmit({...designAudit,missingSpecialty:true})).error,'DESIGN_STANDARD_SEARCH_REQUIRED');
+    assert.equal((await rejected(()=>act('search_standards',{terms:['https://example.com']}))).error,'DESIGN_PUBLIC_TERMS_ONLY');
     const realFetch=globalThis.fetch;
     try{
       globalThis.fetch=async(url,opts)=>{
@@ -188,17 +232,38 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     assert.equal(st.active.cardId,'route');
     assert.equal(state().active.packet.request.designFeedback.standards[0].records.length,1);
     assert.equal(st.completed,0);
-    await act('read_cards',{ids:[extra]});
-    st=await finish({problems,modelParts,modelChecks});
+    const a2=state().active;
+    assert.equal(a2.packet.revision.length,problems.length);
+    assert.ok(a2.packet.revision.find(t=>t.id===extra).hasReview);
+    const priorDraft=a2.packet.submission.dataJson.draftId;
+    assert.ok(priorDraft);
+    const incomplete=problems.map(c=>c.id===final?{...c,dependencies:[]}:c);
+    const reject=await submit({problems:incomplete},{basis:[]});
+    assert.equal(reject.round,1);
+    assert.ok(reject.draftId);
+    assert.match(reject.fixTogether.join(),/缺前置/);
+    assert.match(reject.fixTogether.join(),/modelParts/);
+    assert.match(reject.fixTogether.join(),/basis/);
+    assert.equal((await rejected(()=>act('submit',{draftId:'other'}))).error,'ROUTE_DRAFT_STALE');
+    const patch=await act('submit',{draftId:reject.draftId,basis:['临时夹具 R1'],
+      parameters:{problems:[problems.find(c=>c.id===final)],modelParts,modelChecks}});
+    assert.equal(patch.phase,'closing',JSON.stringify(patch).slice(0,450));
+    assert.equal(patch.round,2);
+    st=await next(a2);
     assert.equal(st.active.cardId,'dsh-design-audit');
     assert.ok(state().active.packet.mustSearch);
     st=await finish({...designAudit,alternative:extra+' 根据点位控制方式逐项复查搬运信号与定位接口'});
+    assert.equal(st.active.stepId,'3.1');
+    assert.deepEqual(Object.keys(state().active.packet.submission.dataJson.parameters),state().active.packet.outputs.map(f=>f.key));
+    assert.deepEqual(state().executionPlan.order,state().cards.map(c=>c.id));
+    assert.equal(state().executionPlan.stepId,'2.5');
     const scripts=[{part:'base',op:'cylinder',dimensions:['直径','厚度'],plane:'Front Plane',note:'圆柱底座未开孔'},
       {part:'link',op:'box',dimensions:['杆长','宽度','高度'],plane:'Front Plane',note:'矩形连杆未加工铰点'}];
     const calc='设计跨度 300 / 2 = 150 mm，临时样件 30 mm、20 mm，底座 80 mm、12 mm';
     const outMM=Object.fromEntries(Object.entries(values).map(([k,value])=>[k,{value,unit:'mm'}]));
     for(let i=0;i<ids.length;i++){
       if(st.role==='coding'){
+        assert.deepEqual(state().active.packet.submission.dataJson.parameters.scripts.map(x=>x.op),['cylinder','box']);
         assert.equal((await act('search_standards',{terms:['机器人']})).error,'DESIGN_REVIEW_ONLY');
         assert.match((await submit({scripts:[{...scripts[0],op:'eval'},scripts[1]]})).error,/DRAFT_SCRIPT_INVALID/);
         st=await finish({scripts});
@@ -218,13 +283,20 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
       const out=isLength?Object.fromEntries(Object.entries(values).map(([k,value])=>[k,{value,unit:'mm'}])):{decision:{value:'按平面运动约束设计',unit:'text'}};
       const bindings=Object.fromEntries(Object.keys(out).map(k=>[k,{...b,...(isLength?{part:['diameter','thickness'].includes(k)?'base':'link',meaning:k}:{})}]));
       if(!i){
-        assert.equal((await act('read_cards',{ids:[extra]})).error,'CARD_ROUTE_PLANNER_ONLY');
+        assert.equal((await rejected(()=>act('read_cards',{ids:[extra]}))).error,'CARD_ROUTE_PLANNER_ONLY');
         assert.equal((await act('request',bad)).error,'PROJECT_SCOPE_ONLY');
         assert.match((await submit(out)).error,/CARD_BINDING_REQUIRED/);
       }
       if(isLength) assert.match((await submit({...out,length:{value:151,unit:'mm'}},{bindings})).error,/MATH_VALUE_MISMATCH/);
+      if(isLength){
+        const preset=state().active.packet.submission.dataJson.bindings;
+        assert.equal(preset.length.part,'link');
+        assert.equal(preset.diameter.part,'base');
+        delete out.length;
+      }
       st=await finish(out,{bindings,calculations:isLength?'设计跨度 300 / 2 = 150 mm，临时样件 30 mm、20 mm，底座 80 mm、12 mm':'对照范围与前置约束完成方案取舍'});
       const row=state().results[id];
+      if(isLength)assert.deepEqual(row.parameters.length,{value:150,unit:'mm'});
       assert.equal(row.boundParameters[key].receipt.sha256,row.receipt.calculations.sha256);
     }
     if(st.role==='coding')st=await finish({scripts});
@@ -244,10 +316,17 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     assert.equal(st.active?.cardId,'route',JSON.stringify(st).slice(-400));
     assert.equal(state().active.packet.request.target,'dsh-cad-handoff');
     assert.equal(st.question,undefined);
-    st=await finish({problems:problems.slice(1,-1)});
+    const oldPlan=state().route.parameters;
+    const brief=state().active.packet.submission.dataJson;
+    assert.ok(brief.draftId&&brief.draftId!==priorDraft);
+    assert.equal((await rejected(()=>act('submit',{draftId:priorDraft}))).error,'ROUTE_DRAFT_STALE');
+    // 补算时只发单题，其他题、卡证和 CAD 清单由插件合并后重验。
+    st=await finish({problems:[{id:problems[1].id,dependencies:problems[1].dependencies}]},{draftId:brief.draftId});
+    assert.deepEqual(state().route.parameters.problems,oldPlan.problems);
     assert.equal(state().chosenCards.length,ids.length);
-    assert.equal(st.active.cardId,'dsh-design-audit');
-    st=await finish(designAudit);
+    // 同一问题集补算沿用上次 Design 的审核，变更组合时必须重审。
+    assert.notEqual(st.active.cardId,'dsh-design-audit','相同计划的补算不应重复唤醒审核');
+    assert.equal(state().executionPlan.route,state().route.receipt.result.sha256);
     assert.equal(state().coding.length,1);
     assert.equal(st.active?.cardId,'dsh-cad-handoff',JSON.stringify(st).slice(-400));
     cadSpec.parts[0].dimensions[0].value=150;
@@ -256,7 +335,11 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
       dimensions:Object.entries(p.dimensions).map(([name,basis])=>({name,basis,unit:'mm',value:values[basis.split('.')[1]]}))}));
     cadSpec.placement=modelParts.map(p=>({part:p.id,to:p.to,datum:p.datum,position_mm:[0,0,p.id==='link'?12:0],rotation_deg:[0,0,0]}));
     cad.rooms.value[0].parts=['link','base'];
+    const expectedDimensions=cadSpec.parts[0].dimensions;
+    delete cadSpec.parts[0].dimensions;
     assert.equal((await finish(cad,{checks})).role,'review');
+    assert.deepEqual(state().results['dsh-cad-handoff'].parameters.cadSpec.value.parts[0].dimensions,expectedDimensions);
+    assert.ok(state().active.packet.submission.dataJson.parameters.cardAudit);
     const findings={function:'功能和内部机构',performance:'性能波动',risk:'风险核对',interfaces:'接口与互换'};
     assert.equal((await submit({verdict:'pass',findings,issues:[]})).error,'CARD_AUDIT_REQUIRED');
     const cardAudit={相关性:final+' 确定臂的结构要求',完整性:final+' 底座和连杆测试尺寸已登记',必要性:extra+' 复核点位控制方式',专业性:extra+' 按机器人控制分类复核',组合合理性:final+' 通过工作空间结果推导杆长'};
@@ -266,6 +349,15 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     gate('OK');
     assert.deepEqual(Object.keys(state().workers).sort(),['coding','design','math','planner','review']);
     const saved=state();
+    assert.ok(saved.history.every(r=>r.rounds>=1&&r.rounds<=3));
+    assert.ok(saved.history.some(r=>r.rounds===1));
+    console.log('模拟归档的每步往返次数',saved.history.map(r=>r.rounds).join(','));
+    assert.equal(saved.independentReview.identity.stepId,'4.1');
+    const wrongOrder=state();
+    wrongOrder.executionPlan.order.reverse();
+    writeFileSync(statePath,JSON.stringify(wrongOrder));
+    gate('PROJECT_ROUTE_STALE');
+    writeFileSync(statePath,JSON.stringify(saved));
     assert.equal(saved.handoff.drafts.link.program.at(-1)[1],20);
     const probe=spawnSync('python',['-B','-c',`
 import sys,runpy
@@ -315,6 +407,27 @@ api.new_part.assert_called_once()
     await finish({...params,functions:['空载轨迹演示']});
     assert.equal((await reply()).active.cardId,'route');
     assert.ok(!state().cardPlan.selected.some(c=>c.id==='V5-C01-014'));
+    assert.equal(state().active.packet.revision,undefined,'更改需求后不能带入旧草稿');
+    const badRoute={problems:[{id:'onlyId'}]};
+    assert.equal((await submit({problems:[]})).round,1);
+    assert.equal((await submit(badRoute)).round,2);
+    const stopped=await submit(badRoute);
+    assert.equal(stopped.remaining,0);
+    assert.ok(stopped.stopped);
+    const stopState=state();
+    assert.equal((await call(root,'dispatch')).phase,'returned');
+    assert.equal((await act('read',{})).error,'STEP_ROUND_LIMIT');
+    assert.equal((await call(root,'retry_step')).error,'STEP_ROUND_LIMIT');
+    assert.equal((await call(root,'replan')).error,'STEP_CORRECTION_REQUIRED');
+    assert.equal(state().history.length,stopState.history.length);
+    const repair=await call(root,'replan',{reason:'上一版漏列已选题目，按实际清单补齐输出和依赖'});
+    assert.equal(repair.active.cardId,'route',JSON.stringify(repair).slice(-380));
+    assert.notEqual(repair.baselineVersion,stopState.baselineVersion);
+    assert.equal(repair.rounds.used,0);
+    const fresh=state().active.packet.submission.dataJson.draftId;
+    assert.ok(fresh&&fresh!==priorDraft);
+    assert.equal(state().active.packet.revision[0].id,'onlyId');
+    assert.equal((await act('submit',{draftId:priorDraft})).error,'ROUTE_DRAFT_STALE');
     console.log('PASS 2.1 范围选卡、AI 参数归档、CAD 核对、退回补算及签核门禁');
   } finally { rmSync(dir,{recursive:true,force:true}); }
 });

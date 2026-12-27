@@ -2,5 +2,22 @@
   "meta": {
     "title": "工程模式",
     "description": "DSH 工程模式 UI：子代理三栏工作区（主对话 + 频道列表 + 实时工作区），仅在 engineering 预设下生效，可在设置中关闭。"
+  },
+  "settings": {
+    "catalogNav": "工程模型插件",
+    "connectionGroup": "连接区",
+    "connectionHint": "连接外部设计工具，状态会自动刷新。",
+    "languageGroup": "界面与语言",
+    "languageLabel": "工程模式语言",
+    "languageHint": "选择中文、English，或跟随 DSH 的界面语言。",
+    "languageFollowHost": "跟随 DSH",
+    "languageChinese": "中文",
+    "languageEnglish": "English",
+    "visualGroup": "界面与显示",
+    "useOwnSubagent": "使用工程模式自带的子代理显示页",
+    "showConversation": "显示工程模式会话视图",
+    "connect": "连接",
+    "launch": "启动",
+    "close": "关闭"
   }
 }

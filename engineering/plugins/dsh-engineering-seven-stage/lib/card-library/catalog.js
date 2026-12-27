@@ -1,4 +1,5 @@
 import {fieldNeeds,refineScope} from './fields.js';
+import {optimizeCardSelection} from '../analysis-optimizer.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -803,6 +804,21 @@ export function decide(baseline) {
         专业性:plan.specialtyChecks,组合合理性:plan.relations.filter(r=>upstream.has(r.target))
       };
     }
+    // Keep the rule-selected set authoritative, then calculate a deterministic
+    // optional recommendation. Human screening and cardReview remain gates.
+    const optimizationCandidates=[...plan.selected,...plan.alternatives].map(card=>{
+      const row=db.cards.get(card.id);
+      return {...card,coverage:[card.title,...(row?.keywords??[]).slice(0,24)],
+        quality:card.layer==='按需设计'?1.1:1,evidence:canInspect(card.id)?1:0.5,
+        cost:card.layer==='按需设计'?1.2:1};
+    });
+    const mandatory=plan.selected.map(c=>c.id);
+    plan.selectionOptimization=optimizeCardSelection({
+      candidates:optimizationCandidates,requiredIds:mandatory,
+      goals:[...(plan.requiredChecks??[]),...(plan.specialtyChecks??[]).map(x=>x.subject),...(plan.reviewTopics??[])],
+      maxCards:mandatory.length+plan.alternatives.length
+    });
+    plan.selectionOptimization.optionalRecommendations=plan.selectionOptimization.selected.filter(id=>!mandatory.includes(id));
     const special=plan.selected.filter(c=>c.layer==='按需设计');
     plan.coverage={status:!special.length?'尚无按需设计卡':plan.specialtySearchRequired?'仅部分覆盖，须专项复核':'初选待复核',
       needsReview:plan.specialtySearchRequired||!special.length,designCards:special.length};

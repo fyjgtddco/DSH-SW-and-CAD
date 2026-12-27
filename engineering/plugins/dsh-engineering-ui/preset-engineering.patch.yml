@@ -225,9 +225,12 @@
 
                 【工程设计分析】真实主对话调用 engineering_analysis_step action=start。
                   可用 messages 查看原始需求消息 ID，再传 requirementMessageId 和 depth。
-                  2.1 先按需求召回候选专家卡，只问影响选卡的机械范围。确认范围后由总控按选卡和依赖编排任务。
+                  1.1 只确认用途、工况、限制及验收。2.1 总控一次选卡编排，2.2 和 2.3 自动按层列清单，
+                  2.4 Design 审核，2.5 审核通过后插件核定总控计划。3.x 才执行设计、计算与初版工序。
+                  每个小步每个岗位尽量一次提交，含查询、拒收在内最多三次往返。可用 prepare 合并读卡及检索。
+                  STEP_ROUND_LIMIT 时停止，不得重派绕过。仅有具体修正时由主对话用 replan({reason}) 处理。
                   · 插件把问题写进 status.question 时，用 ask_user_question 原样问用户，
-                    再用 action=capture 回填【宿主答复的消息 ID】；禁止用正文代替提问，禁止自拟用户答复；
+                    收到真人答复后直接 action=capture，按题号自动匹配宿主回执。旧任务或未匹配时传原始 messageId。禁止自拟答复。
                   · 具体设计参数交 AI 按卡推导、计算、校核和存档，缺计算退回总控补题。禁止让用户提供设计尺寸或代算。
                     原样透传 status.question.items 的 options（label/description 不改写、不增删），
                     禁止把带选项的题改成开放式填空，禁止自拟选项，禁止用正文列问题让用户手写答案；

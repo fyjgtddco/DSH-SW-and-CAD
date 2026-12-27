@@ -199,12 +199,26 @@ Say ""
 function Update-EngineeringProfile([string]$Path, $Package) {
     $ui = 'dsh-engineering-ui'
     $deps = @('dsh-engineering-compaction', 'dsh-engineering-context-isolation', 'dsh-engineering-seven-stage')
-    if ($Register) { $deps += $ui }
     if ($null -eq $Package.dependencies) {
         $Package | Add-Member -NotePropertyName dependencies -NotePropertyValue ([pscustomobject]@{}) -Force
     }
     if ($Package.dependencies -isnot [pscustomobject]) { throw "Invalid dependencies in $Path" }
     $changed = $false
+    $hasMonorepo = $false
+    if ($null -ne $Package.dsh -and $null -ne $Package.dsh.profile -and $null -ne $Package.dsh.profile.bundles) {
+        $hasMonorepo = $Package.dsh.profile.bundles -contains 'dsh-sw-and-cad'
+    }
+    # The published monorepo already exposes the UI through its bundle. Keeping
+    # the extracted package as a second dependency creates two plugin rows.
+    if ($hasMonorepo -and $Package.dependencies.PSObject.Properties[$ui]) {
+        $Package.dependencies.PSObject.Properties.Remove($ui)
+        $changed = $true
+    }
+    $needStandaloneUi = $Register -and -not $hasMonorepo
+    if ($needStandaloneUi -and -not $Package.dependencies.PSObject.Properties[$ui]) {
+        $Package.dependencies | Add-Member -NotePropertyName $ui -NotePropertyValue ('file:./node_modules/' + $ui)
+        $changed = $true
+    }
     foreach ($dep in $deps) {
         if (-not $Package.dependencies.PSObject.Properties[$dep]) {
             $Package.dependencies | Add-Member -NotePropertyName $dep -NotePropertyValue ('file:./node_modules/' + $dep)
@@ -221,7 +235,16 @@ function Update-EngineeringProfile([string]$Path, $Package) {
             if ($section -isnot [pscustomobject]) { throw "Invalid $key in $Path" }
         }
         if ($null -ne $section.bundles -and $section.bundles -isnot [array]) { throw "Invalid bundles in $Path" }
-        if ($section.bundles -notcontains $ui) {
+        # dsh-sw-and-cad is the published monorepo bundle and already contains
+        # the UI row plus the engineering preset. Loading the standalone UI
+        # bundle beside it registers both rows twice and makes the preset
+        # invalid. Normalize old profiles before optionally registering UI.
+        $hasMonorepo = $section.bundles -contains 'dsh-sw-and-cad'
+        if ($hasMonorepo -and $section.bundles -contains $ui) {
+            $section | Add-Member -NotePropertyName bundles -NotePropertyValue @($section.bundles | Where-Object { $_ -ne $ui }) -Force
+            $changed = $true
+        }
+        if ($Register -and -not $hasMonorepo -and $section.bundles -notcontains $ui) {
             $bundles = [System.Collections.ArrayList]@()
             foreach ($item in $section.bundles) { [void]$bundles.Add($item) }
             $i = $bundles.IndexOf('@deepseek-ai/dsh-web-app')
@@ -299,14 +322,36 @@ if (-not (Test-Path $UiSrc)) {
             $obj = [System.IO.File]::ReadAllText($pkg) | ConvertFrom-Json
             if ($obj -isnot [pscustomobject]) { throw "Invalid profile: $pkg" }
         }
+        $hasMonorepo = $obj.dsh.profile.bundles -contains 'dsh-sw-and-cad'
         $declared = $obj.dependencies.'dsh-engineering-ui' -or
                     $obj.dsh.profile.bundles -contains 'dsh-engineering-ui'
-        if (-not $declared -and -not (Test-Path $dst) -and -not ($Register -and $obj)) {
+        # The published monorepo carries the engineering UI and plugins inside
+        # dsh-sw-and-cad. Treat that bundle as declared so code changes still
+        # sync when no standalone dsh-engineering-ui dependency exists.
+        if (-not $declared -and -not $hasMonorepo -and -not (Test-Path $dst) -and -not ($Register -and $obj)) {
             Say ("  [skip] profile '" + $prof + "' does not declare the plugin (use -Register)") 'DarkGray'
             continue
         }
         Say ("  profile: " + $prof) 'Gray'
-        Copy-Tree $UiSrc $dst ('plugin@' + $prof)
+        if ($hasMonorepo) {
+            if (Test-Path $dst) {
+                Remove-Item -LiteralPath $dst -Recurse -Force
+                Say "  [OK] removed duplicate standalone UI package" Green
+            }
+        } else {
+            Copy-Tree $UiSrc $dst ('plugin@' + $prof)
+        }
+        # The CAD bundle is a published monorepo package and can remain in the
+        # same profile beside the extracted UI package. Keep its embedded code
+        # in lockstep or the stale bundle can overwrite the standalone plugin.
+        $embeddedRoot = Join-Path $nm 'dsh-sw-and-cad'
+        if (Test-Path $embeddedRoot) {
+            Copy-Tree (Join-Path $Root 'engineering') (Join-Path $embeddedRoot 'engineering') ('embedded-engineering@' + $prof)
+        }
+        $embeddedUi = Join-Path $nm 'dsh-sw-and-cad\engineering\plugins\dsh-engineering-ui'
+        if (Test-Path $embeddedRoot) {
+            Copy-Tree $UiSrc $embeddedUi ('embedded-ui@' + $prof)
+        }
         # Compaction engine: files only, never a bundle (see $CompactSrc above).
         #   Its only job: make the preset row resolvable by package name.
         if (Test-Path $CompactSrc) {
@@ -330,8 +375,8 @@ if (-not (Test-Path $UiSrc)) {
 
 # ---- 3.5 docs/ -> <DSH_HOME>\.agent-presets\engineering\docs ------------
 # 设计/重构文档也要随代码走，否则安装副本上查不到本次改动的契约。
-$DocsSrc = Join-Path $Root 'engineering\docs'
-if (Test-Path $DocsSrc) {
+$DocsSrc = if ($Root) { Join-Path $Root 'engineering\docs' } else { $null }
+if ($DocsSrc -and (Test-Path -LiteralPath $DocsSrc)) {
     Say ""
     Say "---- 3.5 docs/ (design notes) ----" 'Yellow'
     Copy-Tree $DocsSrc (Join-Path $DataDir 'docs') 'docs'

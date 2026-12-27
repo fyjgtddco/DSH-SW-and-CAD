@@ -2,5 +2,22 @@
   "meta": {
     "title": "Engineering Mode",
     "description": "Sub-agent three-panel workspace for DSH Engineering Mode: main conversation + channel list + live workspace. Active only under the engineering preset; can be disabled in Settings."
+  },
+  "settings": {
+    "catalogNav": "Engineering plugins",
+    "connectionGroup": "Connections",
+    "connectionHint": "Connect external design tools. Status refreshes automatically.",
+    "languageGroup": "Interface & language",
+    "languageLabel": "Engineering Mode language",
+    "languageHint": "Choose Chinese, English, or follow the DSH interface language.",
+    "languageFollowHost": "Follow DSH",
+    "languageChinese": "Chinese",
+    "languageEnglish": "English",
+    "visualGroup": "Interface & display",
+    "useOwnSubagent": "Use the Engineering Mode sub-agent view",
+    "showConversation": "Show the Engineering Mode conversation view",
+    "connect": "Connect",
+    "launch": "Start",
+    "close": "Close"
   }
 }

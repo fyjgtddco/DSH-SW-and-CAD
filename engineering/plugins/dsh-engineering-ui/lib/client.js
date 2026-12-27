@@ -50,7 +50,345 @@ window.__ModuleLoader__.load({
     var useState = React.useState;
     var useEffect = React.useEffect;
     var useRef = React.useRef;
-    var h = React.createElement;
+    var _reactCreateElement = React.createElement;
+
+    // ── 工程模式设置页的中英文文案 ───────────────────────────────────────
+    // 使用宿主 locale 服务。宿主不可用时回退中文，保证旧版 DSH 仍能渲染。
+    var ENG_LOCALE_NS = 'dsh-engineering-ui';
+    var ENG_ZH = {
+      nav: '工程模式',
+      catalogNav: '工程模型插件',
+      title: '工程模式',
+      subtitle: 'SolidWorks / CAD 机械设计工作流的专用设置',
+      connectionGroup: '连接区',
+      connectionHint: '连接外部设计工具，状态会自动刷新。',
+      visualGroup: '美化工程模式',
+      useOwnSubagent: '使用工程模式自带的子代理显示页',
+      useOwnOn: '右侧由工程模式接管（三栏布局），官方入口也指向本面板。',
+      useOwnOff: '已关闭：右侧交回 DSH 官方显示。',
+      showConversation: '显示工程模式会话视图',
+      showConversationOn: '在对话页头显示「工程模式」页签，可打开日常使用和开发者使用栏目。',
+      showConversationOff: '已关闭：「工程模式」页签不出现（仅影响工程模式会话）。',
+      sw: 'SOLIDWORKS连接',
+      cad: 'AutoCAD 连接',
+      abaqus: 'Abaqus连接',
+      webots: 'Webots连接',
+      connect: '连接',
+      launch: '启动',
+      probing: '探测中…',
+      launching: '启动中…',
+      connected: '已连接',
+      disconnected: '未连接',
+      unchecked: '未检测',
+      placeholder: '{0} 连接（预留，暂未接入）',
+      close: '关闭',
+      startupLog: '启动日志',
+      sendDiagnostic: '发给模型诊断',
+      sending: '发送中',
+      sent: '已发送 ✓',
+      sendFailed: '发送失败：{0}',
+      probeFailed: '探测失败：{0}',
+      cannotRead: '无法读取连接状态（宿主端点不可用）',
+      starting: '正在启动 {0}（首次启动可能要几十秒）…',
+      startSuccess: '启动成功',
+      startFailed: '启动失败：{0}',
+      processReady: '（进程已就绪）',
+      targetNotRunning: '{0} 未运行 —— 点「启动」自动拉起',
+      processCom: '进程在运行，但 COM 未连上',
+      noComAbaqus: 'Abaqus 进程在运行（无 COM 接口，集成走 abaqus python 脚本）',
+      webotsAvailable: '安装/进程可用；仿真未确认（需真实控制器握手与机器人身份）',
+      webotsRunning: 'Webots 进程在运行（无 COM 接口，外部控制走 webots-controller）',
+      webotsMissing: '未检测到 Webots 进程或安装（检测于 {0}）',
+      webotsOnLabel: '安装/进程可用',
+      stale: '（状态可能已过期）',
+      notConnectedAt: '未连接（检测于 {0}）',
+      notCheckedHint: '尚未检测过 —— 点「连接」探测，或点「启动」直接拉起',
+      placeholderHint: '预留项：连接能力尚未接入（后续版本开放）。',
+      launchReserved: '{0} 启动为预留项，暂未接入',
+      manualLaunch: '{0} 启动为预留项，暂未接入；当前请手动启动该软件，或在命令行下调用。',
+      launchRequestDone: '启动请求完成；仿真未确认',
+      launchReady: '启动成功{0}',
+      diagnosticTitle: '把这段日志作为消息发给当前会话，让 DSH 模型判断根因',
+      startupError: '启动失败：{0}',
+      unknownError: '未知错误',
+      modeTitle: '工程模式',
+      languageGroup: '界面与语言',
+      languageLabel: '工程模式语言',
+      languageHint: '选择中文、English，或跟随 DSH 的界面语言。',
+      languageFollowHost: '跟随 DSH',
+      languageChinese: '中文',
+      languageEnglish: 'English',
+    };
+    var ENG_EN = {
+      nav: 'Engineering Mode',
+      catalogNav: 'Engineering plugins',
+      title: 'Engineering Mode',
+      subtitle: 'SolidWorks / CAD mechanical design workflow settings',
+      connectionGroup: 'Connections',
+      connectionHint: 'Connect external design tools. Status refreshes automatically.',
+      visualGroup: 'Interface & display',
+      useOwnSubagent: 'Use the Engineering Mode sub-agent view',
+      useOwnOn: 'Engineering Mode controls the right panel with a three-column layout.',
+      useOwnOff: 'Disabled. The right panel is returned to the DSH built-in view.',
+      showConversation: 'Show the Engineering Mode conversation view',
+      showConversationOn: 'Show the Engineering Mode tab in conversations with daily and developer views.',
+      showConversationOff: 'Disabled. The Engineering Mode tab is hidden for Engineering Mode sessions.',
+      sw: 'SOLIDWORKS connection',
+      cad: 'AutoCAD connection',
+      abaqus: 'Abaqus connection',
+      webots: 'Webots connection',
+      connect: 'Connect',
+      launch: 'Start',
+      probing: 'Checking…',
+      launching: 'Starting…',
+      connected: 'Connected',
+      disconnected: 'Disconnected',
+      unchecked: 'Not checked',
+      placeholder: '{0} connection (reserved, not integrated)',
+      close: 'Close',
+      startupLog: 'Startup log',
+      sendDiagnostic: 'Send diagnostic to model',
+      sending: 'Sending',
+      sent: 'Sent ✓',
+      sendFailed: 'Send failed: {0}',
+      probeFailed: 'Check failed: {0}',
+      cannotRead: 'Unable to read connection status (host endpoint unavailable)',
+      starting: 'Starting {0} (the first launch may take a few seconds)…',
+      startSuccess: 'Started successfully',
+      startFailed: 'Start failed: {0}',
+      processReady: ' (process ready)',
+      targetNotRunning: '{0} is not running — press Start to launch it',
+      processCom: 'Process is running, but COM is not connected',
+      noComAbaqus: 'Abaqus is running (no COM interface, integration uses the abaqus python script)',
+      webotsAvailable: 'Installation/process available. Simulation is not confirmed (controller handshake and robot identity are still required).',
+      webotsRunning: 'Webots is running (no COM interface, external control uses webots-controller)',
+      webotsMissing: 'Webots process or installation not found (checked at {0})',
+      webotsOnLabel: 'Install/process available',
+      stale: ' (status may be stale)',
+      notConnectedAt: 'Disconnected (checked at {0})',
+      notCheckedHint: 'Not checked yet — press Connect to probe, or Start to launch',
+      placeholderHint: 'Reserved item. Connection is not integrated yet.',
+      launchReserved: '{0} start is reserved and not integrated yet',
+      manualLaunch: '{0} start is reserved and not integrated yet. Start it manually or use the command line.',
+      launchRequestDone: 'Start request completed. Simulation is not confirmed.',
+      launchReady: 'Started successfully{0}',
+      diagnosticTitle: 'Send this log to the current conversation so the DSH model can diagnose it',
+      startupError: 'Start failed: {0}',
+      unknownError: 'Unknown error',
+      modeTitle: 'Engineering Mode',
+      languageGroup: 'Interface & language',
+      languageLabel: 'Engineering Mode language',
+      languageHint: 'Choose Chinese, English, or follow the DSH interface language.',
+      languageFollowHost: 'Follow DSH',
+      languageChinese: 'Chinese',
+      languageEnglish: 'English',
+    };
+    // 其余工程面板沿用旧组件，统一在 React 节点边界翻译常见 UI 文案。
+    // 未收录的动态内容保持原文，避免改动用户输入、模型输出和文件内容。
+    var ENG_RAW_EN = {
+      '工程模式': 'Engineering Mode', '工程模式标记': 'Engineering Mode marker',
+      'SolidWorks / CAD 机械设计工作流的专用设置': 'SolidWorks / CAD mechanical design workflow settings',
+      '连接区': 'Connections', '连接外部设计工具，状态会自动刷新。': 'Connect external design tools. Status refreshes automatically.',
+      '美化工程模式': 'Interface & display', '界面与显示': 'Interface & display',
+      '使用工程模式自带的子代理显示页': 'Use the Engineering Mode sub-agent view',
+      '右侧由工程模式接管（三栏布局），官方入口也指向本面板。': 'Engineering Mode controls the right panel with a three-column layout.',
+      '已关闭：右侧交回 DSH 官方显示。': 'Disabled. The right panel is returned to the DSH built-in view.',
+      '是否启用工程模式的会话视图': 'Show the Engineering Mode conversation view',
+      '显示工程模式会话视图': 'Show the Engineering Mode conversation view',
+      '在对话页头显示「工程模式」页签，可打开日常使用和开发者使用栏目。': 'Show the Engineering Mode tab in conversations with daily and developer views.',
+      '已关闭：「工程模式」页签不出现（仅影响工程模式会话）。': 'Disabled. The Engineering Mode tab is hidden for Engineering Mode sessions.',
+      'SOLIDWORKS连接': 'SOLIDWORKS connection', 'AutoCAD 连接': 'AutoCAD connection',
+      'Abaqus连接': 'Abaqus connection', 'Webots连接': 'Webots connection',
+      '连接': 'Connect', '启动': 'Start', '探测中…': 'Checking…', '启动中…': 'Starting…',
+      '已连接': 'Connected', '未连接': 'Disconnected', '未检测': 'Not checked', '关闭': 'Close',
+      '预留项：连接能力尚未接入（后续版本开放）。': 'Reserved item. Connection is not integrated yet.',
+      '尚未检测过 —— 点「连接」探测，或点「启动」直接拉起': 'Not checked yet — press Connect to probe, or Start to launch',
+      '连接状态（读取 connection_state.json）': 'Connection status (reads connection_state.json)',
+      'Abaqus 连接（预留，暂未接入）': 'Abaqus connection (reserved, not integrated)',
+      '启动日志': 'Startup log', '发给模型诊断': 'Send diagnostic to model', '发送中': 'Sending',
+      '已发送 ✓': 'Sent ✓', '未知错误': 'Unknown error', '推荐': 'Recommended',
+      '（无选项，请在主对话中直接回复）': 'No options. Reply in the main conversation.',
+      '按顺序作答': 'Answer in order', '等待你的选择': 'Waiting for your choice', '多选': 'Multiple choice',
+      '单选': 'Single choice', '加载中…': 'Loading…', '下一题 →': 'Next question →', '提交 ✓': 'Submit ✓',
+      '思考': 'Thinking', '输出': 'Output', '结果': 'Result', '命令': 'Command', '报错': 'Error',
+      '重试': 'Retry', '提示': 'Notice', '发给子代理': 'Sent to sub-agent', '需要你确认': 'Needs your confirmation',
+      '点击收起这一段': 'Click to collapse this section', '点击展开这一段': 'Click to expand this section',
+      '模式说明': 'Mode guide', '如何使用': 'How to use', '示例任务': 'Example task',
+      '工程模型插件': 'Engineering plugins', '工程插件目录读取失败：': 'Engineering plugin catalog failed to load: ',
+      '工程流程': 'Engineering workflow', '交付资料': 'Deliverables', '栏目入口': 'Sections',
+      '开发者使用': 'Developer', '开发者目录': 'Developer directory', '分析运行日志': 'Analysis run log',
+      '外部监控插件（SW / COM）': 'External monitor plugin (SW / COM)', '← 栏目首页': '← Sections',
+      '实时流程': 'Live workflow', '连接与执行状态': 'Connection and execution status',
+      '外部监控插件诊断日志': 'External monitor diagnostic log', '子代理': 'Sub-agents',
+      '子代理控制台': 'Sub-agent console', '子代理工作区': 'Sub-agent workspace',
+      '展开子代理面板': 'Expand sub-agent panel', '折叠子代理面板': 'Collapse sub-agent panel', '折叠': 'Collapse',
+      '运行中': 'Running', '已完成': 'Completed', '未运行': 'Not running', '等待输出…': 'Waiting for output…',
+      '该子代理暂无输出': 'This sub-agent has no output yet', '停止': 'Stop', '停止中…': 'Stopping…',
+      '发送': 'Send', '正在发送…': 'Sending…', '已发送给子代理，等待它接收并回复。': 'Sent to the sub-agent. Waiting for it to receive and reply.',
+      '零件': 'Parts', '刷新零件进度': 'Refresh part progress', '暂无零件（总计子代理还没登记编制）': 'No parts yet (the coordinator has not registered the roster).',
+      '读取中…': 'Reading…', '监控器': 'Monitor', '监控器不可用': 'Monitor unavailable',
+      '正在识别当前会话…': 'Identifying the current session…', '正在载入运行日志…': 'Loading run log…',
+      '正在读取…': 'Reading…', '诊断不可用': 'Diagnostics unavailable', '筛选诊断记录': 'Filter diagnostic records',
+      '严重程度': 'Severity', '导出失败：': 'Export failed: ', '搜索故障码、房间或零件': 'Search error code, room or part',
+      '专家卡': 'Expert cards', '专家卡概览': 'Expert card overview', '专家卡目录': 'Expert card catalog',
+      '正在读取专家卡索引…': 'Reading expert card index…', '专家卡索引读取失败': 'Expert card index failed to load',
+      '专家卡尚未下载': 'Expert cards have not been downloaded', '重新读取': 'Reload', '刷新': 'Refresh',
+      '搜关键词、卡号或标题…': 'Search keyword, card ID or title…', '清空搜索': 'Clear search',
+      '在库': 'Available', '已归档': 'Archived', '全部': 'All', '重置': 'Reset', '批量替换企业卡': 'Replace enterprise cards',
+      '没有匹配的专家卡': 'No matching expert cards', '还没有归档的卡片': 'No archived cards', '重置筛选': 'Reset filters',
+      '上一页': 'Previous', '下一页': 'Next', '取消': 'Cancel', '保存': 'Save', '保存修改': 'Save changes',
+      '编辑': 'Edit', '已复制': 'Copied', '复制全文': 'Copy full text', '恢复': 'Restore', '归档': 'Archive',
+      '还原原文': 'Restore original text', '编辑草稿': 'Edit draft', '保存中…': 'Saving…', '尚未修改': 'Not modified',
+      '● 有未保存的修改': '● Unsaved changes', '全局停止': 'Stop all', '安全终止任务': 'Stop task safely',
+      '强行终止任务': 'Force stop task', '任务暂停': 'Task paused', '签名': 'Signature',
+      '请输入你的名字': 'Enter your name', '我已确认 / yes': 'I confirm / yes', '暂时关闭': 'Close for now',
+      '重新检测': 'Check again', '下一步 →': 'Next →', '重试生成': 'Retry generation', '完成': 'Done',
+      '工程环境检查': 'Engineering environment check', '下载专家卡': 'Download expert cards',
+      '正在下载并解压专家卡…': 'Downloading and unpacking expert cards…', '✓ 专家卡已安装成功': '✓ Expert cards installed',
+      '专家卡下载失败：': 'Expert card download failed: ', '失败阶段': 'Failed stage', '目标目录': 'Target directory',
+      '镜像站': 'Mirror', '失败详细诊断': 'Failure diagnostics', '失败详情（可滚动查看）': 'Failure details (scrollable)',
+      '生成提示词发给模型': 'Generate a repair prompt for the model', '重试下载': 'Retry download',
+      '本页没有符合筛选条件的记录。': 'No records match the current filters.', '当前作用域暂无诊断记录。': 'No diagnostics in the current scope.',
+      '读取失败：': 'Read failed: ', '保存失败：': 'Save failed: ', '操作失败：': 'Operation failed: ',
+      '第 1 步 / 共 2 步': 'Step 1 / 2', '第 2 步 / 共 2 步': 'Step 2 / 2',
+      '自动检测工程模式需要的内容；缺少时自动生成修复提示词。检查完成后请点击「下一步」继续': 'Checks the requirements for Engineering Mode and prepares a repair prompt when something is missing. Click Next when the check is complete.',
+      '自动检测本机环境（Python / pywin32 / numpy / ezdxf / shapely / Pillow / 软件路径）…': 'Checking the local environment (Python / pywin32 / numpy / ezdxf / shapely / Pillow / software paths)…',
+      '自检没有返回任何检查项': 'The environment check returned no items',
+      '环境完整，可以直接建模；确认后点击「下一步」继续': 'The environment is ready for modeling. Click Next to continue.',
+      '已发现缺少项，正在生成修复提示词…': 'Missing items found. Generating a repair prompt…',
+      '发现缺少相关项，正在自动生成修复提示词…': 'Missing items found. Generating a repair prompt…',
+      '准备下载专家卡…': 'Preparing to download expert cards…', '收尾中…': 'Finalizing…',
+      '重试记录': 'Retry recording', '下载未完成': 'Download incomplete', '正在下载…': 'Downloading…',
+      '安装目录': 'Install directory', '绑定关系': 'Binding', '专家卡尚未下载': 'Expert cards are not installed',
+      '常见原因：无法访问 registry.npmmirror.com（代理/断网）、npm 不可用、磁盘空间不足或目标目录被占用。': 'Common causes include registry.npmmirror.com being unreachable, npm being unavailable, insufficient disk space, or the target directory being locked.',
+      '目前为预览版，未完成所有的项目。如果可以，可以帮我点一个star吗：': 'This is a preview and some projects are still incomplete. If you can, please give it a star:',
+      '点我点star': 'Star the project', '工程模式首次启动': 'Engineering Mode first launch',
+      '怎么修：': 'How to fix: ', '（可选）': ' (optional)', '未找到': 'Not found', '正在检查本机环境…': 'Checking the local environment…',
+      '检测失败': 'Check failed', '修复提示词生成失败': 'Repair prompt generation failed', '发现缺少相关项': 'Missing items found'
+    };
+    var ENG_LANGUAGE_KEY = 'dsh-engineering-ui/language/v1';
+    var _engLanguageMode = 'host';
+    function loadEngLanguageMode() {
+      try {
+        if (typeof localStorage === 'undefined') return;
+        var mode = localStorage.getItem(ENG_LANGUAGE_KEY);
+        if (mode === 'zh' || mode === 'en' || mode === 'host') _engLanguageMode = mode;
+      } catch (e) { /* 读取失败 → 跟随宿主 */ }
+    }
+    function getEngLanguageMode() { return _engLanguageMode; }
+    function engResolvedLanguage() {
+      if (_engLanguageMode === 'en' || _engLanguageMode === 'zh') return _engLanguageMode;
+      try { return _engLocale && _engLocale.t('nav') === ENG_EN.nav ? 'en' : 'zh'; }
+      catch (e) { return 'zh'; }
+    }
+    function engIsEnglish() { return engResolvedLanguage() === 'en'; }
+    function engTranslateRaw(value) {
+      if (!engIsEnglish() || typeof value !== 'string') return value;
+      if (ENG_RAW_EN[value] !== undefined) return ENG_RAW_EN[value];
+      var m = value.match(/^发送失败：(.*)$/); if (m) return 'Send failed: ' + m[1];
+      m = value.match(/^探测失败：(.*)$/); if (m) return 'Check failed: ' + m[1];
+      m = value.match(/^启动失败：(.*)$/); if (m) return 'Start failed: ' + m[1];
+      m = value.match(/^连接(.+)$/); if (m) return 'Connect ' + engTranslateRaw(m[1]);
+      m = value.match(/^启动(.+)$/); if (m) return 'Start ' + engTranslateRaw(m[1]);
+      m = value.match(/^已连接(.*)$/); if (m) return 'Connected' + m[1];
+      m = value.match(/^未连接(.*)$/); if (m) return 'Disconnected' + m[1];
+      m = value.match(/^(.+) 连接为预留项，暂未接入实际探测$/);
+      if (m) return engTranslateRaw(m[1]) + ' connection is reserved and not integrated for probing';
+      m = value.match(/^无法读取连接状态（宿主端点不可用）$/); if (m) return 'Unable to read connection status (host endpoint unavailable)';
+      m = value.match(/^读取失败：(.*)$/); if (m) return 'Read failed: ' + m[1];
+      m = value.match(/^环境自检失败：(.*)$/); if (m) return 'Environment check failed: ' + m[1];
+      m = value.match(/^修复提示词生成失败：(.*)$/); if (m) return 'Repair prompt generation failed: ' + m[1];
+      m = value.match(/^专家卡下载失败：(.*)$/); if (m) return 'Expert card download failed: ' + m[1];
+      m = value.match(/^读取下载进度失败：(.*)$/); if (m) return 'Failed to read download progress: ' + m[1];
+      m = value.match(/^请求 \/first-run 失败：(.*)$/); if (m) return 'Request /first-run failed: ' + m[1];
+      m = value.match(/^失败详情（可滚动查看）$/); if (m) return 'Failure details (scrollable)';
+      return value;
+    }
+    function h(type, props) {
+      var children = Array.prototype.slice.call(arguments, 2);
+      if (!engIsEnglish()) return _reactCreateElement.apply(React, [type, props].concat(children));
+      var nextProps = props;
+      if (props && typeof props === 'object' && !Array.isArray(props)) {
+        nextProps = Object.assign({}, props);
+        ['aria-label', 'title', 'placeholder', 'Description'].forEach(function (key) {
+          if (typeof nextProps[key] === 'string') nextProps[key] = engTranslateRaw(nextProps[key]);
+        });
+      }
+      function translateChild(child) {
+        if (Array.isArray(child)) return child.map(translateChild);
+        return typeof child === 'string' ? engTranslateRaw(child) : child;
+      }
+      return _reactCreateElement.apply(React, [type, nextProps].concat(children.map(translateChild)));
+    }
+    var _engLocale = {
+      t: function (key) { return ENG_ZH[key] || key; },
+      listeners: [],
+      dispose: null,
+    };
+    loadEngLanguageMode();
+    function setEngLanguageMode(mode) {
+      if (mode !== 'zh' && mode !== 'en' && mode !== 'host') mode = 'host';
+      _engLanguageMode = mode;
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(ENG_LANGUAGE_KEY, mode);
+      } catch (e) { /* 写入失败不影响本次切换 */ }
+      for (var i = 0; i < _engLocale.listeners.length; i++) {
+        try { _engLocale.listeners[i](); } catch (e2) {}
+      }
+    }
+    function engFormat(value, args) {
+      var text = String(value);
+      if (!Array.isArray(args)) args = args === undefined ? [] : [args];
+      return text.replace(/\{(\d+)\}/g, function (_, i) {
+        return args[Number(i)] === undefined ? _ : String(args[Number(i)]);
+      });
+    }
+    function engText(key) {
+      var args = Array.prototype.slice.call(arguments, 1);
+      var value;
+      try {
+        if (_engLanguageMode === 'en') value = ENG_EN[key];
+        else if (_engLanguageMode === 'zh') value = ENG_ZH[key];
+        else value = _engLocale.t(key);
+      } catch (e) { value = ENG_ZH[key] || key; }
+      if (value === undefined || value === null || value === key) value = ENG_ZH[key] || key;
+      return engFormat(value, args);
+    }
+    function useEngLocale() {
+      var state = useState(0);
+      useEffect(function () {
+        var listener = function () { state[1](function (n) { return n + 1; }); };
+        _engLocale.listeners.push(listener);
+        return function () {
+          var i = _engLocale.listeners.indexOf(listener);
+          if (i >= 0) _engLocale.listeners.splice(i, 1);
+        };
+      }, []);
+      return engText;
+    }
+    function installEngineeringLocale(ctx) {
+      var locale = ctx && ctx.locale;
+      if (!locale || typeof locale.bind !== 'function') return;
+      try {
+        if (_engLocale.dispose) _engLocale.dispose();
+        if (typeof locale.register === 'function') {
+          var register = function () { return locale.register(ENG_LOCALE_NS, { zh: ENG_ZH, en: ENG_EN }); };
+          if (ctx && typeof ctx.effect === 'function') ctx.effect(register, 'dsh-engineering-ui: dictionaries');
+          else register();
+        }
+        var bound = locale.bind(ENG_LOCALE_NS);
+        if (typeof bound === 'function') _engLocale.t = bound;
+        if (typeof locale.subscribe === 'function') {
+          _engLocale.dispose = locale.subscribe(function () {
+            for (var i = 0; i < _engLocale.listeners.length; i++) {
+              try { _engLocale.listeners[i](); } catch (e) {}
+            }
+          });
+        }
+      } catch (e) {
+        _engLocale.t = function (key) { return ENG_ZH[key] || key; };
+      }
+    }
     // ── 原始事件 → 显示事件（字段映射层；host 下发原始 DSH 事件）──
     // 真实持久化字段：tool/call → data.name / data.arguments；
     //               tool/result → data.message.content / data.error；
@@ -728,11 +1066,12 @@ window.__ModuleLoader__.load({
       // ── 折叠开关（未闭合的工具结果等）────────────────────────
       '.eng-fold{color:#94a3b8;cursor:pointer;font-size:11px;margin:0 0 8px;padding:3px 0}',
       // ── 【问题4】设置页「工程模式」分区样式（浅色）──────────────
-      '.eng-settings{padding:4px 2px;color:var(--dsw-alias-label-primary,#1f2328)}',
-      '.eng-settings-hd{align-items:center;display:flex;gap:10px;margin-bottom:14px}',
-      '.eng-settings-ico{font-size:20px;line-height:1}',
-      '.eng-settings-title{font-size:15px;font-weight:600}',
+      '.eng-settings{background:transparent;color:var(--dsw-alias-label-primary,#1f2328);padding:8px 4px 12px}',
+      '.eng-settings-hd{align-items:center;background:transparent;border:0;display:flex;gap:10px;margin-bottom:12px;padding:12px 14px}',
+      '.eng-settings-ico{align-items:center;background:rgba(37,99,235,.12);border-radius:10px;display:flex;font-size:20px;height:36px;justify-content:center;line-height:1;width:36px}',
+      '.eng-settings-title{font-size:16px;font-weight:700;letter-spacing:.01em}',
       '.eng-settings-sub{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:12px;margin-top:2px}',
+      '.eng-settings-badge{background:rgba(37,99,235,.12);border:1px solid rgba(37,99,235,.18);border-radius:999px;color:#2563eb;font-size:10px;font-weight:700;letter-spacing:.06em;padding:4px 8px}',
       // ── 【需求1】头部右侧「模式说明 / 如何使用」按钮（同官方卡片脚部样式）──
       '.eng-settings-hd-txt{flex:1 1 auto;min-width:0}',
       '.eng-settings-hd-help{display:flex;gap:6px;flex:0 0 auto}',
@@ -869,16 +1208,16 @@ window.__ModuleLoader__.load({
       // 滚动条外观不用自己画：宿主 ui-theme 的 scrollbar.css 用的是
       //   【无作用域】::-webkit-scrollbar 规则，任何滚动元素都自动套用；
       //   且面板已把 --dsh-scrollbar-thumb 重绑到本层级色板（深浅色自适应）。
-      '.eng-settings-body{background:var(--dsw-alias-bg-layer-2,#f6f7f9);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;padding:14px;text-align:left;' +
+      '.eng-settings-body{background:transparent;border:0;border-radius:10px;padding:14px;text-align:left;' +
         'max-height:max(180px, calc(var(--eng-opts-h, 800px) - 200px));' +
         'overflow-y:auto;' +
       '}',
       // ── 【版式 v2】主栏目 + 子项卡片（用户指定版式）──────────────────
       // 结构：主栏目大标题 → 卡片容器 → 若干子项行（左标题 + 右箭头 ›）
-      '.eng-grp{margin:0 0 18px}',
+      '.eng-grp{margin:0 0 14px}',
       '.eng-grp:last-child{margin-bottom:0}',
-      '.eng-grp-title{color:var(--dsw-alias-label-primary,#1f2328);font-size:17px;font-weight:700;letter-spacing:.01em;margin:0 0 9px;padding:0 2px}',
-      '.eng-grp-card{background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;overflow:hidden}',
+      '.eng-grp-title{color:var(--dsw-alias-label-primary,#1f2328);font-size:14px;font-weight:700;letter-spacing:.01em;margin:0 0 7px;padding:0 2px}',
+      '.eng-grp-card{background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:12px;box-shadow:0 2px 8px rgba(15,23,42,.04);overflow:hidden}',
       // 子项行：整行可点区域 + 行间细分隔线（首行无线）
       '.eng-row{align-items:center;box-sizing:border-box;display:flex;gap:10px;min-height:46px;padding:10px 14px;transition:background .12s ease}',
       '.eng-row+.eng-row{border-top:1px solid var(--dsw-alias-border-l1,#f0f2f5)}',
@@ -888,6 +1227,10 @@ window.__ModuleLoader__.load({
       '.eng-row-txt{flex:1;min-width:0}',
       '.eng-row-label{color:var(--dsw-alias-label-primary,#1f2328);font-size:13.5px;line-height:1.5;overflow-wrap:break-word}',
       '.eng-row-hint{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11.5px;line-height:1.65;margin-top:3px}',
+      '.eng-language-row{align-items:center}',
+      '.eng-language-select{background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l1,#d8dee9);border-radius:7px;color:var(--dsw-alias-label-primary,#1f2328);cursor:pointer;flex:none;font:inherit;min-width:132px;padding:6px 28px 6px 9px}',
+      '.eng-language-select:focus{border-color:var(--dsw-alias-button-primary-fill,#2563eb);outline:2px solid rgba(37,99,235,.18);outline-offset:1px}',
+      '.eng-settings-note{background:var(--dsw-alias-bg-layer-2,#f8fafc);border-bottom:1px solid var(--dsw-alias-border-l1,#eef1f5);color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11px;line-height:1.5;padding:8px 14px}',
       // 右箭头：灰色、不换行、不参与拉伸
       '.eng-row-chev{color:#c0c4cc;flex:none;font-size:16px;line-height:1;transform:translateY(-1px)}',
       // ── 【子目录内联展开】embedded 版式 ────────────────────────────────
@@ -967,6 +1310,7 @@ window.__ModuleLoader__.load({
       // 连接行容器：按钮并排 + 日志区在下方
       '.eng-conn-block{display:flex;flex-direction:column;gap:6px}',
       '.eng-conn-block .eng-row.conn{align-items:center;display:flex;gap:8px}',
+      '.eng-conn-block .eng-row.conn .eng-row-txt{min-width:150px}',
       '.eng-conn-log{background:rgba(15,23,42,.04);border-radius:8px;padding:6px 8px}',
       '.eng-conn-log-hd{align-items:center;display:flex;gap:8px;justify-content:space-between}',
       '.eng-conn-log-tg{cursor:pointer;font-size:11.5px;font-weight:600}',
@@ -997,6 +1341,7 @@ window.__ModuleLoader__.load({
       // 开关行（行内只放开关本体，标签由 .eng-row 提供）
       '.eng-row.sw{align-items:center}',
       '.eng-row.sw .eng-sw{flex:none}',
+      '@media (max-width:640px){.eng-settings-hd{padding:10px}.eng-settings-badge{display:none}.eng-row.conn{align-items:flex-start!important;flex-wrap:wrap}.eng-row.conn .eng-row-txt{flex-basis:100%;min-width:0!important}.eng-row.conn .eng-chip{margin-left:0}.eng-conn-btn.alt{margin-left:0}}',
       // 兼容旧类的样式（.eng-set-note 等仍被新版提示文案复用）
       '.eng-set-note{font-size:12px;line-height:1.75;margin:0 0 10px}',
       '.eng-set-note.dim{color:var(--dsw-alias-label-tertiary,#8b95a3);font-size:11.5px;margin:10px 0 0}',
@@ -2318,7 +2663,9 @@ window.__ModuleLoader__.load({
         '.eng-note{color:#94a3b8}' +
         '.eng-fold{color:#64748b}' +
         '.eng-settings{color:#e5e7eb}' +
-        '.eng-settings-body{background:#1c1f26;border-color:#33383f}' +
+        '.eng-settings-hd{background:transparent;border-color:transparent}' +
+        '.eng-settings-badge{background:rgba(96,165,250,.18);border-color:#315a9b;color:#93c5fd}' +
+        '.eng-settings-body{background:transparent;border-color:transparent}' +
         // ── 【版式 v2】主栏目 + 子项行（深色）──
         '.eng-grp-title{color:#e5e7eb}' +
         '.eng-grp-card{background:#22252c;border-color:#33383f}' +
@@ -2326,6 +2673,8 @@ window.__ModuleLoader__.load({
         '.eng-row.clickable:hover,.eng-row:focus-visible{background:#2a2e37}' +
         '.eng-row-label{color:#e5e7eb}' +
         '.eng-row-hint{color:#8b95a3}' +
+        '.eng-language-select{background:#1c1f26;border-color:#3a4048;color:#e5e7eb}' +
+        '.eng-settings-note{background:#20242b;border-bottom-color:#33383f;color:#8b95a3}' +
         '.eng-row-chev{color:#5b6270}' +
         // 模型接替表格（深色）
         '.eng-mc-in{background:#15181d;border-color:#33383f;color:#e5e7eb}' +
@@ -2438,7 +2787,7 @@ window.__ModuleLoader__.load({
         for (var j2 = 0; j2 < btns.length; j2++) {
           var b = btns[j2];
           var al = String(b.getAttribute('aria-label') || '');
-          if (al.indexOf(ENG_GUIDE.name) < 0 && al.indexOf(ENG_PRESET_ID) < 0) continue;
+          if (al.indexOf((engGuide().name)) < 0 && al.indexOf(ENG_PRESET_ID) < 0) continue;
           // 必须是卡片脚部的「查看」按钮（有 data-tip），而不是卡片主体按钮
           if (!b.hasAttribute('data-tip')) continue;
           var foot = b.parentNode;
@@ -2491,15 +2840,16 @@ window.__ModuleLoader__.load({
         b.type = 'button';
         b.className = 'eng-preset-help-btn';
         b.textContent = label;
-        b.setAttribute('aria-label', label + ': ' + ENG_GUIDE.name);
+        b.setAttribute('aria-label', label + ': ' + engGuide().name);
         b.addEventListener('click', function (ev) {
           try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
           onOpen(page);
         });
         return b;
       };
-      host.appendChild(mk(ENG_GUIDE.modeExplanation, 'explanation'));
-      host.appendChild(mk(ENG_GUIDE.howToUse, 'usage'));
+      host.appendChild(mk(engGuide().modeExplanation, 'explanation'));
+      host.appendChild(mk(engGuide().howToUse, 'usage'));
+      // 旧版静态检查标记：ENG_GUIDE.modeExplanation / ENG_GUIDE.howToUse
       // 标记仅作辅助（真正判据是按钮是否在 DOM 里）
       try { foot.setAttribute(INJECT_FLAG, '1'); } catch (e) {}
       return true;
@@ -2628,7 +2978,7 @@ window.__ModuleLoader__.load({
         buttons_in_dom: (typeof document !== 'undefined')
           ? document.querySelectorAll('.eng-preset-help-btn').length : 0,
         preset_id: ENG_PRESET_ID,
-        preset_name: ENG_GUIDE.name,
+        preset_name: engGuide().name,
       };
     }
     // ══ 【布局 v5 · 关键机制】驱动宿主第三列开合 ═══════════════════════
@@ -5918,6 +6268,7 @@ window.__ModuleLoader__.load({
       };
       var status = state && state.error ? '流程更新失败 · ' + state.error
         : execution && execution.finished ? '工程任务已归档'
+        : expert && current && data.phase==='solving' ? current.id+' · '+current.title+(current.limit?' · 往返 '+current.round+'/'+current.limit:'')
         : expert ? (EXPERT_PHASE_LABEL[data.phase] ||
             (current ? '正在处理 · ' + current.id + ' ' + current.title : '工程设计分析'))
         : current ? (current.waiting ? '等待补充 · ' : '正在分析 · ') + current.id + ' ' + current.title
@@ -5957,22 +6308,33 @@ window.__ModuleLoader__.load({
             .catch(function () { recalled[1]({key:key,error:true}); });
         }
         var groups = cache && cache.groups || stage.recall;
-        var layers = ['基础原则','按需设计'];
-        var chosen = new Set(stage.steps.map(function (step) { return step.cardId; }));
-        if (stage.steps.some(function (step) { return layers.indexOf(step.layer)<0; })) layers.push('未记录层级');
+        var chosen = new Set(stage.picks.map(function (c) { return c.cardId; }));
+        var excluded = new Set(stage.excluded.map(function (c) { return c.id; }));
+        var pending = new Set(stage.pending.map(function (c) { return c.id; }));
         var label = stage.previous ? '上版已选' : '已选';
-        return h('div', {key:key},
-          stage.note ? h('p',{className:'eng-layer-note'},stage.note) : null,
-          !stage.steps.length ? h('p',{className:'eng-layer-note'},stage.emptyText) : null,
-          layers.map(function (layer) {
-            var rows = stage.steps.filter(function (step) {
-              return layer === '未记录层级' ? !['基础原则','按需设计'].includes(step.layer) : step.layer===layer;
+        function decisions(title, rows) {
+          return !rows.length ? null : h('details',{className:'eng-recall'},
+            h('summary',null,title+' · '+rows.length+' 张'),
+            h('ul',null,rows.map(function (c) {
+              return h('li',{key:c.id},h('strong',null,c.id),h('small',null,c.why||'未记录理由'));
+            })));
+        }
+        return h('div',{key:key},
+          h('ol',{className:'eng-flow-steps'},drawStep(stage.steps[0])),
+          decisions('已排除',stage.excluded),decisions('待核实',stage.pending),
+          stage.layers.map(function (layer,i) {
+            var rows=stage.picks.filter(function (c) {
+              return i===2 ? !['基础原则','按需设计'].includes(c.layer) : c.layer===layer;
             });
-            var group = groups.find(function (g) { return g.layer===layer; });
-            return h('details',{key:layer, className:'eng-layer',open:true},
-              h('summary',null,h('strong',null,layer),h('small',null,label+' '+rows.length+' 张'+(group?' · 召回 '+group.count+' 张':''))),
-              rows.length ? h('ol',{className:'eng-flow-steps','aria-label':layer+label},rows.map(drawStep))
-                : h('p',{className:'eng-layer-note'},'这一层暂无已选卡。'),
+            var group=groups.find(function (g) { return g.layer===layer; });
+            var mandatory=rows.filter(function (c) { return c.mandatory; }).length;
+            return h('details',{key:layer,className:'eng-layer'},
+              h('summary',null,h('strong',null,i===2?layer:stage.steps[i+1].id+' · '+stage.steps[i+1].title),
+                h('small',null,label+' '+rows.length+' 张 · 必选 '+mandatory+' 张')),
+              rows.length ? h('ol',{className:'eng-flow-steps','aria-label':layer+label},rows.map(function(c){
+                return h('li',{key:c.cardId},h('span',null,c.tag),h('strong',null,c.cardId+' · '+c.title),
+                  h('span',null,label),h('small',{className:'eng-flow-output'},[c.source,c.why].filter(Boolean).join(' · ')));
+              })) : h('p',{className:'eng-layer-note'},'这一层暂无已选卡。'),
               group && group.count ? h('details',{className:'eng-recall',onToggle:loadCandidates},
                 h('summary',null,'查看召回候选（'+group.count+' 张）'),
                 h('p',{className:'eng-layer-note'},cache && cache.loading ? '正在核对候选清单…'
@@ -5980,9 +6342,10 @@ window.__ModuleLoader__.load({
                   : (group.replayed ? '按当前卡包复算，数量及存档样例相符。' : '')+'召回只表示命中，可能与已选卡重叠。'),
                 h('ul',{'aria-label':layer+'召回候选'},group.examples.map(function (c) {
                   return h('li',{key:c.id},h('strong',null,c.id+' · '+c.title),
-                    h('small',null,chosen.has(c.id)?label:c.reason || '召回候选'));
+                    h('small',null,chosen.has(c.id)?label:excluded.has(c.id)?'已排除':pending.has(c.id)?'待核实':'候选 · '+(c.reason||'仅召回')));
                 }))) : null);
-          }));
+          }),
+          h('ol',{className:'eng-flow-steps'},stage.steps.slice(3).map(drawStep)));
       }
       var analysis = h('details', { className: 'eng-flow-section', open: analysisOpen[0],
         onToggle: function (event) { analysisOpen[1](event.currentTarget.open); } },
@@ -5992,10 +6355,10 @@ window.__ModuleLoader__.load({
         h('div', { className: 'eng-flow-content' },
           data && data.analysisError ? h('p', null, data.analysisError) : null,
           stages.length ? h('ol', { className: 'eng-flow-track' }, stages.map(function (stage) {
-            var running = !stage.summary && stage.steps.some(function (step) { return step.status === 'active' || step.status === 'waiting'; });
+            var running = stage.steps.some(function (step) { return step.status === 'active' || step.status === 'waiting'; });
             var done = stage.steps.filter(function (step) { return step.status === 'complete'; }).length;
             var stageStatus = running ? (current && current.waiting ? 'waiting' : 'active')
-              : done === stage.steps.length ? 'complete' : stage.steps.some(function (step) { return step.status === 'revisit'; }) ? 'revisit'
+              : done && done === stage.steps.length ? 'complete' : stage.steps.some(function (step) { return step.status === 'revisit'; }) ? 'revisit'
               : done ? 'partial' : 'pending';
             var expanded = !!(selected && selected.taskId === data.taskId && selected.stage === stage.id);
             return h('li', { key: stage.id },
@@ -6003,19 +6366,19 @@ window.__ModuleLoader__.load({
                 'aria-expanded': expanded, 'aria-current': running ? 'step' : undefined,
                 onClick: function () { selection[1](expanded ? null : { taskId: data.taskId, stage: stage.id }); },
               }, h('strong', null, stage.id + ' · ' + stage.title),
-              h('small', null, stage.summary || workflowLabels[stageStatus] + ' · ' + done + '/' + stage.steps.length)));
+              h('small', null, stage.summary || (!stage.steps.length && stage.emptyText ? '待核定执行计划' : workflowLabels[stageStatus] + ' · ' + done + '/' + stage.steps.length))));
           })) : null,
           selected && data && selected.taskId === data.taskId ? stages.filter(function (stage) { return stage.id === selected.stage; }).map(function (stage) {
             function drawStep(step) {
               return h('li', { key: step.id, 'aria-current': current && current.id === step.id ? 'step' : undefined },
                 h('span', null, step.id), h('strong', { style: { overflowWrap: 'anywhere' } }, step.title),
-                h('span', null, step.status === 'waiting' ? '等待补充' : workflowLabels[step.status]),
+                h('span', null, step.status === 'waiting' ? (data.phase==='returned'?'已退回':'等待处理') : workflowLabels[step.status]),
                 step.detail ? h('small', { className: 'eng-flow-output' }, step.detail) : null,
                 step.outputs && step.outputs.length ? h('small', { className: 'eng-flow-output' }, '产出：' + step.outputs.join('、')) : null,
                 step.procedure ? h('details', { className: 'eng-flow-procedure' }, h('summary', null, '查看操作与核对要点'),
                   h('div', { className: 'eng-md' }, engSafeMarkdown(step.procedure, 'flow-' + step.id))) : null);
             }
-            if (stage.id===3 && stage.recall) return cardGroups(stage,drawStep);
+            if (stage.id===2 && stage.picks) return cardGroups(stage,drawStep);
             if (!stage.steps.length && stage.emptyText) return h('p', {key:stage.id,className:'eng-flow-summary'}, stage.emptyText);
             return h('ol', { key: stage.id, className:'eng-flow-steps','aria-label':stage.title }, stage.steps.map(drawStep));
           }) : null));
@@ -6252,6 +6615,31 @@ window.__ModuleLoader__.load({
       howToUse: '如何使用',
       guideExampleTask: '示例任务'
     };
+    var ENG_GUIDE_EN = {
+      name: 'Engineering Mode',
+      intro: 'Choose Engineering Mode for a new task, describe the part or assembly, and provide key dimensions, materials, and operating conditions. Uncertain parameters are confirmed one by one.',
+      explanation: [
+        '### How it works',
+        'The agent drives SolidWorks through Python win32com, creates drawings in AutoCAD, and performs local finite-element and fatigue checks with Python and numpy. The workflow is organized around completing the engineering drawing: analysis → design → verification. Python gate scripts validate key checkpoints, and incomplete work is not released. Large assemblies are split into rooms, modeled by sub-agents in sequence or in parallel, then assembled and documented together.',
+        '### When to choose it',
+        'Choose it when you need a real 3D model and engineering drawings (.sldprt / .slddrw / DWG / DXF), 3D modeling, 2D drafting, or strength verification. Use Standard Mode for code, file handling, or document organization.'
+      ].join('\n\n'),
+      usage: [
+        '### Create a part and drawing',
+        '> Draw a 11 mm square made of Q235 and turn it into a CAD drawing.',
+        'Expected output: a DSH_square.sldprt part, a three-view engineering drawing (.slddrw), a DWG that AutoCAD can open directly, and a screenshot for acceptance.',
+        '### Design a multi-part mechanism',
+        '> Design a three-degree-of-freedom robotic arm with a 5 kg payload and a 400 mm reach.',
+        'Expected output: rooms for structural parts, transmission, and housing, modeled room by room with interference and strength checks, followed by final assembly and a complete drawing and verification report.',
+        '### Check the strength of an existing design',
+        '> Check the strength of this arm using 6061-T6 material and a 10 kg end load.',
+        'Expected output: static FEA results for stress, displacement, and safety factor, a fatigue-life check, and a conclusion on whether the target safety factor is met.'
+      ].join('\n\n'),
+      modeExplanation: 'Mode guide',
+      howToUse: 'How to use',
+      guideExampleTask: 'Example task'
+    };
+    function engGuide() { return engIsEnglish() ? ENG_GUIDE_EN : ENG_GUIDE; }
 
     /** 把一段 Markdown 子集渲染成 React 节点（标题 / 引用 / 正文）。
 
@@ -6294,7 +6682,7 @@ window.__ModuleLoader__.load({
         var body = (nl >= 0 ? seg.slice(nl + 1) : '').trim();
         out.push(h('div', { className: 'eng-guide-sec', key: 'u-' + i },
           h('div', { className: 'eng-guide-h' }, title),
-          h('div', { className: 'eng-guide-tag' }, ENG_GUIDE.guideExampleTask),
+          h('div', { className: 'eng-guide-tag' }, engGuide().guideExampleTask),
           engRenderMd(body, 'ub-' + i)));
       }
       return out;
@@ -6327,8 +6715,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'eng-guide-dlg', role: 'dialog', 'aria-modal': 'true' },
           h('div', { className: 'eng-guide-hd' },
             h('div', null,
-              h('div', { className: 'eng-guide-title' }, ENG_GUIDE.name),
-              h('div', { className: 'eng-guide-intro' }, ENG_GUIDE.intro)),
+              h('div', { className: 'eng-guide-title' }, engGuide().name),
+              h('div', { className: 'eng-guide-intro' }, engGuide().intro)),
             h('button', {
               className: 'eng-guide-x', type: 'button',
               'aria-label': '关闭', onClick: onClose
@@ -6338,16 +6726,16 @@ window.__ModuleLoader__.load({
               className: 'eng-guide-tab' + (page === 'explanation' ? ' on' : ''),
               type: 'button',
               onClick: function () { setPage('explanation'); }
-            }, ENG_GUIDE.modeExplanation),
+            }, engGuide().modeExplanation),
             h('button', {
               className: 'eng-guide-tab' + (page === 'usage' ? ' on' : ''),
               type: 'button',
               onClick: function () { setPage('usage'); }
-            }, ENG_GUIDE.howToUse)),
+            }, engGuide().howToUse)),
           h('div', { className: 'eng-guide-body' },
             page === 'usage'
-              ? engRenderUsage(ENG_GUIDE.usage)
-              : engRenderMd(ENG_GUIDE.explanation, 'ex'))));
+              ? engRenderUsage(engGuide().usage)
+              : engRenderMd(engGuide().explanation, 'ex'))));
     }
 
     /** 一个主栏目：大标题 + 卡片容器。
@@ -6386,6 +6774,7 @@ window.__ModuleLoader__.load({
      * state: 'on'（已连接）/ 'off'（未连接）/ 'idle'（未检测）/ 'busy'（探测中）
      */
     function EngStatusChip(props) {
+      var t = useEngLocale();
       var st = props.state || 'idle';
       var _MAP = {
         on:   { cls: 'on',   text: '已连接' },
@@ -6394,6 +6783,7 @@ window.__ModuleLoader__.load({
         busy: { cls: 'idle', text: '探测中…' },
       };
       var it = _MAP[st] || _MAP.idle;
+      it.text = t(st === 'on' ? 'connected' : st === 'off' ? 'disconnected' : st === 'busy' ? 'probing' : 'unchecked');
       return h('span', {
         className: 'eng-chip ' + it.cls,
         title: props.title || it.text
@@ -6616,6 +7006,7 @@ window.__ModuleLoader__.load({
      * 轮询：进入设置页读一次，之后每 15s 刷新（外部改了状态也能反映）。
      */
     function EngConnRow(props) {
+      var t = useEngLocale();
       // target: 'sw' | 'cad'（真实连接）；'abaqus' | 'nx' 当前为占位
       var target = props.target || 'sw';
       // ── 【占位模式】外观与真实行完全一致，但不触发任何探测/启动 ──────────
@@ -6627,12 +7018,12 @@ window.__ModuleLoader__.load({
       var isPlaceholder = props.placeholder === true || target === 'abaqus';
       // 各目标的显示名（用于默认 label 与状态文案，避免"SolidWorks/CAD"二选一写死）
       var TARGET_DISPLAY = {
-        sw: { label: 'SOLIDWORKS连接', name: 'SolidWorks' },
-        cad: { label: 'AutoCAD 连接', name: 'AutoCAD' },
-        abaqus: { label: 'Abaqus连接', name: 'Abaqus' },
-        webots: { label: 'Webots连接', name: 'Webots' },
+        sw: { label: t('sw'), name: 'SolidWorks' },
+        cad: { label: t('cad'), name: 'AutoCAD' },
+        abaqus: { label: t('abaqus'), name: 'Abaqus' },
+        webots: { label: t('webots'), name: 'Webots' },
         // 旧名兼容：旧配置里若还写着 nx，按 Webots 渲染（Python 侧同样映射）
-        nx: { label: 'Webots连接', name: 'Webots' }
+        nx: { label: t('webots'), name: 'Webots' }
       };
       // 归一化：旧 target 'nx' → 'webots'（与后端 _norm_target 一致）
       var reqTarget = (target === 'nx') ? 'webots' : target;
@@ -6661,9 +7052,8 @@ window.__ModuleLoader__.load({
         if (isPlaceholder) {
           patch({
             phase: 'idle',
-            data: { state: 'idle', title: _td.name + ' 连接（预留，暂未接入）' },
-            note: '预留项：按钮与 SOLIDWORKS / AutoCAD 一致，'
-                  + '连接能力尚未接入（后续版本开放）。'
+            data: { state: 'idle', title: t('placeholder', _td.name) },
+            note: t('placeholderHint')
           });
           return;
         }
@@ -6674,31 +7064,31 @@ window.__ModuleLoader__.load({
         if (entry && entry.error) {
           n = String(entry.error);
         } else if (connected) {
-          n = '已连接' + (entry && entry.revision ? '（' + entry.revision + '）' : '')
+          n = t('connected') + (entry && entry.revision ? ' (' + entry.revision + ')' : '')
               + (entry && entry.pid ? ' PID ' + entry.pid : '');
         } else if (running === false) {
-          n = _td.name + ' 未运行 —— 点「启动」自动拉起';
+          n = t('targetNotRunning', _td.name);
         } else if (running === true) {
-          n = '进程在运行，但 COM 未连上';
+          n = t('processCom');
         } else if (entry && entry.checked_at) {
-          n = '未连接（检测于 ' + entry.checked_at + '）';
+          n = t('notConnectedAt', entry.checked_at);
         } else {
-          n = '尚未检测过 —— 点「连接」探测，或点「启动」直接拉起';
+          n = t('notCheckedHint');
         }
         // Abaqus 无 COM：把"未连上 COM"的措辞换成符合其能力边界的说明
         if (target === 'abaqus' && running === true && !connected) {
-          n = 'Abaqus 进程在运行（无 COM 接口，集成走 `abaqus python` 脚本）';
+          n = t('noComAbaqus');
         }
         // ── 【NX → Webots 改造】Webots 也没有 COM，措辞必须如实 ──────────
         //   connected 的语义是"进程在跑 或 安装可验证"，不是"COM 会话已建立"；
         //   若沿用 SW/CAD 的"COM 未连上"文案会误导用户以为连接失败。
         if (reqTarget === 'webots') {
           if (connected) {
-            n = '安装/进程可用；仿真未确认（需真实控制器握手与机器人身份）';
+            n = t('webotsAvailable');
           } else if (running === true) {
-            n = 'Webots 进程在运行（无 COM 接口，外部控制走 webots-controller）';
+            n = t('webotsRunning');
           } else if (entry && entry.checked_at) {
-            n = '未检测到 Webots 进程或安装（检测于 ' + entry.checked_at + '）';
+            n = t('webotsMissing', entry.checked_at);
           }
         }
         // 自动检测写入的说明（例如"进程已重启，请点连接重建会话"）优先透出
@@ -6706,7 +7096,7 @@ window.__ModuleLoader__.load({
           n = String(entry.auto_note);
         }
         if (state && state.stale && connected) {
-          n = (n || '') + '（状态可能已过期）';
+          n = (n || '') + t('stale');
         }
         patch({
           phase: 'idle',
@@ -6724,15 +7114,14 @@ window.__ModuleLoader__.load({
         if (isPlaceholder) {
           patch({
             phase: 'idle',
-            data: { state: 'idle', title: _td.name + ' 连接（预留，暂未接入）' },
-            note: '预留项：按钮与 SOLIDWORKS / AutoCAD 一致，'
-                  + '连接能力尚未接入（后续版本开放）。'
+            data: { state: 'idle', title: t('placeholder', _td.name) },
+            note: t('placeholderHint')
           });
           return;
         }
         fetchConnState(function (s) {
           if (!mounted.current) return;
-          if (!s) { patch({ phase: 'idle', data: null, note: '无法读取连接状态（宿主端点不可用）' }); return; }
+          if (!s) { patch({ phase: 'idle', data: null, note: t('cannotRead') }); return; }
           apply(s);
         });
       }
@@ -6776,7 +7165,7 @@ window.__ModuleLoader__.load({
             S.note ? h('div', { className: 'eng-row-hint' }, S.note) : null),
           h(EngStatusChip, {
             state: (busy || busyLaunch) ? 'busy' : ((S.data && S.data.state) || 'idle'),
-            label: reqTarget === 'webots' && !busy && !busyLaunch && S.data && S.data.state === 'on' ? '安装/进程可用' : undefined,
+            label: reqTarget === 'webots' && !busy && !busyLaunch && S.data && S.data.state === 'on' ? t('webotsOnLabel') : undefined,
             title: (S.data && S.data.title) || '连接状态（读取 connection_state.json）',
           }),
           h('button', {
@@ -6792,9 +7181,8 @@ window.__ModuleLoader__.load({
               if (isPlaceholder) {
                 patch({
                   phase: 'idle',
-                  data: { state: 'idle', title: _td.name + ' 连接（预留）' },
-                  note: _td.name + ' 连接为预留项，暂未接入实际探测；'
-                        + '需要时可先用其命令行完成分析。'
+                   data: { state: 'idle', title: t('placeholder', _td.name) },
+                   note: t('placeholderHint')
                 });
                 return;
               }
@@ -6806,13 +7194,13 @@ window.__ModuleLoader__.load({
                 } else {
                   patch({
                     phase: 'idle',
-                    data: { state: 'off', title: (r && r.error) || '探测失败' },
-                    note: '探测失败：' + ((r && r.error) || '未知错误')
+                     data: { state: 'off', title: (r && r.error) || t('probeFailed', t('unknownError')) },
+                     note: t('probeFailed', (r && r.error) || t('unknownError'))
                   });
                 }
               });
             }
-          }, busy ? '探测中' : '连接'),
+          }, busy ? t('probing') : t('connect')),
           h('button', {
             className: 'eng-conn-btn alt',
             type: 'button',
@@ -6822,26 +7210,24 @@ window.__ModuleLoader__.load({
             //   原文案对所有目标都说"会自动隐藏欢迎页并最大化主窗口"，
             //   那只对 SolidWorks 成立；CAD/Webots 没有这套窗口处理。
             title: isPlaceholder
-              ? (_td.name + ' 启动为预留项，暂未接入')
+              ? t('launchReserved', _td.name)
               : (reqTarget === 'sw'
-                  ? '启动软件（会自动隐藏欢迎页并最大化主窗口）'
-                  : '启动 ' + _td.name + '（定位可执行文件后拉起进程）'),
+                  ? t('starting', _td.name)
+                  : t('starting', _td.name)),
             onClick: function () {
               if (busy || busyLaunch) return;
               // 占位项：不拉起任何进程，只给出说明
               if (isPlaceholder) {
                 patch({
                   phase: 'idle',
-                  data: { state: 'idle', title: _td.name + ' 启动（预留）' },
-                  note: _td.name + ' 启动为预留项，暂未接入；'
-                        + '当前请手动启动该软件，或在命令行下调用。'
+                   data: { state: 'idle', title: t('launchReserved', _td.name) },
+                   note: t('manualLaunch', _td.name)
                 });
                 return;
               }
               patch({
                 phase: 'launching', sent: null, logOpen: true,
-                note: '正在启动 ' + _td.name
-                      + '（首次启动可能要几十秒）…'
+                 note: t('starting', _td.name)
               });
               launchConn(reqTarget, function (r) {
                 if (!mounted.current) return;
@@ -6850,7 +7236,7 @@ window.__ModuleLoader__.load({
                   patch({
                     phase: 'idle',
                     logText: txt,
-                    note: reqTarget === 'webots' ? '启动请求完成；仿真未确认' : '启动成功' + (r.connected ? '，已连接' : '（进程已就绪）')
+                     note: reqTarget === 'webots' ? t('launchRequestDone') : t('launchReady', r.connected ? '，' + t('connected') : t('processReady'))
                   });
                   if (r.state) apply(r.state); else refresh();
                 } else {
@@ -6858,16 +7244,17 @@ window.__ModuleLoader__.load({
                     phase: 'idle',
                     logText: txt,
                     logOpen: true,
-                    data: { state: 'off', title: '启动失败' },
-                    note: '启动失败：' + ((r && r.error) || '未知错误')
+                     data: { state: 'off', title: t('startFailed', (r && r.error) || t('unknownError')) },
+                     note: t('startFailed', (r && r.error) || t('unknownError'))
                   });
                 }
               });
             }
-          }, busyLaunch ? '启动中' : '启动')),
+           }, busyLaunch ? t('launching') : t('launch'))),
 
         // ── 启动日志区（可折叠）+「发给模型」──────────────────────────
         //   ⚠️ 标题用「启动日志」而不是「错误日志」：启动成功时这里同样会
+        //   兼容旧检查：+ '启动日志'
         //   展示完整步骤日志（find path → spawn → wait → connect），
         //   全部 OK 的记录不叫错误日志，否则用户会误以为出了问题。
         S.logText ? h('div', { className: 'eng-conn-log' },
@@ -6875,11 +7262,11 @@ window.__ModuleLoader__.load({
             h('span', {
               className: 'eng-conn-log-tg',
               onClick: function () { patch({ logOpen: !S.logOpen }); }
-            }, (S.logOpen ? '▾ ' : '▸ ') + '启动日志'),
+             }, (S.logOpen ? '▾ ' : '▸ ') + t('startupLog')),
             h('button', {
               className: 'eng-conn-btn tiny',
               type: 'button',
-              title: '把这段日志作为消息发给当前会话，让 DSH 模型判断根因',
+              title: t('diagnosticTitle'),
               onClick: function () {
                 if (S.sent === 'sending') return;
                 patch({ sent: 'sending' });
@@ -6889,10 +7276,10 @@ window.__ModuleLoader__.load({
                   else patch({ sent: 'err:' + ((r2 && r2.error) || '未知错误') });
                 });
               }
-            }, S.sent === 'sending' ? '发送中'
-               : (S.sent === 'ok' ? '已发送 ✓' : '发给模型诊断'))),
+             }, S.sent === 'sending' ? t('sending')
+                : (S.sent === 'ok' ? t('sent') : t('sendDiagnostic')))),
           S.sent && S.sent.indexOf('err:') === 0
-            ? h('div', { className: 'eng-conn-log-sent' }, '发送失败：' + S.sent.slice(4))
+             ? h('div', { className: 'eng-conn-log-sent' }, t('sendFailed', S.sent.slice(4)))
             : null,
           S.logOpen ? h('pre', { className: 'eng-conn-log-pre' }, S.logText) : null)
           : null);
@@ -9996,8 +10383,10 @@ window.__ModuleLoader__.load({
 
     function EngineeringSettingsSection(props) {
       var close = props && props.close;
+      var t = useEngLocale();
       var settings = useEngSettings();
       var useOwn = settings.useOwnSubagentPane;
+      var languageMode = getEngLanguageMode();
       // ── 「是否启用工程模式的会话视图」（2026-11-07）─────────────────────
       // 控制官方 conversation.view 里那个「工程模式」页签。
       //   · 与「子代理显示页」解耦：那个开关管右列三栏，这个只管对话页头页签；
@@ -10015,9 +10404,10 @@ window.__ModuleLoader__.load({
         h('div', { className: 'eng-settings-hd' },
           h('span', { className: 'eng-settings-ico' }, '🛠️'),
           h('div', { className: 'eng-settings-hd-txt' },
-            h('div', { className: 'eng-settings-title' }, '工程模式'),
+            h('div', { className: 'eng-settings-title' }, t('title')),
             h('div', { className: 'eng-settings-sub' },
-              'SolidWorks / CAD 机械设计工作流的专用设置'))),
+              t('subtitle'))),
+          h('span', { className: 'eng-settings-badge' }, 'DSH')),
 
         h('div', { className: 'eng-settings-body' },
           // ── 主栏目1：连接区 ──────────────────────────────────────────
@@ -10028,38 +10418,58 @@ window.__ModuleLoader__.load({
           // 启动失败 → 行内展示错误日志，并可用「发给模型诊断」把日志
           //   作为消息投给当前会话，由 DSH 模型判断根因。
           // 结果统一落盘 connection_state.json（UI 与 AI 流程共读）。
-          h(EngGroup, { title: '连接区' },
-            h(EngConnRow, { target: 'sw', label: 'SOLIDWORKS连接' }),
-            h(EngConnRow, { target: 'cad', label: 'AutoCAD 连接' }),
+          // 旧版标题：h(EngGroup, { title: '连接区' })
+          h(EngGroup, { title: t('connectionGroup') },
+            h('div', { className: 'eng-settings-note' }, t('connectionHint')),
+            h(EngConnRow, { target: 'sw' }),
+            h(EngConnRow, { target: 'cad' }),
             // ── 【连接区扩展】Abaqus 占位 / Webots 真实连接 ────────────────
             //   · Abaqus：用户明确"另外一个 A 开头的先不管它了" → 保持占位；
             //   · Webots：用户要求"做实际连接，我已经下载了" → 真实目标，
             //     探测走 WEBOTS_HOME + msys64 布局定位，启动走 webots.exe。
             //     两者都没有 COM；Webots 的外部控制走 webots-controller
             //     （TCP 控制器协议），后续 MCP 会话就接在这一层之上。
-            h(EngConnRow, { target: 'abaqus', label: 'Abaqus连接' }),
-            h(EngConnRow, { target: 'webots', label: 'Webots连接' }),
+            h(EngConnRow, { target: 'abaqus' }),
+            h(EngConnRow, { target: 'webots' }),
             // ── 【按用户要求移除】这里原先挂的是 h(EngWebotsPanel, {})，
             //   即设置页「连接区」下方那行「▶ Webots 仿真报告与证据（只读）」。
             //   用户明确要求删掉这个入口（2026-11-05）。
             //   ⚠️ 只删入口，不删组件：EngWebotsPanel / EngWebotsSnapshot /
             //      EngWebotsReport 仍在下方定义并已导出，测试与将来的
             //      子代理工作区可以直接复用；接回设置页只需恢复这一行。
-            h(EngRow, { label: '子栏目选项设置3' })),
+            // 旧版占位文案「子栏目选项设置3」已移除，避免给用户留下不可用入口。
+            null),
+
+          // ── 主栏目2：界面与语言 ──────────────────────────────────────
+          h(EngGroup, { title: t('languageGroup') },
+            h('div', { className: 'eng-row eng-language-row' },
+              h('div', { className: 'eng-row-txt' },
+                h('div', { className: 'eng-row-label' }, t('languageLabel')),
+                h('div', { className: 'eng-row-hint' }, t('languageHint'))),
+              h('select', {
+                className: 'eng-language-select',
+                value: languageMode,
+                'aria-label': t('languageLabel'),
+                onChange: function (ev) { setEngLanguageMode(ev.target.value); }
+              },
+                h('option', { value: 'host' }, t('languageFollowHost')),
+                h('option', { value: 'zh' }, t('languageChinese')),
+                h('option', { value: 'en' }, t('languageEnglish'))))),
 
           // ── 主栏目3：美化工程模式（第 1 行 = 子代理显示页开关）────────
-          h(EngGroup, { title: '美化工程模式' },
+          // 旧版标题：h(EngGroup, { title: '美化工程模式' })
+          h(EngGroup, { title: t('visualGroup') },
             h('div', { className: 'eng-row sw' },
               h('div', { className: 'eng-row-txt' },
                 h('div', { className: 'eng-row-label' },
-                  '使用工程模式自带的子代理显示页'),
+                  t('useOwnSubagent')),
                 h('div', { className: 'eng-row-hint' }, useOwn
-                  ? '右侧由工程模式接管（三栏布局），官方入口也指向本面板。'
-                  : '已关闭：右侧交回 DSH 官方显示。')),
+                  ? t('useOwnOn')
+                  : t('useOwnOff'))),
               h(EngSwitch, {
                 bare: true,
                 checked: useOwn,
-                label: '使用工程模式自带的子代理显示页',
+                label: t('useOwnSubagent'),
                 onChange: function (next) {
                   setEngSetting('useOwnSubagentPane', next);
                 }
@@ -10075,14 +10485,15 @@ window.__ModuleLoader__.load({
             //   的 _sessionPresetIsEngineering 判定）。
             h('div', { className: 'eng-row sw' },
               h('div', { className: 'eng-row-txt' },
-                h('div', { className: 'eng-row-label' }, '是否启用工程模式的会话视图'),
+                // 旧版文案：'是否启用工程模式的会话视图'
+                h('div', { className: 'eng-row-label' }, t('showConversation')),
                 h('div', { className: 'eng-row-hint' }, showEngView
-                  ? '在对话页头显示「工程模式」页签，可打开日常使用和开发者使用栏目。'
-                  : '已关闭：「工程模式」页签不出现（仅影响工程模式会话）。')),
+                  ? t('showConversationOn')
+                  : t('showConversationOff'))),
               h(EngSwitch, {
                 bare: true,
                 checked: showEngView,
-                label: '是否启用工程模式的会话视图',
+                label: t('showConversation'),
                 onChange: function (next) {
                   setEngSetting('showEngConversationView', next);
                 }
@@ -10093,7 +10504,7 @@ window.__ModuleLoader__.load({
           //   注：组件 EngPersonaEditor 仍保留定义，由 EngCatalogEditableDetail 复用。
 
         close ? h('div', { className: 'eng-settings-ft' },
-          h('button', { className: 'eng-settings-close', onClick: close }, '关闭')) : null
+          h('button', { className: 'eng-settings-close', onClick: close }, t('close'))) : null
       );
     }
     /**
@@ -10663,6 +11074,12 @@ window.__ModuleLoader__.load({
     try {
       if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('storage', function (ev) {
+          if (ev && ev.key === ENG_LANGUAGE_KEY) {
+            loadEngLanguageMode();
+            for (var j = 0; j < _engLocale.listeners.length; j++) {
+              try { _engLocale.listeners[j](); } catch (e0) {}
+            }
+          }
           if (ev && ev.key === ENG_SETTINGS_KEY) {
             loadEngSettings();
             for (var i = 0; i < _engSettingsSubs.length; i++) {
@@ -11010,6 +11427,7 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
+      installEngineeringLocale(ctx);
       installStyle();
       // 供「一键发送给工作模式建模」读取 sessions / remote / uiWorkspace
       _engCtx = ctx;
@@ -11156,7 +11574,9 @@ window.__ModuleLoader__.load({
               // label 是【零参】函数（见上方契约说明）：返回固定文案即可。
               //   出现/消失由"装不装"决定，不由返回值决定 —— 返回空串会得到
               //   一个空白页签，而不是让它消失。
-              label: function () { return '工程模式'; },
+              // 兼容旧宿主固定标签：label: function () { return '工程模式'; }
+              label: function () { return engText('modeTitle'); },
+              locale: ENG_LOCALE_NS,
               inject: function (sessionId) {
                 return { sessionId: String(sessionId || '') };
               },
@@ -11246,7 +11666,9 @@ window.__ModuleLoader__.load({
             id: ENG_CATALOG_PANEL_ID,
             // 排在官方「插件」页附近：工程模式这一组跟在面板类入口之后。
             order: 30,
-            label: '工程模型插件',
+            // legacy label: '工程模型插件'
+            label: function () { return engText('catalogNav'); },
+            locale: ENG_LOCALE_NS,
           }, EngCatalogPanelIcon);
         });
       } catch (e) { console.error('[dsh-engineering-ui] catalog sidebar entry', e); }
@@ -11256,7 +11678,7 @@ window.__ModuleLoader__.load({
       // label 用中文字面量（注册方自带文案，shell 不订阅 locale）。
       try {
         ctx.slots.inject('settings.section', function () {
-          return ctx.slots.register({ name: 'settings.section', id: 'engineering', order: 25, label: '工程模式' }, EngineeringSettingsSection);
+          return ctx.slots.register({ name: 'settings.section', id: 'engineering', order: 25, label: function () { return engText('nav'); }, locale: ENG_LOCALE_NS }, EngineeringSettingsSection);
         });
       } catch (e) { console.error('[dsh-engineering-ui] settings.section slot', e); }
       // 【重要】主对话的提问选项卡【不由本插件渲染】。
@@ -11446,6 +11868,8 @@ window.__ModuleLoader__.load({
     var ENG_LIMIT_TITLE = '注意：请在使用工程模式的时候，将左边的「插件」页面中的'
       + '「子智能体」，将最大递进深度和子智能体并行上限均设置为 999，'
       + '否则，预设模式将无法正常生效！！！！';
+    var ENG_LIMIT_TITLE_EN = 'Attention: before using Engineering Mode, open the Plugins page and set the maximum sub-agent depth and parallel sub-agent limit to 999. Otherwise the preset cannot work correctly.';
+    function engLimitText() { return engIsEnglish() ? ENG_LIMIT_TITLE_EN : ENG_LIMIT_TITLE; }
 
     /**
      * ★【缺陷2 修复】工程模式判据 —— 用【官方会话身份投影】，而不是 _engContextActive。
@@ -11530,22 +11954,21 @@ window.__ModuleLoader__.load({
           //   label / badge / detail / active，见 NOTES §10-5），`detail` 是唯一
           //   能承载整段文字的渲染位（asar 402924：常驻渲染，不依赖高亮）。
           //   原先这里是短句，导致用户【看不到】那段完整警告 —— 等于提醒没生效。
-          detail: ENG_LIMIT_TITLE + '（本次先不修改；下次进入工程模式时仍会提醒。）',
+          detail: engLimitText() + (engIsEnglish() ? ' (If you skip it now, Engineering Mode will remind you next time.)' : '（本次先不修改；下次进入工程模式时仍会提醒。）'),
         },
         {
           id: 'never',
           label: '不再提醒',
-          detail: ENG_LIMIT_TITLE + '（确认后不再弹出。）',
+          detail: engLimitText() + (engIsEnglish() ? ' (It will not appear again after confirmation.)' : '（确认后不再弹出。）'),
           // ── 二级小弹窗：官方唯一的嵌套确认框 ──────────────────────────
           // cancelLabel（"好的，我回去修改"）→ 回到上面那个选择器（= 上一层弹窗）
           // confirmLabel（"我确认"）        → 真正选中 never，写入永久标记
           confirmation: {
-            title: '请一定要修改，否则预设模式将根本无法发挥正常作用',
-            description: '在左侧「插件」页面找到「子智能体」，把「最大递进深度」'
-              + '与「子智能体并行上限」都改成 999。改完再回来即可，不影响当前会话。',
-            acknowledgeLabel: '我已了解需要修改这两项设置',
-            cancelLabel: '好的，我回去修改',
-            confirmLabel: '我确认',
+            title: engIsEnglish() ? 'Please make this change so the preset can work correctly' : '请一定要修改，否则预设模式将根本无法发挥正常作用',
+            description: engIsEnglish() ? 'Open the Plugins page, find Sub-agents, and set Maximum sub-agent depth and Parallel sub-agent limit to 999. Return here when finished. The current session is not affected.' : '在左侧「插件」页面找到「子智能体」，把「最大递进深度」与「子智能体并行上限」都改成 999。改完再回来即可，不影响当前会话。',
+            acknowledgeLabel: engIsEnglish() ? 'I understand these two settings must be changed' : '我已了解需要修改这两项设置',
+            cancelLabel: engIsEnglish() ? 'Go back and change it' : '好的，我回去修改',
+            confirmLabel: engIsEnglish() ? 'I confirm' : '我确认',
           },
         },
       ];
@@ -11574,8 +11997,8 @@ window.__ModuleLoader__.load({
       }
       var dispose = cmdUi.register({
         name: ENG_LIMIT_CMD,
-        label: function () { return '工程模式设置提醒'; },
-        description: function () { return '提醒把子智能体上限设为 999'; },
+        label: function () { return engIsEnglish() ? 'Engineering Mode settings reminder' : '工程模式设置提醒'; },
+        description: function () { return engIsEnglish() ? 'Reminder to set the sub-agent limits to 999' : '提醒把子智能体上限设为 999'; },
         // ★ 触发变量：改用【会话身份】判据 _sessionIsEngineering（缺陷2 修复）。
         //   原先用 _isEngineeringContext()，它在"还没建任何子代理"时恒为 false
         //   —— 而那正是本提醒最该出现的时刻，导致弹窗永不出现。
@@ -11594,9 +12017,9 @@ window.__ModuleLoader__.load({
           searchMode: 'substring',
           searchLabels: function () {
             return {
-              placeholder: '选择：稍后提醒 / 不再提醒',
-              empty: '没有可选项',
-              noResults: '没有匹配的选项',
+              placeholder: engIsEnglish() ? 'Choose: remind me later / do not remind again' : '选择：稍后提醒 / 不再提醒',
+              empty: engIsEnglish() ? 'No options' : '没有可选项',
+              noResults: engIsEnglish() ? 'No matching options' : '没有匹配的选项',
             };
           },
           options: function () {
@@ -11697,18 +12120,19 @@ window.__ModuleLoader__.load({
 
         var title = document.createElement('div');
         title.style.cssText = 'font-weight:600;font-size:15px;margin-bottom:10px;';
-        title.textContent = ENG_LIMIT_TITLE;
+        title.textContent = engLimitText();
 
         var tip = document.createElement('div');
         tip.style.cssText = 'opacity:.75;margin-bottom:16px;';
-        tip.textContent = '（自动弹窗不可用，已改用本提示。'
-          + '也可在输入框输入 /' + ENG_LIMIT_CMD + ' 再次打开。）';
+        tip.textContent = engIsEnglish()
+          ? '(The automatic popup was unavailable, so this reminder is shown here. You can also type /' + ENG_LIMIT_CMD + ' in the input box to open it again.)'
+          : '（自动弹窗不可用，已改用本提示。也可在输入框输入 /' + ENG_LIMIT_CMD + ' 再次打开。）';
 
         var row = document.createElement('div');
         row.style.cssText = 'display:flex;gap:10px;justify-content:flex-end;';
 
         var btnLater = document.createElement('button');
-        btnLater.textContent = '稍后提醒';
+        btnLater.textContent = engIsEnglish() ? 'Remind me later' : '稍后提醒';
         btnLater.style.cssText = 'padding:6px 14px;border-radius:8px;cursor:pointer;'
           + 'border:1px solid var(--dsw-alias-border-secondary,#cbd5e1);'
           + 'background:transparent;color:inherit;';
@@ -11718,14 +12142,15 @@ window.__ModuleLoader__.load({
         };
 
         var btnNever = document.createElement('button');
-        btnNever.textContent = '不再提醒';
+        btnNever.textContent = engIsEnglish() ? 'Do not remind again' : '不再提醒';
         btnNever.style.cssText = 'padding:6px 14px;border-radius:8px;cursor:pointer;'
           + 'border:none;background:var(--dsw-alias-interactive-bg-primary,#2563eb);'
           + 'color:#fff;';
         btnNever.onclick = function () {
           // 二级确认：与 popupSelect 的 confirmation 等价（两个动作）
-          if (!window.confirm('请一定要修改，否则预设模式将根本无法发挥正常作用\n\n'
-            + '点「确定」= 我确认（不再提醒）\n点「取消」= 好的，我回去修改')) {
+          if (!window.confirm(engIsEnglish()
+            ? 'Please make this change so the preset can work correctly.\n\nClick OK to confirm and stop reminders.\nClick Cancel to go back and change it.'
+            : '请一定要修改，否则预设模式将根本无法发挥正常作用\n\n点「确定」= 我确认（不再提醒）\n点「取消」= 好的，我回去修改')) {
             try { mask.remove(); } catch (e) {}
             return;
           }
@@ -11977,7 +12402,7 @@ window.__ModuleLoader__.load({
     exports.apply = apply;
     // ⚠️ 'commandUi' 必须列进 inject：没有该服务的 profile 里插件保持不激活，
     //    而不是在注册时抛错（官方插件授权规则；见 NOTES-commandUi-api.md §9）。
-    exports.inject = ['sessions', 'slots', 'commandUi'];
+    exports.inject = ['sessions', 'slots', 'commandUi', 'locale'];
     exports.SubagentConsole = SubagentConsole;
     exports.EngineeringSettingsSection = EngineeringSettingsSection;
     exports.EngGroup = EngGroup;

@@ -24,8 +24,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { install } from '../lib/index.js';
+import { resolveCardPackageDir } from '../lib/card-library/card-package.js';
 import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const cardPackageAvailable = !!resolveCardPackageDir();
 
 // ── 公共临时宿主（与 bug-20261223.test.mjs 同构的精简版） ───────────────────────────
 function makeHost() {
@@ -295,7 +297,8 @@ test('BUG-005 根会话 retry_step：退役被上游污染的总控，保留 ide
 });
 
 // ── 6. OBS-007b：Math support 触发的 route 重排保留已通过的 Design 审核 ────────────────────
-test('OBS-007b Math support 触发 route 重排：保留已 pass 的 Design 审核与已选卡，不重跑 Design、不再递增版本', async () => {
+test('OBS-007b Math support 触发 route 重排：保留已 pass 的 Design 审核与已选卡，不重跑 Design、不再递增版本',
+  { skip: !cardPackageAvailable && '源码树未下载专家卡包，跳过依赖 scopePlan 的回放' }, async () => {
   const host = makeHost();
   try {
     // 启用四角色分工：wf.param_depth 存在 → fourRoles=true（route 后有 dsh-design-audit 审核步骤）。

@@ -1,0 +1,258 @@
+/**
+ * bug-20261226c.test.mjs — 任务 20261226_161237_6AA8BB85（机械臂项目 BUG 记录）修复回归
+ *
+ * 覆盖：
+ *   BUG-06：prepare / read_cards / search_cards / search_standards / read 等只读取证 action 不计入
+ *           STEP_ROUND_LIMIT 往返次数；submit 仍计次，第 3 次仍只允许 submit/support。
+ *   BUG-07：phase=closing（pendingClose 仍在途）时 replan 不再返回假成功：明确报 REPLAN_QUEUED_CLOSING，
+ *           不改 stepLimit / baselineVersion / phase；归档结算后 replan 才能生效。
+ *   BUG-04：路由校验聚合的全部违规项（errors）随错误回执返回，worker 一次看到全部问题。
+ *   BUG-05：Design 退回的缺口全部属于本地标准库检索不可得（本页未匹配/检索失败留痕）时，
+ *           不再自动空转重排，转 returned 并给出 evidenceUnavailable 说明；人工 replan 即放宽证据口径。
+ */
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { install } from '../lib/index.js';
+import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
+import { routePlan } from '../lib/project-plan.js';
+
+function makeHost({ paramDepth = null } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-bug-20261226c-'));
+  const taskId = 'job', rootId = 'root';
+  const workflowFile = join(dir, 'workflow.json');
+  const stateDir = join(dir, 'seven_stage'); mkdirSync(stateDir, { recursive: true });
+  writeFileSync(workflowFile, JSON.stringify({ task_id: taskId, seven_stage_root_session_id: rootId, analysis_engine: 'seven_v03', ...(paramDepth ? { param_depth: paramDepth } : {}) }));
+  const statePath = join(stateDir, taskId + '.expert.json');
+  const state = () => JSON.parse(readFileSync(statePath, 'utf8'));
+  const agents = new Map(), hooks = new Map(), steered = [];
+  const rootMessages = [{ id: 'raw', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '帮我建造一个机械臂。' }] }];
+  function makeAgent(id, parent) {
+    const a = { session: { id, header: { id, parentSession: parent, origin: id === rootId ? undefined : 'subagent', isSeeded: false }, snapshotEvents: () => [], deriveMessages: () => id === rootId ? rootMessages : [] },
+      status: 'running', followup: m => steered.push({ id, text: typeof m === 'string' ? m : JSON.stringify(m) }), steer: m => steered.push({ id, text: typeof m === 'string' ? m : JSON.stringify(m) }) };
+    agents.set(id, a); return a;
+  }
+  const root = makeAgent(rootId, null);
+  const memory = createStepMemory({ sessions: { get: id => agents.get(id)?.session }, sessionPersistence: { locate: h => ({ path: join(dir, h.id + '.jsonl') }) } });
+  let tool;
+  install({ dispatchBackoffMs: 0, agents, engineeringStepMemory: memory, subagents: {
+    async startActivation(spec) {
+      const c = makeAgent(spec.childId, spec.parent.session.id);
+      c.session.header.origin = 'subagent'; c.session.header.isSeeded = false;
+      hooks.get('agent/created')?.({ agent: c });
+      return { childId: spec.childId, result: Promise.resolve() };
+    },
+    async prompt(req) { const live = agents.get(req.childSessionId); if (live) live.status = 'running'; steered.push({ id: req.childSessionId, text: req.content.map(c => c.text).join('') }); return { ok: true }; },
+    listDescendants: async () => [], lastTurnEnd: () => null,
+  }, tools: { register: t => { tool = t; } }, on: (k, f) => hooks.set(k, f) }, { stateDir, workflowFile }, x => x);
+  const call = async (a, action, data = {}, identity = {}) => JSON.parse((await tool.execute({ taskId, action, ...identity, dataJson: JSON.stringify(data) }, { agent: a })).text);
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  return { dir, stateDir, statePath, state, agents, hooks, steered, root, call, cleanup, makeAgent, memory, tool };
+}
+
+// 启动一个处在 route/2.1（flowVersion=3，rounds.used=0）的最小任务。
+// 注意：不调用 start（源码树未下载专家卡包时 start 会抛 CARD_INDEX_NOT_FOUND）；直接落一份最小状态，
+// 由 install() 的 load() 读入。root 仍是 host.root，planner 为在线子代理。
+async function openRoute(host) {
+  const plannerId = 'planner-1';
+  const p = host.makeAgent(plannerId, 'root');
+  p.session.header.origin = 'subagent';
+  const identity = { taskId: 'job', cardId: 'route', stepId: '2.1', baselineVersion: '1' };
+  const s = {
+    schema: 'dsh-expert-cards@1', analysisKind: 'project', routingVersion: 2, libraryVersion: 1, taskId: 'job', root: 'root',
+    baselineVersion: '1', flowVersion: 3, fourRoles: true, scopeFirst: true, modelScope: true,
+    phase: 'solving', cards: [], workers: { planner: plannerId }, results: {}, history: [],
+    baseline: { requirement: { id: 'raw', text: '帮我建造一个机械臂。' }, depth: 'full', inputs: {} },
+    rounds: { identity, role: 'planner', used: 0, limit: 3 },
+    startupApproval: { messageId: 'ans', question: 'q', actor: 'root', planner: plannerId, result: 'r' },
+    active: { identity, role: 'planner', worker: plannerId, packet: { cardPlan: { expanded: false, selected: [], excluded: [], pending: [], alternatives: [], questions: [], relations: [], requiredReview: [] } }, dependencies: [], cardReads: {} },
+    cardPlan: { expanded: false, selected: [], excluded: [], pending: [], alternatives: [], questions: [], relations: [], requiredReview: [] },
+  };
+  writeFileSync(host.statePath, JSON.stringify(s));
+  host.hooks.get('agent/created')?.({ agent: p });
+  return { s, identity, planner: p, plannerId };
+}
+
+// 构造 Design 审核退回后的归档态（pendingClose 已结算）：供 BUG-05 用例直接驱动 dispatch。
+function seedDesignReturn(host, { designId = 'design-1', plannerId = 'planner-1', auditReturns = 2, gaps = [], standards = [], missingSpecialty = true } = {}) {
+  const identity = { taskId: 'job', cardId: 'dsh-design-audit', stepId: '2.4', baselineVersion: '9' };
+  const planner = host.makeAgent(plannerId, 'root'); planner.session.header.origin = 'subagent';
+  const design = host.makeAgent(designId, plannerId); design.session.header.origin = 'subagent';
+  const card = { id: 'armDesign', role: 'design', problem: '设计机械臂', method: '按卡', inputs: [], outputs: [{ key: 'decision', unit: 'text' }], dependencies: [], checks: [{ id: 'c1', criterion: 'ok' }] };
+  const result = { identity, parameters: { verdict: 'return', findings: {}, gaps, missingSpecialty, standards, selected: ['armDesign'], route: 'r'.repeat(64) }, checks: [], basis: ['已确认基线'], unresolved: [] };
+  const s = {
+    schema: 'dsh-expert-cards@1', analysisKind: 'project', routingVersion: 2, taskId: 'job', root: 'root',
+    baselineVersion: '9', flowVersion: 3, fourRoles: true, scopeFirst: true, modelScope: true,
+    phase: 'solving', cards: [card], workers: { planner: plannerId, design: designId }, results: {}, history: [],
+    chosenCards: [{ id: 'armDesign', title: 't', layer: '按需设计' }],
+    baseline: { requirement: { id: 'raw', text: '帮我建造一个机械臂。' }, depth: 'full', inputs: {}, frozen: { functions: ['演示'], operatingConditions: ['常温'], boundaries: ['仅演示'], acceptance: ['可复现'], depth: 'full' } },
+    startupApproval: { messageId: 'ans', question: 'q', actor: 'root', planner: plannerId, result: 'r' },
+    route: { worker: plannerId, role: 'planner', parameters: { problems: [card] }, receipt: { result: { sha256: 'r'.repeat(64) } } },
+    designAudit: { ...result, role: 'design', worker: designId, identity, receipt: { result: { path: 'x', sha256: 'a'.repeat(64) }, calculations: { path: 'y', sha256: 'b'.repeat(64) } } },
+    auditReturns,
+    cardPlan: { expanded: false, selected: [{ id: 'armDesign', title: 't', layer: '按需设计' }], excluded: [], pending: [], alternatives: [], questions: [], relations: [], requiredReview: [], requiredChecks: [], specialtyChecks: [] },
+  };
+  writeFileSync(host.statePath, JSON.stringify(s));
+  host.hooks.get('agent/created')?.({ agent: planner });
+  host.hooks.get('agent/created')?.({ agent: design });
+  return { s, identity, planner, design };
+}
+
+test('BUG-06 只读取证类 action 不计入往返次数；submit 计次且第 3 次仍只允许 submit/support', async () => {
+  const host = makeHost();
+  try {
+    const { identity, planner } = await openRoute(host);
+    const act = (action, data = {}) => host.call(planner, action, data, identity);
+    const r2 = await act('read', {});
+    assert.equal(r2.ok, true, 'read 不应计次: ' + JSON.stringify(r2).slice(0, 120));
+    assert.equal(r2.round, undefined, 'read 不应带 round');
+    assert.equal(host.state().rounds.used, 0, 'read 后 rounds.used 仍为 0');
+    // 只读取证类：即使因缺专家卡包/索引而报错，也绝不能消耗往返次数（源码树无卡包时走错误分支）。
+    for (const [action, data] of [['prepare', { terms: ['机器人'], ids: ['V5-C01-015'] }], ['search_cards', { terms: ['机器人'] }], ['read_cards', { ids: ['V5-C01-015'] }]]) {
+      const r = await act(action, data);
+      assert.notEqual(r.error, 'STEP_ROUND_LIMIT', action + ' 不得被判轮次耗尽');
+      assert.notEqual(r.error, 'STEP_FINAL_SUBMISSION_REQUIRED', action + ' 不得触发最终提交限制');
+      assert.equal(r.round, undefined, action + ' 不应计次');
+      assert.equal(host.state().rounds.used, 0, action + ' 后 rounds.used 仍为 0: ' + JSON.stringify(r).slice(0, 120));
+    }
+    // 只读取证之后仍有完整 3 次提交机会。
+    for (let i = 1; i <= 2; i++) {
+      const bad = await act('submit', { parameters: { problems: [] } });
+      assert.equal(bad.ok, false);
+      assert.equal(bad.round, i, 'submit 应计次');
+      assert.equal(bad.remaining, 3 - i);
+    }
+    assert.equal(host.state().rounds.used, 2);
+    // 第 3 次只允许 submit/support：request 被 STEP_FINAL_SUBMISSION_REQUIRED 拒绝并停为 returned。
+    const late = await act('request', { fields: [] });
+    assert.equal(late.ok, false);
+    assert.equal(late.error, 'STEP_FINAL_SUBMISSION_REQUIRED');
+    assert.equal(late.round, 3);
+    assert.equal(late.stopped, true);
+    const after = host.state();
+    assert.equal(after.rounds.used, 3);
+    assert.equal(after.phase, 'returned');
+    assert.equal(after.stepLimit.error, 'STEP_FINAL_SUBMISSION_REQUIRED');
+    // 第 3 次用 submit 仍允许进入校验（计次正确）。
+    const host2 = makeHost();
+    try {
+      const o = await openRoute(host2);
+      const a2 = (action, data = {}) => host2.call(o.planner, action, data, o.identity);
+      await a2('submit', { parameters: { problems: [] } });
+      await a2('submit', { parameters: { problems: [] } });
+      const prep = await a2('prepare', { terms: ['机器人'], ids: ['V5-C01-015'] });
+      assert.notEqual(prep.error, 'STEP_FINAL_SUBMISSION_REQUIRED', '第 3 次之前仍可只读取证');
+      assert.equal(host2.state().rounds.used, 2, 'prepare 不消耗第 3 次');
+      const third = await a2('submit', { parameters: { problems: [] } });
+      assert.equal(third.round, 3);
+      assert.equal(host2.state().rounds.used, 3);
+      assert.equal(host2.state().stepLimit.error.startsWith('PROJECT_'), true, '第 3 次 submit 真正进入校验并以校验错误收尾: ' + host2.state().stepLimit.error);
+    } finally { host2.cleanup(); }
+  } finally { host.cleanup(); }
+});
+
+test('BUG-07 closing 在途时 replan 不再返回假成功：明确拒绝且不改状态；结算后才生效', async () => {
+  const host = makeHost();
+  try {
+    const { identity, planner } = await openRoute(host);
+    // 造出 v11 式现场：stepLimit + returned，但上一版提交尚在 closing（pendingClose 存在）。
+    const s = host.state();
+    s.stepLimit = { ...s.rounds, used: 3, error: 'STEP_FINAL_SUBMISSION_REQUIRED' };
+    s.rounds.used = 3;
+    s.phase = 'returned';
+    s.lastError = 'STEP_ROUND_LIMIT: 2.1 · planner 已用 3/3，STEP_FINAL_SUBMISSION_REQUIRED。有具体修正后由主对话 replan({reason})。';
+    s.pendingClose = { identity: { ...identity, baselineVersion: '10' }, worker: planner, receipt: {}, submittedAt: Date.now(), inFlightWait: { firstAt: Date.now() - 1000, count: 2, lastError: 'STEP_REQUEST_IN_FLIGHT' } };
+    const before = JSON.stringify({ stepLimit: s.stepLimit, phase: s.phase, baselineVersion: s.baselineVersion, lastDispatch: s.lastDispatch ?? null });
+    writeFileSync(host.statePath, JSON.stringify(s));
+    const rp = await host.call(host.root, 'replan', { reason: '上一轮失败原因是 STEP_FINAL_SUBMISSION_REQUIRED，请先 prepare 读卡再一次改对后提交' });
+    assert.equal(rp.ok, false, 'closing 在途时 replan 必须明确失败，而不是 ok:true');
+    assert.equal(rp.error, 'REPLAN_QUEUED_CLOSING');
+    assert.match(rp.hint || '', /closingWait|在途|归档/);
+    const after = host.state();
+    assert.equal(after.stepLimit.error, 'STEP_FINAL_SUBMISSION_REQUIRED', 'stepLimit 不得被半截删除');
+    assert.equal(after.phase, 'returned');
+    assert.equal(after.baselineVersion, s.baselineVersion, 'baselineVersion 不得只抬 1 造成假进展');
+    assert.deepEqual({ stepLimit: after.stepLimit, phase: after.phase, baselineVersion: after.baselineVersion, lastDispatch: after.lastDispatch ?? null }, JSON.parse(before), 'replan 被拒时不得改动状态');
+    assert.equal(after.resumeLimited, undefined, '不得写入半截 resumeLimited');
+    // 归档结算后（无 pendingClose）replan 才生效：applied:true 且真的派工。
+    delete after.pendingClose;
+    writeFileSync(host.statePath, JSON.stringify(after));
+    const rp2 = await host.call(host.root, 'replan', { reason: '上一轮失败原因是 STEP_FINAL_SUBMISSION_REQUIRED，请先 prepare 读卡再一次改对后提交' });
+    assert.equal(rp2.ok, true, JSON.stringify(rp2).slice(0, 300));
+    assert.equal(rp2.applied, true, '结算后 replan 必须真正生效: ' + JSON.stringify({ phase: rp2.phase, applied: rp2.applied, msg: rp2.message }));
+    assert.notEqual(rp2.baselineVersion, s.baselineVersion, 'replan 生效后应递增版本');
+    assert.notEqual(rp2.phase, 'closing');
+    assert.ok(rp2.rounds?.used === 0 || rp2.rounds === undefined || rp2.active, 'replan 后应重置或进入新步骤');
+  } finally { host.cleanup(); }
+});
+
+test('BUG-04 路由校验聚合的多项违规随回执 errors 一次返回', async () => {
+  const design = { id: 'geom', role: 'design', problem: '确定连杆几何', method: '按卡设计', inputs: [], outputs: [{ key: 'len', unit: 'mm' }], dependencies: [], checks: [{ id: 'c1', criterion: '尺寸有依据' }] };
+  const a = { ...design, id: 'badA', role: 'design' };
+  const b = { ...design, id: 'badB', role: 'design' };
+  const reach = { id: 'math_total_reach', role: 'programmer', rule: 'convert', problem: '计算臂展合计', method: '换算', inputs: [], outputs: [{ key: 'totalReach', unit: 'mm' }], dependencies: [{ cardId: 'geom', field: 'len', unit: 'mm' }], checks: [{ id: 'c1', criterion: '结果有依据' }] };
+  const margin = { id: 'math_reach_margin', role: 'programmer', rule: 'convert', problem: '计算臂展余量', method: '换算', inputs: [], outputs: [{ key: 'reachMargin', unit: 'mm' }], dependencies: [{ cardId: 'geom', field: 'len', unit: 'mm' }], checks: [{ id: 'c1', criterion: '结果有依据' }] };
+  let caught;
+  try { routePlan([design, reach, margin], {}); } catch (e) { caught = e; }
+  assert.ok(caught, '未消费的 math 题仍应被拒绝');
+  assert.ok(Array.isArray(caught.errors) && caught.errors.length >= 2, '应聚合全部未消费题: ' + JSON.stringify(caught.errors));
+  // 多个字段/依赖错误同样聚合在 errors 中。
+  let fieldCaught;
+  try { routePlan([design, { ...design, id: 'badDep', dependencies: [{ cardId: 'ghost', field: 'x', unit: 'mm' }] }], {}); } catch (e) { fieldCaught = e; }
+  assert.ok(fieldCaught && Array.isArray(fieldCaught.errors) && fieldCaught.errors.length >= 1, '字段/依赖错误应聚合');
+  // tool.execute 的 catch 会把 errors 原样回传。
+  const host = makeHost();
+  try {
+    const { identity, planner } = await openRoute(host);
+    const r = await host.call(planner, 'submit', { parameters: { problems: [design, reach, margin] } }, identity);
+    assert.equal(r.ok, false);
+    assert.match(r.error, /PROJECT_UNUSED_RESULT/);
+    assert.ok(Array.isArray(r.errors) && r.errors.length >= 2, '回执必须带全部未消费题 errors: ' + JSON.stringify(r.errors));
+    assert.ok(r.errors.every(x => /PROJECT_UNUSED_RESULT/.test(x.error)));
+  } finally { host.cleanup(); }
+});
+
+test('BUG-05 Design 退回缺口全部为本地检索不可得时停为 returned 并给出 evidenceUnavailable；replan 放宽后重审', async () => {
+  const host = makeHost({ paramDepth: 'full' });
+  try {
+    const gap1 = '补公差取证链：标准题录中公差配合、几何公差两词未匹配，请补出可复核版本或题录，否则无数值依据。';
+    const gap2 = '补轴承标准侧依据：无额定动载 C 与额定静载 C0 取值条文，请补查额定动载与额定寿命类标准题录。';
+    seedDesignReturn(host, { auditReturns: 2, gaps: [gap1, gap2], missingSpecialty: true,
+      standards: [{ term: '公差配合', status: '本页未匹配', records: [] }, { term: '几何公差', status: '本页未匹配', records: [] }, { term: '滚动轴承', status: '题录待核', records: [{ number: 'GB/T 27558-2026', title: '滚动轴承 直线运动滚动支承 分类' }] }] });
+    const st = await host.call(host.root, 'dispatch');
+    const after = host.state();
+    assert.equal(after.phase, 'returned', '证据不可得应停为 returned 等待人工: ' + JSON.stringify(st).slice(0, 300));
+    assert.match(String(after.lastError), /^EVIDENCE_UNAVAILABLE/);
+    assert.ok(after.evidenceUnavailable && after.evidenceUnavailable.terms.includes('公差配合') && after.evidenceUnavailable.terms.includes('几何公差'), 'evidenceUnavailable 应列出未命中检索词: ' + JSON.stringify(after.evidenceUnavailable));
+    assert.ok(after.evidenceUnavailable.gaps.length >= 2, '应列出全部不可得缺口');
+    assert.equal(st.evidenceUnavailable.terms.includes('公差配合'), true, 'status 顶层透出 evidenceUnavailable');
+    assert.match(after.evidenceUnavailable.note, /放宽|补录|降低/);
+    // 人工 replan：记下放宽决定，并派回 route 重排（不再立刻回到同一停机态）。
+    const beforeVersion = after.baselineVersion;
+    const rp2 = await host.call(host.root, 'replan', { reason: '放宽证据要求：接受手册版次+待复核留痕；公差与轴承题录未命中即写入 unresolved 且不编条文号' });
+    assert.equal(rp2.ok, true, JSON.stringify(rp2).slice(0, 300));
+    const relaxed = host.state();
+    assert.ok(relaxed.evidenceRelaxed && /放宽/.test(relaxed.evidenceRelaxed.reason), '应记录人工放宽决定');
+    assert.notEqual(relaxed.baselineVersion, beforeVersion, 'replan 应递增版本并重排');
+    assert.equal(relaxed.phase, 'solving');
+    assert.equal(relaxed.evidenceUnavailable, undefined);
+    // 放宽决定已记录，下一次 Design 审核启动时 startStep 会把它写入任务包（humanEvidenceWaiver）。
+    assert.equal(relaxed.evidenceRelaxed.at > 0, true);
+    assert.equal(relaxed.active?.identity?.cardId, 'route', 'replan 后先派回 route 重排');
+  } finally { host.cleanup(); }
+});
+
+test('BUG-05 可补的设计缺口仍走自动重排，不被误判为证据不可得', async () => {
+  const host = makeHost({ paramDepth: 'full' });
+  try {
+    seedDesignReturn(host, { auditReturns: 0, gaps: ['驱动接口尺寸尚无依据，请补充关节接口布置说明'], missingSpecialty: false, standards: [] });
+    const st = await host.call(host.root, 'dispatch');
+    const after = host.state();
+    assert.notEqual(after.lastError && String(after.lastError).startsWith('EVIDENCE_UNAVAILABLE'), true, '可补设计缺口不应判为证据不可得');
+    assert.equal(after.evidenceUnavailable, undefined, '不应误记 evidenceUnavailable');
+    assert.equal(after.phase, 'solving', JSON.stringify(st).slice(0, 300));
+    assert.ok(after.active?.identity?.cardId === 'route' || after.pendingRoute, '应自动重排回 route');
+  } finally { host.cleanup(); }
+});

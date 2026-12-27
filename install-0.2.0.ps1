@@ -181,7 +181,9 @@ foreach ($prof in $targets) {
     $pkg = ([System.IO.File]::ReadAllText($ProfilePkg).TrimStart([char]0xFEFF)) | ConvertFrom-Json
     $deps = [ordered]@{}
     foreach ($p in $pkg.dependencies.PSObject.Properties) { $deps[$p.Name] = $p.Value }
-    $deps[$UI_NAME]   = ('file:./node_modules/' + $UI_NAME)
+    $hasMonorepo = $false
+    foreach ($b in $pkg.dsh.profile.bundles) { if ($b -eq 'dsh-sw-and-cad') { $hasMonorepo = $true } }
+    if (-not $hasMonorepo) { $deps[$UI_NAME] = ('file:./node_modules/' + $UI_NAME) }
     # [2026-11-16] Both compaction backends are declared as dependencies so the
     #   preset row resolves by package name. Neither goes into dsh.profile.bundles
     #   (a context may hold only one ctx.compaction; they are preset children).
@@ -194,7 +196,16 @@ foreach ($prof in $targets) {
 
     $bundles = @()
     foreach ($b in $pkg.dsh.profile.bundles) { $bundles += $b }
-    $ordered = @($UI_NAME)   # [problem-2 fix] only the UI plugin bundle
+    # dsh-sw-and-cad already publishes the UI row and engineering preset.
+    # Registering dsh-engineering-ui beside it duplicates both loader entries.
+    $ordered = if ($bundles -contains 'dsh-sw-and-cad') { @() } else { @($UI_NAME) }
+    if ($bundles -contains 'dsh-sw-and-cad' -and $bundles -contains $UI_NAME) {
+        $bundles = @($bundles | Where-Object { $_ -ne $UI_NAME })
+    }
+    if ($hasMonorepo) {
+        $standaloneUi = Join-Path $NodeModules $UI_NAME
+        if (Test-Path $standaloneUi) { Remove-Item -LiteralPath $standaloneUi -Recurse -Force }
+    }
     foreach ($name in $ordered) {
         if ($bundles -notcontains $name) {
             $idx = [array]::IndexOf($bundles, '@deepseek-ai/dsh-web-app')

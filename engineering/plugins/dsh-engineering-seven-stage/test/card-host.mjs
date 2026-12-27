@@ -8,6 +8,8 @@ import {spawnSync} from 'node:child_process';
 const here=dirname(fileURLToPath(import.meta.url));
 const installed=join(homedir(),'.dsh','profiles','desktop','node_modules');
 const pkg=process.argv.includes('--installed') ? join(installed,'dsh-engineering-seven-stage') : join(here,'..');
+const {resolveCardPackageDir}=await import(pathToFileURL(join(pkg,'lib','card-library','card-package.js')));
+if (!resolveCardPackageDir()) { console.log('SKIP card-host: expert card package is not installed'); process.exit(0); }
 const {install}=await import(pathToFileURL(join(pkg,'lib','index.js')));
 const sibling=join(here,'../../dsh-engineering-context-isolation/lib/step-memory.js');
 const {createStepMemory}=await import(pathToFileURL(existsSync(sibling) && !process.argv.includes('--installed') ?

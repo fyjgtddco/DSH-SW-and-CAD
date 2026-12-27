@@ -20,8 +20,10 @@
 """
 import importlib
 import inspect
+import json
 import os
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -54,6 +56,7 @@ def main():
     envs = ("DSH_SW_MONITOR_HOST", "DSH_WEB_URL", "DSH_WEB_URL_ALT",
             "DSH_WEB_PORT")
     saved = {k: os.environ.get(k) for k in envs}
+    saved_state = os.environ.get("DSH_STATE_DIR")
     try:
         import sw_monitor_client as mc
 
@@ -86,8 +89,17 @@ def main():
               o == "http://127.0.0.1:40000", (o, src))
 
         print("\n=== ② 回落必须可识别（不许假装成功）===")
-        o, src = reload_with()
-        check("无任何环境变量时标记 fallback", src == "fallback", (o, src))
+        with tempfile.TemporaryDirectory(prefix="swmon-port-") as td:
+            os.environ["DSH_STATE_DIR"] = td
+            o, src = reload_with()
+            check("无环境变量且无运行时记录时标记 fallback",
+                  src == "fallback", (o, src))
+            os.makedirs(os.path.join(td, ".defense"), exist_ok=True)
+            with open(os.path.join(td, ".defense", "runtime.json"), "w", encoding="utf-8") as fh:
+                json.dump({"host": "127.0.0.1", "port": 57496}, fh)
+            o, src = reload_with()
+            check("读取 DSH .defense/runtime.json", o == "http://127.0.0.1:57496" and
+                  src == "runtime:.defense/runtime.json", (o, src))
 
         print("\n=== ③ 源码不许写死端口做桥调用 ===")
         src_code = inspect.getsource(mc)
@@ -118,6 +130,10 @@ def main():
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+        if saved_state is None:
+            os.environ.pop("DSH_STATE_DIR", None)
+        else:
+            os.environ["DSH_STATE_DIR"] = saved_state
         importlib.reload(sys.modules[__name__].__dict__.get(
             "sw_monitor_client", sw_monitor_client)) if False else None
 

@@ -154,11 +154,12 @@ export function problem(spec) {
         '中心距计算按顺序依赖 z1、z2（单位 1）、V2-H01-003.module（mm），输出一个 mm 中心距。');
       return {...task,rule:spec.rule,source:'标准直齿中心距，须核对已选啮合路线与独立依据'};
     }
+    const count=inputs.length+dependencies.length;
     need(['convert','sum','difference'].includes(spec.rule) && outputs.length === 1 &&
-      inputs.length + dependencies.length === (spec.rule === 'convert' ? 1 : 2) &&
+      (spec.rule==='sum' ? count>=2 : count===(spec.rule==='convert'?1:2)) &&
       [...inputs,...dependencies,...outputs].every(item=>!['text','yes-no'].includes(item.unit)),
       'PROJECT_CALCULATION_RULE_REQUIRED',
-      `programmer 题 ${spec.id} 校验失败：必须在题目对象上显式提交 rule 字段（"convert"|"sum"|"difference"；直齿中心距用 "spurDistance" 并依赖 V2-H01-003.module），当前 rule=${JSON.stringify(spec.rule)}。规则：恰好 1 个输出；convert 取 1 个操作数，sum/difference 取 2 个（inputs 与 dependencies 合计）；操作数与输出都不能是 text/yes-no 单位。若这只是文本/设计结论题，请改用 role:"design"。`);
+      `programmer 题 ${spec.id} 校验失败：必须在题目对象上显式提交 rule 字段（"convert"|"sum"|"difference"；直齿中心距用 "spurDistance" 并依赖 V2-H01-003.module），当前 rule=${JSON.stringify(spec.rule)}，操作数 ${count} 个，输出 ${outputs.length} 个。规则：恰好 1 个输出；convert 取 1 个操作数，sum 取至少 2 个，difference 取 2 个（inputs 与 dependencies 合计）；操作数与输出都不能是 text/yes-no 单位。若这只是文本/设计结论题，请改用 role:"design"。`);
     task.rule = spec.rule;
     task.source = 'DSH arithmetic v1 / ' + spec.rule;
     for (const operand of [...inputs,...dependencies]) measured(1, operand.unit, {unit:outputs[0].unit});
@@ -213,7 +214,7 @@ export function requirements(parameters) {
   return Object.fromEntries([...conditionGroups,'depth'].map(name=>[name,parameters[name]]));
 }
 
-export function routePlan(problems, confirmed) {
+export function routePlan(problems, confirmed, modelUses=new Set()) {
   need(Array.isArray(problems) && problems.length && problems.length <= 40, 'PROJECT_ROUTE_REQUIRED',
     'route/2.1 的 parameters 必须是 {problems:[...]}：problems 为非空数组，最多 40 题。');
   // ══ 【2026-12-25 第二轮 · BUG-11 修复】per-problem 校验聚合：先把每道题的 problem() 校验全部跑完，
@@ -239,7 +240,14 @@ export function routePlan(problems, confirmed) {
     'problems 里至少要有 1 个 role:"design" 的设计取舍题。');
   const index = new Map(plan.map(p => [p.id, p]));
   const inputUnits = new Map(Object.entries(confirmed).map(([name, row]) => [name, row.unit]));
-  // inputs 单位冲突/越界、依赖无效也聚合，避免改完一题又撞下一题。
+  // ══ 【2026-12-26 · 机械臂任务 20261226_175022_BAEE38D7 · BUG-009 修复】一次报全 ═══════════
+  //   旧实现每个阶段都「先抛先停」：字段/依赖 → 未登记依赖 → 未消费结果，前一类不通过后一类根本不跑。
+  //   现场 2.1 连续 9 次 STEP_ROUND_LIMIT，就是修好 A 报 B、修好 B 报 C 的逐项暴露循环。
+  //   现在：一次提交把所有阶段都跑完，收集全部违规项到 errors[]，hint 汇总全部可操作改法；
+  //   error 仍是第一项（兼容既有断言）。case='all' 时全部收集完后统一抛出。
+  const allErrors = [];
+  const pushErrors = list => { if (list.length) allErrors.push(...list); };
+  let undeclaredFirst = null;
   const fieldErrors = [];
   for (const p of plan) {
     for (const f of p.inputs) {
@@ -248,27 +256,25 @@ export function routePlan(problems, confirmed) {
           `inputs 字段 ${f.key} 的单位 ${f.unit} 与已确认输入/其他题同名输入的单位 ${inputUnits.get(f.key)} 冲突，请统一单位或改用不同的 key。`);
         if (Object.hasOwn(confirmed, f.key)) measured(confirmed[f.key].value, confirmed[f.key].unit, f);
         inputUnits.set(f.key, f.unit);
-      } catch (e) { fieldErrors.push({error:String(e.message),...(e.hint ? {hint:String(e.hint)} : {})}); }
+      } catch (e) { fieldErrors.push({error:String(e.message),...(e.hint ? {hint:String(e.hint)} : {}),category:'field'}); }
     }
     for (const d of p.dependencies) {
       try {
         need(index.get(d.cardId)?.outputs.some(out => out.key === d.field && out.unit === d.unit),
           'PROJECT_DEPENDENCY_INVALID: ' + p.id + ' / ' + d.cardId + '.' + d.field,
           `题目 ${p.id} 的依赖 ${d.cardId}.${d.field}（单位 ${d.unit}）无效：dependencies 只能引用本次 problems 中【其他题】已在 outputs 声明的字段和单位。已确认输入（baseline.inputs / confirmedInputs）会由插件自动注入，不需要也不能写成依赖；请核对 cardId 是否为本次编排里的题目 id，或补上对应输出字段。可用题目与输出：${[...index.values()].filter(t => t.id !== p.id).map(t => t.id + '=[' + t.outputs.map(o => o.key + ':' + o.unit).join(', ') + ']').join('；') || '无'}。`);
-      } catch (e) { fieldErrors.push({error:String(e.message),...(e.hint ? {hint:String(e.hint)} : {})}); }
+      } catch (e) { fieldErrors.push({error:String(e.message),...(e.hint ? {hint:String(e.hint)} : {}),category:'field'}); }
     }
   }
-  if (fieldErrors.length) {
-    const first = fieldErrors[0];
-    const e = Error(first.error);
-    if (first.hint) e.hint = first.hint;
-    if (fieldErrors.length > 1) {
-      e.hint = (first.hint ? first.hint + ' ' : '') + '本次共 ' + fieldErrors.length + ' 项字段/依赖问题，请一次全部改完：'
-        + fieldErrors.map(x => x.error + (x.hint ? ' → ' + x.hint : '')).join('；');
-    }
-    e.errors = fieldErrors;
-    throw e;
+  // V5-C01-008 数值边界必须有几何输入，题序排列正确也无法从关节数推出长度。
+  const workspace=index.get('V5-C01-008');
+  const length=f=>['mm','cm','m','in'].includes(f.unit);
+  if(workspace?.outputs.some(f=>length(f)&&/radius|reach|workspace|range|span/i.test(f.key))&&
+    ![...workspace.inputs,...workspace.dependencies].some(length)){
+    fieldErrors.push({error:'PROJECT_WORKSPACE_GEOMETRY_REQUIRED: '+workspace.id,category:'field',
+      hint:'在工作空间题之前给出初选连杆几何、工具偏距和轴限位，用 dependencies 绑定长度来源。带载另接载荷及后续力矩刚度复核。勿反向引用依赖工作空间的定稿件。'});
   }
+  pushErrors(fieldErrors);
   // ══ 【2026-12-20 · BUG-002 修复】编排文本声明了前置、dependencies 却没有登记 ══════
   // 现场（task 20261220_154814_2FFA2504 route v1）：
   //   trajectoryDesign 的 problem/method 明写「消费 armConfig 的 configType 与 dof 作为几何前提」，
@@ -282,13 +288,19 @@ export function routePlan(problems, confirmed) {
   const consumption = '(?:消费|依赖|读取|取自|来自|引用|调用|继承|依据|输入|输出|字段|参数|使用|采用|对照|结合)';
   const pronoun = '(?:的|所给|给出的|提供的|产出|输出|选定|确定|已给)';
   const proseCheck = (prose, other, outKey = null) => {
+    if(!prose.includes(other.id)&&(!outKey||!prose.includes(outKey)))return false;
     const id = other.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const idPattern = new RegExp(
       `${consumption}[^\\n]{0,24}?([^A-Za-z0-9_-])${id}([^A-Za-z0-9_-])` + `|` +
       `[\`"'「『（(]${id}[\`"'」』）)]` + `|` +
       `([^A-Za-z0-9_-])${id}[\\s]?${pronoun}`
     );
-    if (idPattern.test(prose)) return true;
+    // “速度上限由 B 单独输出”只说明分工。移除这一次提及，其余消费声明和字段引用照常检查。
+    const references=prose.replace(new RegExp('由\\s*'+id+'\\s*(?:另行|单独|独立)(?:输出|计算|校核|处理|给出|出)(?=[，。；、\\s]|$)','g'),'');
+    // “不得替代 B 的校核”划定责任范围，“作为…的来源”说明输出去向。
+    const inputs=references.replace(new RegExp('(?:不得|不能|不可|并非|不)(?:代替|替代)\\s*'+id+'(?=的|所做|[，。；、\\s]|$)','g'),'')
+      .replace(/(?:作为[^，。；\n]{1,120}的(?:上游取值)?来源|供\s*[A-Za-z][\w-]*(?:\s*(?:与|和|、)\s*[A-Za-z][\w-]*)*\s*的[^，。；\n]{1,22}校核)/g,clause=>/(?:读取|取自|依据|依赖|输入|使用|消费|来自|引用|调用|[.．])/.test(clause)?clause:'');
+    if (idPattern.test(inputs)) return true;
     if (!outKey) return false;
     const key = outKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const fieldPattern = new RegExp(
@@ -296,7 +308,7 @@ export function routePlan(problems, confirmed) {
       `[\`"']${key}[\`"']` + `|` +
       `${id}[\\.．]${key}`
     );
-    return fieldPattern.test(prose);
+    return fieldPattern.test(inputs)||new RegExp(id+'[.．]'+key).test(prose);
   };
   // 声明消费未登记依赖：聚合全部命中项，避免改一条又撞下一条。
   const undeclaredErrors = [];
@@ -324,19 +336,80 @@ export function routePlan(problems, confirmed) {
     }
   }
   if (undeclaredErrors.length) {
-    const e = Error(undeclaredErrors[0]);
-    if (undeclaredErrors.length > 1) e.hint = `本次共 ${undeclaredErrors.length} 处文本声明消费但未登记依赖，请一次全部补登记：${undeclaredErrors.join('；')}`;
-    e.errors = undeclaredErrors.map(x => ({error:x}));
-    throw e;
+    // 【2026-12-26 · 机械臂任务 BUG-006/009】每条未登记依赖附上可直接照抄的 dependencies 条目形状。
+    const withShape = undeclaredErrors.map(x => {
+      const m = /^PROJECT_DEPENDENCY_UNDECLARED: (\S+) 文本声明消费 (\S+?)(?: 的输出字段 (\S+?))?，/.exec(x);
+      if (!m) return {error:x, category:'dependency'};
+      const [, owner, otherId, field] = m;
+      const other = index.get(otherId);
+      // 明确到字段时只补该字段；只提到题号时补该题全部输出。
+      const outs = field ? [field] : (other?.outputs ?? []).map(o => o.key);
+      const shapes = outs.map(k => {
+        const out = other?.outputs.find(o => o.key === k);
+        return `{cardId:"${otherId}",field:"${k}",unit:"${out?.unit ?? '<单位>'}"}`;
+      });
+      return {error:x, category:'dependency',
+        fix: `请在 ${owner}.dependencies 补登记：${shapes.join('、')}`,
+        patch: {id: owner, dependencies: outs.map(k => {
+          const out = other?.outputs.find(o => o.key === k);
+          return {cardId: otherId, field: k, unit: out?.unit ?? '<单位>'};
+        })}};
+    });
+    undeclaredFirst = withShape[0];
+    pushErrors(withShape);
   }
   // 无下游的结果题：聚合全部未被依赖的计算/比较题，而不是只报第一道。
-  const unused = plan.filter(task=>task.role !== 'design' && !plan.some(item=>item.dependencies.some(dep=>dep.cardId===task.id)));
+  // 只有紧接着执行 modelPlan 完整校验的建模路线才可提供直接消费的输出。
+  const unused = plan.filter(task=>task.role !== 'design' && !plan.some(item=>item.dependencies.some(dep=>dep.cardId===task.id))
+    && !task.outputs.some(out=>modelUses.has(task.id+'.'+out.key)));
   if (unused.length) {
-    const e = Error('PROJECT_UNUSED_RESULT: '+unused[0].id);
-    e.hint = (unused.length === 1
-      ? `题目 ${unused[0].id}（role=${unused[0].role}）的结果没有任何下游题依赖：请让某个下游题在 dependencies 里登记它，或去掉这道多余的题。`
-      : `本次共有 ${unused.length} 道计算/比较题的结果没有被任何下游题依赖：${unused.map(t=>t.id+'（role='+t.role+'）').join('、')}。请让下游题在 dependencies 里登记它们，或去掉多余的题。`);
-    e.errors = unused.map(t => ({error:'PROJECT_UNUSED_RESULT: '+t.id}));
+    // ══ 【2026-12-26 · BUG-09 修复】不再只说“没人用”，给出未消费输出、可挂靠的候选下游题与补法 ══
+    const tail=t=>String(typeof t==='string' ? t : (t?.id??'')).split(/[_-]/).filter(x=>x.length>=3).pop()??'';
+    const tokens=t=>new Set([t.id,...t.outputs.map(o=>o?.key),String(t.problem??''),String(t.method??'')]
+      .flatMap(x=>String(x??'').split(/[\s，。；、,.;:()（）]+/)).flatMap(x=>x.split(/[_-]/)).filter(x=>x&&x.length>=3));
+    const candidatesFor=t=>{
+      const mine=tokens(t);
+      // 上游题再消费本题会成环，不能建议为下游。
+      const upstream=new Set([t.id]);
+      for(const id of upstream)for(const d of index.get(id)?.dependencies??[])upstream.add(d.cardId);
+      return plan.filter(o=>!upstream.has(o.id) && (!unused.includes(o)||plan.indexOf(o)>plan.indexOf(t))).map(o=>{
+        const theirs=tokens(o); let shared=0;
+        for(const x of mine) if(theirs.has(x)) shared++;
+        return {id:o.id,role:o.role,shared};
+      }).sort((a,b)=>b.shared-a.shared || (tail(a.id).length-tail(b.id).length)).slice(0,5);
+    };
+    const lines=unused.map(t=>{
+      const outs=t.outputs.map(o=>`${o.key}:${o.unit}`).join(', ');
+      const cands=candidatesFor(t);
+      const first=cands[0];
+      return `· ${t.id}（role=${t.role}）未消费输出：${outs}（或去掉这道多余题）。`+
+        (cands.length
+          ? `候选下游：${cands.map(c=>`${c.id}${c.shared?`[共享词×${c.shared}]`:''}`).join('、')}；`+
+            `核实确实使用该结果并满足算术规则后，可在 ${first.id} 的 dependencies 补登记 {cardId:"${t.id}",field:"${t.outputs[0]?.key??'<输出字段>'}",unit:"${t.outputs[0]?.unit??'<单位>'}"}`+
+            (t.outputs.length>1?`（该题还输出 ${t.outputs.slice(1).map(o=>o.key).join('、')}，按需一并登记）`:'')+'。'
+          : '当前无可直接连接的下游。核实该结果是否用于 modelChecks，或删去多余题目。');
+    });
+    const unusedHint=`${unused.length===1?'题目 '+unused[0].id:`本次共有 ${unused.length} 道计算/比较题`}的结果没有任何下游题依赖：\n`+
+      lines.join('\n')+
+      (unused.length>1?`\n以上 ${unused.length} 道请一次全部改完：为每道补下游 dependencies（或在 modelChecks 里引用其输出），或删掉多余题。`:'');
+    pushErrors(unused.map(t => ({error:'PROJECT_UNUSED_RESULT: '+t.id,category:'unused',
+      unusedOutputs:t.outputs.map(o=>({key:o.key,unit:o.unit})),candidateDownstream:candidatesFor(t)})));
+    allErrors.unusedHint = unusedHint;
+    allErrors.unusedFirst = 'PROJECT_UNUSED_RESULT: '+unused[0].id;
+  }
+  if (allErrors.length) {
+    // 一次报全：error 保持第一项的错误码（字段/依赖 → 未登记依赖 → 未消费结果），
+    // hint 汇总所有阶段的全部违规项与可操作改法，errors 带全部结构化条目。
+    const first = allErrors[0];
+    const e = Error(first.error ?? String(first));
+    const hints = [];
+    if (fieldErrors.length) hints.push('字段/依赖问题：' + fieldErrors.map(x => (x.error ?? '') + (x.hint ? ' → ' + x.hint : '')).join('；'));
+    if (undeclaredErrors.length) hints.push(`文本声明消费但未登记依赖（${undeclaredErrors.length} 处）：` + allErrors.filter(x => x.category === 'dependency').map(x => `${x.error}${x.fix ? ' → ' + x.fix : ''}`).join('；'));
+    if (allErrors.unusedHint) hints.push(allErrors.unusedHint);
+    e.hint = hints.join('\n');
+    if (first.hint) e.hint = first.hint + (e.hint ? '\n' + e.hint : '');
+    e.errors = allErrors.slice();
+    if (allErrors.unusedHint) e.unusedHint = allErrors.unusedHint;
     throw e;
   }
   return plan;
@@ -358,7 +431,11 @@ export function verifyResult(task, active, data) {
     data.basis=[task.source,...data.basis];
     return;
   }
-  const [first,second]=operands.slice(0,2).map(item=>measured(item.value,item.unit,{unit:output.unit}));
+  // 补充资料可以随包附带，求和只取计划登记的操作数。
+  const count=task.rule==='sum'?task.inputs.length+task.dependencies.length:2;
+  if(task.rule==='sum')need(count>=2&&operands.length>=count,'PROJECT_CALCULATION_RULE_REQUIRED');
+  const values=operands.slice(0,count).map(item=>measured(item.value,item.unit,{key:output.key,unit:output.unit}));
+  const [first,second]=values;
   let expected;
   if (task.role === 'analyst' || task.rule==='compare') {
     expected=second-first;
@@ -369,7 +446,7 @@ export function verifyResult(task, active, data) {
       data.sensitivity={value:expected/change,unit:output.unit+'/'+operands[2].unit};
     }
   } else {
-    expected=task.rule==='convert' ? first : task.rule==='sum' ? first+second : first-second;
+    expected=task.rule==='convert' ? first : task.rule==='sum' ? values.reduce((sum,v)=>sum+v,0) : first-second;
     data.basis=[task.source,...data.basis];
   }
   const submitted=data.parameters[output.key].value;

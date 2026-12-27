@@ -368,7 +368,7 @@ export function install(ctx, config, createUserMessage) {
   ctx.on('agent/turn-stopping', ({agent}) => experts.afterTurn(agent));
   // 【2026-12-20 · BUG-001 修复】记录子代理状态：回合被中断/异常后宿主会置 idle/error，
   //   若状态机仍停在 solving，dispatch/status 据此自动唤醒同一 worker 续跑。
-  ctx.on('agent/status', payload => experts.noteStatus?.(payload));
+  ctx.on('agent/status', payload => experts.onAgentStatus?.(payload));
   // 【2026-12-23 · BUG-006 修复】记录子代理回合失败码（EMPTY_RESPONSE 等）。宿主在回合因异常结束时
   //   不会触发 agent/turn-stopping，只发 agent/error 并把状态置 idle；不订阅它就识别不出空响应，
   //   插件会对同一坏会话反复唤醒直到上限。

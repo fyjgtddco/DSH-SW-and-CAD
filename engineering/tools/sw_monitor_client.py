@@ -152,6 +152,19 @@ def _origin():
     p = (os.environ.get(ENV_PORT) or "").strip()
     if p.isdigit():
         return "http://127.0.0.1:%s" % p, "env:" + ENV_PORT
+    # DSH writes the live host endpoint here during plugin startup.  CLI jobs
+    # do not inherit the GUI environment, so without this read they fall back
+    # to the historical 19387 port and make a healthy host look unavailable.
+    try:
+        runtime = os.path.join(_state_dir(), ".defense", "runtime.json")
+        with open(runtime, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh) or {}
+        host = str(data.get("host") or "127.0.0.1").strip()
+        port = int(data.get("port"))
+        if 1 <= port <= 65535 and host:
+            return "http://%s:%d" % (host, port), "runtime:.defense/runtime.json"
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        pass
     return "http://127.0.0.1:%s" % FALLBACK_PORTS[0], "fallback"
 
 

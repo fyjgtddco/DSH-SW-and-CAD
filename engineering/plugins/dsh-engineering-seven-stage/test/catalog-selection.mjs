@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import {catalog,decide,scopePlan,fullCard} from '../lib/card-library/catalog.js';
+const {resolveCardPackageDir}=await import('../lib/card-library/card-package.js');
+if (!resolveCardPackageDir()) { console.log('SKIP catalog-selection: expert card package is not installed'); process.exit(0); }
+const {catalog,decide,scopePlan,fullCard}=await import('../lib/card-library/catalog.js');
 const input=text=>({requirement:{text},inputs:{},profile:[],expandCards:true,scopeFirst:true});
 const select=text=>{
   const plan=decide(input(text));

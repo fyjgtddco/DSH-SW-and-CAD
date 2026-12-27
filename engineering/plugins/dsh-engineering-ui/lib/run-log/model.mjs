@@ -89,6 +89,25 @@ function projection(view, at) {
     question:id(view.question?.id) ? {id:id(view.question.id)} : null};
 }
 
+// 旧任务保留原始四项身份。面板和日志仅投影显示编号。
+export function workflowStep(s){
+  const a=s.active?.identity??s.pendingClose?.identity;
+  const id=a?.cardId;
+  if(s.phase==='approved')return null;
+  if(s.phase==='final_review'||s.question?.kind==='final')return s.schema==='dsh-expert-cards@1'&&s.analysisKind!=='project'?'4.1':'4.2';
+  if(id==='baseline'||s.phase==='startup_review'||!s.startupApproval&&!id&&!s.pendingRoute&&(s.question||s.flowVersion===3))return '1.1';
+  if(['route','route-options','route-screen'].includes(id)||s.pendingRoute||s.waitingForBranch)return '2.1';
+  if(id==='final-review'||s.phase==='independent_review'||s.independentReview?.parameters?.verdict==='return')return '4.1';
+  if(id==='dsh-design-audit'||s.designAudit?.parameters?.verdict==='return')return '2.4';
+  if(!id&&s.phase==='closing'&&s.designAudit?.parameters?.verdict==='pass'&&!s.executionPlan)return '2.5';
+  const packet=s.active?.packet;
+  const target=id==='dsh-math'?packet?.target:id==='dsh-coding'?packet?.latest?.cardId:id??s.enterprisePending?.id;
+  const n=s.cards?.findIndex(c=>c.id===target);
+  if(n>=0)return '3.'+(n+1);
+  if(s.flowVersion!==3&&id==='dsh-math'&&/^2\.\d+$/.test(a.stepId))return '3.'+(Number(a.stepId.slice(2))-1);
+  return stepId(a?.stepId);
+}
+
 function projectState(s, spec, receipt) {
   const steps = Array.isArray(spec) ? spec : list(spec?.steps);
   const specMatches = steps.length > 0 && (Array.isArray(spec) || s.specHash === spec.sha256);
@@ -100,8 +119,7 @@ function projectState(s, spec, receipt) {
     return {role, id:id(j.id), step:stepId(j.step), kind:clean(j.kind, 40)};
   });
   const k = s.jobs?.knowledge, order = k?.searchOrder;
-  const step = stepId(s.active?.identity?.stepId ?? s.pendingClose?.identity?.stepId) ??
-    (['independent_review','final_review'].includes(s.phase) ? '3.1' : null) ??
+  const step = workflowStep(s) ??
     (specMatches ? stepId(steps[s.cursor]?.id) : null) ??
     jobs.find(job => job.step)?.step ?? (compatible ? receipt.step : null);
   const currentReceipt = compatible && receipt.step === step;
@@ -117,8 +135,9 @@ function projectState(s, spec, receipt) {
   else if (s.active?.worker) waitingOn = LABELS[s.active.role] ?? LABELS.worker;
   const cards = Array.isArray(s.cards) ? s.cards : null;
   return {taskId:s.taskId, phase:clean(s.phase, 48), step, done:cards
-    ? cards.filter(c => c?.id && Object.hasOwn(obj(s.results),c.id)).length
+    ? cards.filter(c => c?.id && c.id!==s.pendingClose?.identity?.cardId && Object.hasOwn(obj(s.results),c.id)).length
     : Array.isArray(s.records) ? s.records.length : null,
+    ...(s.rounds?{rounds:{used:s.rounds.used,limit:s.rounds.limit}}:{}),
     total:cards ? cards.length : specMatches ? steps.length : sameTask ? receipt.total : null, revision,
     waitingOn:currentReceipt && receipt.waitingOn ? receipt.waitingOn : waitingOn,
     waitReason:clean(s.waitReason ?? s.lastError), changedAt:currentReceipt ? receipt.changedAt : null,

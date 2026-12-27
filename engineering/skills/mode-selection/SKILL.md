@@ -201,7 +201,7 @@ python "<工程模式根目录>\tools\workflow_gate.py" provide_context "<用户
 ### 第 3.6 步：工程分析、独立复核与人工批准
 
 1. 主对话直接调用 `engineering_analysis_step(taskId="<task_id>", action="start")`。可在 `dataJson` 写 `requirementMessageId` 和 `depth`。需要锁定较早的需求消息时，先用 `messages` 获取真人消息 ID。
-2. 2.1 先按需求召回候选卡，只澄清决定路线的用途、工况和范围。主对话用 `status` 查看拟定基线和问题，展示功能、边界、实际工况、验收标准与交付深度后，将 `question.items` 的 ID、题面和选项原样交给 `ask_user_question`。用 `capture` 的 `dataJson={"messageId":"<宿主答复消息 ID>"}` 回填。禁止向用户索取设计值。
+2. 1.1 确认用途、工况、约束与验收目标。主对话用 `status` 查看拟定基线和问题，展示功能、边界、实际工况、验收标准与交付深度后，将 `question.items` 的 ID、题面和选项原样交给 `ask_user_question`。收到真人答复后直接 `capture`，按原题号匹配宿主回执。旧版或未匹配时传 `dataJson={"messageId":"<宿主答复消息 ID>"}`。禁止向用户索取设计值。
 3. 基线确认后，总控按选定专家卡编排任务和依赖，AI 负责设计参数的推导、计算、校核和归档。Design 选后按相关性、完整性、必要性、专业性和组合合理性复核。缺专卡时先查本地库，再通过 `search_standards` 查国家标准全文公开系统。题录不能当条文，缺证要退回。Math 推导数值与比较，Design 复核结果，Coding 在上游尺寸齐备后编写受限 SW 工序。子代理用 `support` 申请补充前置题，总控重新校验编排。当前步骤存档完成并关闭后才派下一题。用 `record` 查当前记录，也可传 `{"history":true}` 列出存档编号，再按 `archiveId` 查看原记录。
 4. 设计提交 CAD 规格和房间草案后，插件向系统工程师派发独立复核。复核退回时，依据具体问题用 `retry_cards`，在 `dataJson.cardIds` 填入退回的问题编号。复核通过时，主对话展示复核结论与规格，再通过宿主提问收取人工批准。修改已确认的后续现场输入用 `revise`，受影响问题及其下游需重算。
 5. `phase=approved` 后，主对话运行 `python "<根>\\tools\\mode2_flow.py" register-design`。进度用 `python "<根>\\tools\\workflow_gate.py" seven-status` 查看。
@@ -304,11 +304,12 @@ python "<工程模式根目录>\tools\workflow_gate.py" select <A|B|C>,<D|E>
 
 | 阶段 | 内容 | 完成判据 |
 |---|---|---|
-| 1 · 开工审核 | 总控分层查漏，真人确认需求基线 | `startupApproval` 已登记 |
-| 2 · 按依赖求解 | Design 查漏和选型，Math 计算与比较 | 每个问题的结果和计算记录已存档 |
-| 3 · 已选专家卡 | 按依赖使用卡片，Coding 用已归档的尺寸编写初版工序 | 工序已归档，异形件注明未完成特征 |
-| 4 · 独立复核及人工批准 | Systems 系统工程师按冻结基线复核功能、性能、风险和接口。人工批准通过复核的版本 | `phase=approved` |
+| 1 · 设计需求确认 | 总控分层查漏，真人确认需求基线 | `startupApproval` 已登记 |
+| 2 · 专家卡选择与方案审核 | 2.1 总控检索选卡，2.2 基础原则，2.3 按需设计，2.4 Design 五项审核，2.5 核定总控计划 | 审核通过、回执结算、依赖和顺序一致 |
+| 3 · 机械设计与计算 | Design 设计、Math 计算与比较、Coding 编写初版工序，按依赖补算及 CAD 汇总 | 各题结果和计算记录已存档 |
+| 4 · 独立复核与人工批准 | Systems 系统工程师按冻结基线复核功能、性能、风险和接口。人工批准通过复核的版本 | `phase=approved` |
 
+- 每小步每岗位尽量一次提交。prepare 可合并检索、读卡和查标准。查询、拒收与提交合计上限三次。收到 STEP_ROUND_LIMIT 时停止，主对话有具体修正后用 replan({reason}) 开新版本。
 - 每个问题须给出 `parameters` / `checks`（逐项 `passed:true` + 证据）/
   `calculations` / `basis` / `unresolved:[]`，缺一即 `EXPERT_EVIDENCE_OR_UNRESOLVED`；
 - 插件自动追加建模规格整理题，产出 `cadSpec` 和 `rooms`

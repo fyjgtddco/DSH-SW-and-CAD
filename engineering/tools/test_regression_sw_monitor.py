@@ -91,6 +91,8 @@ class StubBridge(BaseHTTPRequestHandler):
             elif op == "verify-task":
                 out = {"ok": True, "passed": True, "status": "passed",
                        "checks": {}, "blockers": []}
+            elif op == "page-status":
+                out = {"ok": True, "dirty_pages": [], "revision": 0}
             else:
                 out = {"ok": True, "state": "reserved"}
         data = json.dumps(out, ensure_ascii=False).encode("utf-8")
@@ -148,6 +150,13 @@ def main():
     old_port = os.environ.get("DSH_SW_MONITOR_HOST")
     try:
         os.environ["DSH_STATE_DIR"] = tmp
+        # mode_gate 在模块导入时缓存 STATE_DIR。测试前半段为检查旧锁而
+        # 提前导入了它，切换临时状态目录后必须清缓存并重载，否则 attach
+        # 的 plan 会读到安装副本而不是本用例的 workflow_state。
+        import importlib
+        import _store
+        _store.reset_cache()
+        importlib.reload(mg)
         # 确保没有配置文件
         cfg = os.path.join(tmp, "sw_monitor.json")
         check("测试起点没有 sw_monitor.json", not os.path.exists(cfg))
@@ -175,12 +184,33 @@ def main():
             json.dump({"enabled": True, "url": "http://127.0.0.1:18779",
                        "tokenFile": os.path.join(tmp, "host.token")}, f)
 
-        import importlib
         import sw_monitor_client as mc
         importlib.reload(mc)
         check("接入后 enabled() 为真", mc.enabled() is True)
 
         importlib.reload(mg)
+        # attach 在 select 之后执行时，必须补登记已有编制，否则后续 board
+        # 只会得到 TASK_UNKNOWN。
+        work_dir = os.path.join(tmp, "task")
+        os.makedirs(work_dir, exist_ok=True)
+        with open(os.path.join(tmp, "workflow_state.json"), "w", encoding="utf-8") as f:
+            json.dump({"task_id": "T", "work_dir": work_dir}, f)
+        old_work_dir, old_task_of = mg._default_work_dir, mc.task_of
+        mg._default_work_dir = lambda: work_dir
+        mc.task_of = lambda: "T"
+        try:
+            provisional = mg.cmd_sw_monitor_plan()
+            check("无房间草案时先登记 provisional 任务，避免 TASK_UNKNOWN",
+                  provisional.get("ok") is True and provisional.get("provisional") is True,
+                  provisional)
+            with open(os.path.join(work_dir, "mode2_plan.json"), "w", encoding="utf-8") as f:
+                json.dump({"subagent_plan": {"rooms": [{"name": "传动", "type": "model", "parts": ["臂段"]}]}}, f)
+            attached = mg.cmd_sw_monitor_attach(drained=True)
+        finally:
+            mg._default_work_dir, mc.task_of = old_work_dir, old_task_of
+        check("attach 后补登记监控器编制", (attached.get("monitor_plan") or {}).get("ok") is True,
+              attached)
+
         # 通过 sw_bridge 的取锁函数走一遍（它就是真实入口）
         import sw_bridge as sb
         importlib.reload(sb)

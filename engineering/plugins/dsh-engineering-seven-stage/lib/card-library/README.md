@@ -24,3 +24,7 @@
 在有重新分类版卡包的插件目录运行 `node tools/select-cards.mjs --out 选卡.json "输入一" "输入二"`。只执行 scopePlan、decide 和两层召回，不调用模型、不补用户条件、不修改任务，输出文件须为新路径。selected 为当前能派的设计决定，missing 为应问的范围，reviewTopics 为后续专项核对。layers.candidates 是剔除已处理项后的检索命中量，包含不可执行的线索，按层列前十。未完成设计或签核。运行 `node test/catalog-selection.mjs` 检查选排规则。
 
 专业场景由 fields.js 提供范围问题和检索词，不直接授予卡号。coverage 只描述初选。specialtyChecks 的每个 subject 都要用 search_cards 检索该词或 terms 中的词，可合批。parameters.specialtyReviews 每项提交 subject、problemId 和不少于十二字的 reason，关联已审读的补卡或包含对应检索词的自编设计题。没有合适专卡时另填 noMatchReason。校验只能检查记录和对应关系，实际工程适用性仍须独立核实。
+
+`decide()` 现在额外返回 `selectionOptimization`，它对规则选中的卡保留强制约束，并给出可选卡的覆盖、成本、证据和风险排序。该结果是建议和审计数据，不会绕过真人范围确认、Design 审核或 `cardReview`。已启动任务可由主对话调用 `schedule_preview` 只读生成依赖、角色和资源冲突约束下的并行波次。它不会派发 Worker，也不会改变当前串行状态。
+
+需要实际并行时，在 `start` 的 `dataJson` 传 `parallel:true`，可选 `maxConcurrency`（1–8）。范围、路由和选卡审核完成后，插件按依赖与读写资源冲突分波派发 Worker。每个 Worker 只投影自己的任务上下文，提交先写入隔离槽，再做基线版本和写集冲突校验，最后原子提交并进入 closing。主对话的 `status` 或 `dispatch` 会结算 closing，已提交任务不再占用并发槽。并行状态、活动 Worker、closing 和提交版本会在 compact status 的 `parallel` 字段中返回。

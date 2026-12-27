@@ -5578,7 +5578,15 @@ def cmd_sw_monitor_attach(drained=False, recover=False, reason="", dirty_rev=Non
     except Exception as e:
         return _monitor_error(e)
     _refresh_sw_lock_mirror()
-    return {"ok": True, "monitor": out,
+    # select 可能早于 attach 执行。若当时监控器不可用，select 的 plan
+    # 只会记录失败，任务会一直处于 TASK_UNKNOWN。接管成功后补做一次
+    # 幂等登记，缺少房间草案时仍保持 attach 成功。
+    monitor_plan = None
+    try:
+        monitor_plan = cmd_sw_monitor_plan()
+    except Exception as e:
+        monitor_plan = {"ok": False, "error": repr(e)}
+    return {"ok": True, "monitor": out, "monitor_plan": monitor_plan,
             "hint": ("监控器已接管 SW 使用权。drained=%s"
                      % bool(drained))}
 
@@ -5634,8 +5642,16 @@ def cmd_sw_monitor_plan(rooms_json=None):
         except Exception:
             rooms = None
     if not rooms:
-        return {"ok": False, "error": "没有可登记的编制：请先让七阶段插件交出房间草案，"
-                                      "再由真实根会话执行 mode2_flow.py register-design"}
+        # Bind the task now, even when the approved room draft is not ready.
+        # The next real plan call replaces this provisional empty room set.
+        try:
+            out = client.call("plan", {"task": task, "root": wd,
+                                       "simulation_required": False,
+                                       "rooms": [], "provisional": True})
+        except Exception as e:
+            return _monitor_error(e)
+        return {"ok": True, "provisional": True, "plan": out, "task": task,
+                "hint": "任务已登记，等待七阶段插件交出真实房间编制后再次 plan。"}
     try:
         out = client.call("plan", {"task": task, "root": wd,
                                    "simulation_required": False,

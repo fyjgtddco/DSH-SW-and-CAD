@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {catalog,decide,fullCard,recall,baselineProfile,connections} from '../lib/card-library/catalog.js';
-import {bindParameters,bindPlan,proposals,examine,assertComplete,taskMaterial} from '../lib/card-library/routing.js';
-import {measured,spurGeometry,verifyResult,routePlan} from '../lib/project-plan.js';
+const {resolveCardPackageDir}=await import('../lib/card-library/card-package.js');
+if (!resolveCardPackageDir()) { console.log('SKIP card-routing: expert card package is not installed'); process.exit(0); }
+const {catalog,decide,fullCard,recall,baselineProfile,connections}=await import('../lib/card-library/catalog.js');
+const {bindParameters,bindPlan,proposals,examine,assertComplete,taskMaterial}=await import('../lib/card-library/routing.js');
+const {measured,spurGeometry,verifyResult,routePlan}=await import('../lib/project-plan.js');
 
 const sample=JSON.parse(readFileSync(new URL('./shaft-hub.json',import.meta.url),'utf8'));
 assert.equal(sample.testOnly,true);

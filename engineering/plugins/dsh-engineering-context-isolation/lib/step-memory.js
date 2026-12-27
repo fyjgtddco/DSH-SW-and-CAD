@@ -55,7 +55,20 @@ function identity(value) {
   return result;
 }
 
-function dependencies(values, key) {
+function declaredDependencyVersions(packet) {
+  try {
+    const parsed = JSON.parse(packet);
+    const rows = Array.isArray(parsed?.dependencyArchives) ? parsed.dependencyArchives : [];
+    return new Map(rows
+      .filter(row => typeof row?.cardId === 'string' && typeof row?.field === 'string' &&
+        typeof row?.computedAtVersion === 'string')
+      .map(row => [`${row.cardId}.${row.field}`, row.computedAtVersion]));
+  } catch {
+    return new Map();
+  }
+}
+
+function dependencies(values, key, declaredVersions = new Map()) {
   if (!Array.isArray(values)) throw new Error('STEP_DEPENDENCIES_INVALID');
   return values.map(value => {
     if (typeof value?.name !== 'string' || !value.name.trim() ||
@@ -63,7 +76,10 @@ function dependencies(values, key) {
         typeof value.unit !== 'string' ||
         !['human-confirmed', 'reviewed'].includes(value.status)) throw new Error('STEP_DEPENDENCY_UNCONFIRMED');
     const source = identity(value.source);
-    if (source.taskId !== key.taskId || source.baselineVersion !== key.baselineVersion) {
+    const archivedVersion = declaredVersions.get(value.name);
+    const sameBaseline = source.baselineVersion === key.baselineVersion;
+    const declaredArchived = archivedVersion === source.baselineVersion;
+    if (source.taskId !== key.taskId || (!sameBaseline && !declaredArchived)) {
       throw new Error('STEP_DEPENDENCY_VERSION_MISMATCH');
     }
     return { name: value.name, value: value.value, unit: value.unit, source, status: value.status };
@@ -144,10 +160,12 @@ export function createStepMemory(ctx) {
         throw new Error('STEP_ENVELOPE_INVALID');
       }
       const isolated = envelope.isolated === true;
+      const dependencyArchives = declaredDependencyVersions(envelope.packet);
       const step = { identity: key, phase: 'active', base: envelope.base,
         ...(isolated ? { isolated, tools: [TOOL] } :
           Array.isArray(envelope.tools) ? {tools: [TOOL, ...['web_search'].filter(name => envelope.tools.includes(name))]} : {}),
-        packet: envelope.packet, dependencies: dependencies(envelope.dependencies, key),
+        packet: envelope.packet, dependencyArchives: [...dependencyArchives],
+        dependencies: dependencies(envelope.dependencies, key, dependencyArchives),
         floor: agent.session.snapshotEvents().at(-1)?.seq ?? -1,
         executionId: randomUUID(), admitted: [], outputs: [], calls: {}, inFlight: false };
       save(item, step);
@@ -158,7 +176,8 @@ export function createStepMemory(ctx) {
       const step = item.state.stepMemory;
       if (step.inFlight) throw new Error('STEP_REQUEST_IN_FLIGHT');
       const merged = new Map(step.dependencies.map(value => [value.name, value]));
-      for (const value of dependencies(values, step.identity)) merged.set(value.name, value);
+      const declaredVersions = new Map(step.dependencyArchives ?? []);
+      for (const value of dependencies(values, step.identity, declaredVersions)) merged.set(value.name, value);
       const mergedDeps = [...merged.values()];
       // ══ 【2026-12-18 · BUG-01 修复】supply 后让任务包里的 confirmedInputs 同步更新 ══
       // 现场：capture 已把真人答案写入 dependencies（journal 可查），但 worker 冷恢复后

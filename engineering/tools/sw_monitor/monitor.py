@@ -502,7 +502,11 @@ class Coordinator:
         root = inside(self.workspace, d.get("root"))
         need(root.is_dir(), "WORK_DIR_REQUIRED")
         data = d.get("rooms")
-        need(isinstance(data, list) and 0 < len(data) <= 100, "INVALID_ROOMS")
+        # A task can be attached before the seven-stage room draft exists.
+        # Keep that provisional binding so the host has a known task instead
+        # of returning TASK_UNKNOWN, then let the real plan fill the rooms.
+        need(isinstance(data, list) and len(data) <= 100 and
+             (bool(data) or d.get("provisional") is True), "INVALID_ROOMS")
         rooms = {}
         for spec in data:
             need(isinstance(spec, dict), "INVALID_ROOM")

@@ -4,10 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { install } from '../lib/index.js';
 import { createStepMemory } from '../../dsh-engineering-context-isolation/lib/step-memory.js';
 import { apply as installIsolation } from '../../dsh-engineering-context-isolation/lib/index.js';
 import { projectEngineeringWorkflow } from '../../dsh-engineering-ui/lib/run-log/run-log-route.mjs';
+
+const { resolveCardPackageDir } = await import('../lib/card-library/card-package.js');
+if (!resolveCardPackageDir()) { console.log('SKIP project-analysis: expert card package is not installed'); process.exit(0); }
+const { install } = await import('../lib/index.js');
 
 const dir=mkdtempSync(join(tmpdir(),'dsh-project-'));
 try {
@@ -249,7 +252,10 @@ try {
   assert.equal((await reply(status.question.items[0],'批准',true)).phase,'approved');
   gate(true);
   assert.equal(projectEngineeringWorkflow(state()).stages[3].steps[1].status,'complete');
-  assert.equal(projectEngineeringWorkflow({...state(),analysisKind:undefined}).stages[1].title,'按卡求解');
+  const legacy=projectEngineeringWorkflow({...state(),analysisKind:undefined});
+  assert.equal(legacy.stages[2].title,'按卡求解');
+  assert.equal(legacy.stages[2].steps.length,state().cards.length);
+  assert.equal(legacy.stages[3].steps.length,1);
   assert.deepEqual([...new Set(awakenings)],process.argv.includes('--support') ?
     ['planner','programmer','analyst','design','review'] : ['planner','design','review']);
   const history=await call(root,'record',{history:true});

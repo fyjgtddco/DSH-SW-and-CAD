@@ -59,18 +59,46 @@ check("输出确认无越界键", 'BAD' not in out, out)
 for must in ('thresholdRatio', 'headroomTokens', 'maxTokens'):
     check("配置含 %s" % must, must in out, out)
 
-print("\n=== ② 装好的副本也必须通过（两处 profile 都要）===")
+print("\n=== ② 装好的副本也必须通过（检查现有 profile）===")
 home = os.path.expanduser('~')
-for prof in ('desktop', 'web'):
-    p = os.path.join(home, '.dsh', 'profiles', prof, 'node_modules',
-                     'dsh-engineering-ui', 'preset-engineering.patch.yml')
+profiles_dir = os.path.join(home, '.dsh', 'profiles')
+profiles = sorted(
+    name for name in os.listdir(profiles_dir)
+    if os.path.isdir(os.path.join(profiles_dir, name))
+) if os.path.isdir(profiles_dir) else []
+check("至少存在一个已安装 profile", bool(profiles), profiles_dir)
+for prof in profiles:
+    profile_root = os.path.join(home, '.dsh', 'profiles', prof)
+    manifest = os.path.join(profile_root, 'package.json')
+    try:
+        import json
+        with open(manifest, encoding='utf-8') as f:
+            bundles = json.load(f).get('dsh', {}).get('profile', {}).get('bundles', [])
+    except Exception:
+        bundles = []
+    bundle = 'dsh-sw-and-cad' if 'dsh-sw-and-cad' in bundles else 'dsh-engineering-ui'
+    filename = ('dsh-sw-and-cad.preset-engineering.patch.yml'
+                if bundle == 'dsh-sw-and-cad' else 'preset-engineering.patch.yml')
+    p = os.path.join(profile_root, 'node_modules', bundle, filename)
     if not os.path.isfile(p):
         check("[%s] 副本存在" % prof, False, p)
         continue
     rc2, out2 = run_checker(p)
     check("[%s] 安装副本校验通过" % prof, rc2 == 0, out2)
 
-print("\n=== ③ 反证：混入非法键时必须报错（守卫真的有效）===")
+print("\n=== ③ bundle 不能重复注册工程 UI / preset ===")
+for prof in profiles:
+    manifest = os.path.join(profiles_dir, prof, 'package.json')
+    try:
+        import json
+        with open(manifest, encoding='utf-8') as f:
+            bundles = json.load(f).get('dsh', {}).get('profile', {}).get('bundles', [])
+        check("[%s] 不同时加载 dsh-sw-and-cad 与 dsh-engineering-ui" % prof,
+              not ('dsh-sw-and-cad' in bundles and 'dsh-engineering-ui' in bundles), bundles)
+    except Exception as exc:
+        check("[%s] package.json 可读取" % prof, False, exc)
+
+print("\n=== ④ 反证：混入非法键时必须报错（守卫真的有效）===")
 bad = os.path.join(TOOLS, '_tmp_bad_preset.yml')
 try:
     with open(PRESET, encoding='utf-8') as f:
@@ -95,7 +123,7 @@ finally:
     except Exception:
         pass
 
-print("\n=== ④ 阈值口径：必须是用户指定的 200K（1M × 0.2）===")
+print("\n=== ⑤ 阈值口径：必须是用户指定的 200K（1M × 0.2）===")
 import re as _re
 with open(PRESET, encoding='utf-8') as f:
     txt = f.read()
