@@ -27,10 +27,11 @@ Mode Gate -- 代码级强制关卡 v2（SW 进程级使用窗口）
 """
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
-from mode_checker import MODE_NAMES, tool_plan
+from mode_checker import MODE_NAMES, task_owner_guard, tool_plan, uses_rooms
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -540,13 +541,14 @@ def _plugin_agent_for_room(room, sub_rec=None):
 PULSE_STALE_SEC = 35          # 与插件 PULSE_STALE_MS 对齐（3.5 拍 x 10s）
 
 
-def _pulse_state():
+def _pulse_state(reg=None):
     """读主进程脉冲。返回 {alive, seq, age_sec, reason}。
 
     alive=True 表示"写这份注册表的 DSH 进程还活着且在跳"。
     """
     out = {"alive": False, "seq": None, "age_sec": None, "reason": "no_registry"}
-    reg = _load_plugin_registry()
+    if reg is None:
+        reg = _load_plugin_registry()
     if not reg:
         return out
     pulse = reg.get("pulse") if isinstance(reg.get("pulse"), dict) else {}
@@ -578,6 +580,23 @@ def _pulse_state():
                          "此时所有子代理同样已消失"
                          % (_age, PULSE_STALE_SEC))
     return out
+
+
+def running_session_ids(reg, started_at):
+    """只接受任务启动之后的完整宿主快照。None 表示未知，不能按空集清理。"""
+    ids = reg.get("runningSessionIds")
+    if not isinstance(ids, list) or any(not isinstance(s, str) or not s.strip() for s in ids):
+        return None
+    if _pulse_state(reg)["reason"] != "pulse_fresh":
+        return None
+    pulse = reg["pulse"]
+    ts = _parse_ts_any(pulse.get("atMs")) or _parse_ts_any(pulse.get("at"))
+    started = _parse_ts_any(started_at)
+    # 状态事件刷新了名单但沿用上一拍。按名单落盘时间与任务启动时间比较。
+    sampled = _parse_ts_any(reg.get("updatedAt")) or ts
+    if not started or not started - 0.001 <= sampled <= time.time() + 1 or ts > sampled + 1:
+        return None
+    return set(ids)
 
 
 def _platform_liveness(room, sub_rec=None):
@@ -773,6 +792,20 @@ def cmd_subagent_assign(room, subagent_id, force=False):
                 "error": "缺少 subagent_id（主对话应传 subagent_fork 返回的 id）"}
     state = load_state()
     rooms = state.get("rooms") or {}
+    if state.get("mode") == "3" and uses_rooms(state):
+        wf = _read_json_file(WORKFLOW_STATE_PATH) or {}
+        guard = task_owner_guard(wf)
+        if guard:
+            return guard
+        gate = _direct_room_gate(state, wf)
+        if not gate["ok"]:
+            return gate
+        if not (rooms.get(_room) or {}).get("active") or rooms[_room].get("task_id") != wf["task_id"]:
+            return {"ok": False, "gate": "ROOM_NOT_REGISTERED", "room": _room}
+        if _sid == wf.get("seven_stage_root_session_id") or any(
+                key != _room and (rooms.get(key) or {}).get("active") and rec.get("id") == _sid
+                for key, rec in (state.get("subagents") or {}).items()):
+            return {"ok": False, "gate": "SUBAGENT_BINDING_CONFLICT", "room": _room}
     if _room not in rooms:
         # 房间不存在 = 主对话忘了先 room-start（顺序错误），或房间名写错
         _known = sorted(rooms.keys())
@@ -849,6 +882,8 @@ def cmd_whoami_self_bind(room=None):
         return {"ok": False, "room": _room,
                 "error": "房间尚未 room-start，无法自查绑定",
                 "registered_rooms": sorted(rooms.keys())}
+    if state.get("mode") == "3" and uses_rooms(state):
+        return direct_room_access(_room, state)
     _sid = _register_self_identity(_room)
     if not _sid:
         return {"ok": False, "room": _room,
@@ -1415,7 +1450,10 @@ def cmd_doctor(sync=False, clean=False, migrate=False):
     return report
 
 
-def cmd_rooms_reset(keep_pmode=True):
+def cmd_rooms_reset(keep_pmode=True, *, force=False):
+    guard = task_owner_guard(_read_json_file(WORKFLOW_STATE_PATH) or {}, force=force)
+    if guard:
+        return guard
     # [审计] rooms-reset 会清空房间与报告（含三大防线凭据），必须留痕。
     try:
         import defense_gate as _dg_r
@@ -1459,7 +1497,6 @@ def cmd_rooms_reset(keep_pmode=True):
     if not keep_pmode:
         state.pop("parallel_mode", None)
         state.pop("parallel_mode_updated_at", None)
-    save_state(state)
     cleared = []
     # ══ 【B8 修复】reset 必须【归档】而不是删除 ══════════════════════════════
     # 现场（2026-11-07 会话 · 总装 #2）：
@@ -1469,10 +1506,10 @@ def cmd_rooms_reset(keep_pmode=True):
     #   · `总装与验证间.report.json` 最早一条是收尾小屋 18:24:46 的 —— 之前
     #     159 分钟的进度全被清空，事后完全无法复盘"它到底做到哪一步"。
     # 修复：把被清掉的报告/心跳先复制到 <state>/archive/<时间戳>/ 下，
-    #   再执行删除。归档失败只记录，绝不阻断 reset（reset 是应急手段）。
+    #   再执行删除。原会话普通清理保留应急行为，强制切换前必须完成备份。
     _arch = None
     try:
-        _stamp = time.strftime("%Y%m%d-%H%M%S")
+        _stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + str(time.time_ns() % 1_000_000_000)
         _arch = os.path.join(STATE_DIR, "archive", _stamp)
         os.makedirs(_arch, exist_ok=True)
         _archived = []
@@ -1490,7 +1527,8 @@ def cmd_rooms_reset(keep_pmode=True):
                     _sh.copy2(_src, os.path.join(_sub, _fn))
                     _archived.append(os.path.join(os.path.basename(_d), _fn))
                 except Exception:
-                    pass
+                    if force:
+                        raise
         # 当前状态文件也存一份（reset 之后最常见的诉求就是"刚才是什么样"）
         for _fn in ("mode_state.json", "workflow_state.json", "part_registry.json"):
             try:
@@ -1500,11 +1538,17 @@ def cmd_rooms_reset(keep_pmode=True):
                     _sh2.copy2(_src, os.path.join(_arch, _fn))
                     _archived.append(_fn)
             except Exception:
-                pass
+                if force:
+                    raise
         _arch_info = {"dir": _arch, "files": _archived[:80],
                       "count": len(_archived)}
     except Exception as _e_arch:
+        if force:
+            return {"ok": False, "gate": "RESET_ARCHIVE_FAILED",
+                    "error": "旧任务备份失败，未重置。%s" % _e_arch}
         _arch_info = {"error": repr(_e_arch)}
+    # 两份状态都要保留清空前的内容。
+    save_state(state)
     for d in (HEARTBEAT_DIR, REPORTS_DIR):
         try:
             if os.path.isdir(d):
@@ -3047,7 +3091,7 @@ def _room_active(name):
     """
     try:
         st = load_state()
-        if str(st.get("mode", "1")) != "2":
+        if not uses_rooms(st):
             return False
         _v = (st.get("rooms") or {}).get(name) or {}
         return bool(_v.get("active"))
@@ -4263,7 +4307,7 @@ def cmd_room_status():
     except Exception:
         pass
     _mode_note = None
-    if str(_mode_internal) in ("1", "3") and (rooms or _wf_step not in (None, "idle", "", "direct_modeling", "finished")):
+    if not uses_rooms(state) and (rooms or _wf_step not in (None, "idle", "", "direct_modeling", "finished")):
         _mode_note = ("⚠️ 直接建模模式下存在房间记录或 workflow "
                       "step=%s —— 内部 mode 字段可能被误重置。请以 rooms/workflow "
                       "为准，勿据此判断任务已重置。" % _wf_step)
@@ -4301,6 +4345,7 @@ def cmd_room_status():
         _state_counts[_s0] = _state_counts.get(_s0, 0) + 1
 
     return {"ok": True, "mode": _mode_internal, "mode_name": state.get("mode_name"),
+            "requires_subagent": uses_rooms(state),
             "mode_note": _mode_note,
             "workflow_step": _wf_step,
             # 【BUG-观察-6 修复】顶部安全重启结论（先看这两个字段）
@@ -4585,9 +4630,8 @@ def _cmd_room_board_once(room=None, as_json=True):
                 CONCURRENT_BUILD_VIOLATIONS),
             "violation_count": len(_violations),
             "target": 0,
-            "note": ("build_overlap_count=0 表示同一时刻只有一个房间在用 SW。"
-                     ">0 说明监控器发出的命令许可被并发使用 —— 这是硬故障，"
-                     "不是配置问题：检查是否有未接入的旁路入口在直接驱动 COM。"),
+            "note": ("permit 表示按命令独占 SolidWorks，监控器同一时刻只允许一个房间使用，其他房间排队。"
+                     "overlap_count 统计已记录的重叠区间，大于零时请排查绕过监控器的 COM 操作。"),
         },
         "platform_registry": {
             "file": PLATFORM_AGENTS_FILE,
@@ -4793,6 +4837,11 @@ def cmd_whoami(room=None, session_id=None, wait_sec=0, interval=2.0):
     #   因此：DSH_SESSION_ID 仅在【显式允许】时采用 ——
     #     需设置 DSH_WHOAMI_ALLOW_SESSION_ID=1（或由小屋包装层设置），
     #     否则只认专用变量。这样主对话误调用不会污染登记表。
+    access = direct_room_access(room)
+    if access is not None:
+        if not access["ok"]:
+            return access
+        return {**access, "subagent_id": access["session"], "authoritative": True}
     sid = (session_id or "").strip()
     src = "arg"
     if not sid:
@@ -5311,9 +5360,12 @@ _MONITOR_HINTS = {
         "有未核对的脏页。先让外部监控器记录检查点并确认排空，"
         "再用 recover --reason \"<说明>\" --dirty-rev <revision> 重试。",
     "MONITOR_NOT_ATTACHED":
-        "监控器尚未接管。执行 python mode_gate.py sw-monitor attach --drained。",
+        "监控器尚未接管。确认旧命令和 COM 操作已排空后，执行 python mode_gate.py sw-monitor attach --drained。",
     "MONITOR_NOT_CONFIGURED":
         "未接入外部监控器（缺 sw_monitor.json）。先启动监控器再 attach --drained。",
+    "PATH_OUTSIDE_TASK":
+        "任务目录不在监控器允许的范围内。请核对 --workspace-root 是否仍绑定旧任务。"
+        "如需更换，请在旧命令和 COM 操作排空后重启监控器，使用交付根目录并重新接管。",
     "MONITOR_BRIDGE_UNREACHABLE":
         "连不上 DSH 宿主桥。确认 DSH 在运行且工程 UI 插件已装配；"
         "若端口不对，设 DSH_WEB_URL=http://127.0.0.1:<GUI 地址栏里的端口>。",
@@ -5423,34 +5475,7 @@ def cmd_sw_monitor_status():
         return {"ok": False, "error": repr(e)}
     info["sw_process_running"] = _sw_running()
     info["mirror"] = _sw_lock_mirror()
-    # ══ 【2026-12-25 第二轮 · BUG-10 修复】区分「监控器服务没起来」与「token 丢了」══
-    #   现场：18779 无监听、sw_monitor_data 目录不存在 → status_summary 只报
-    #   ENOENT host.token，看起来像配置/token 问题，实际是 monitor.py 从未启动。
-    #   这里只读探测服务端口：不可达时明确标 serviceDown 并给出可执行的拉起命令。
-    try:
-        info["serviceDown"] = not bool(info.get("pulse_alive"))
-        cfg = _monitor().load_config() or {}
-        url = str(cfg.get("url") or "")
-        if info.get("serviceDown") and url:
-            from urllib.parse import urlparse
-            pu = urlparse(url)
-            host, port = pu.hostname or "127.0.0.1", int(pu.port or 18779)
-            import socket as _socket
-            s = _socket.socket(); s.settimeout(0.5)
-            try:
-                reachable = s.connect_ex((host, port)) == 0
-            finally:
-                s.close()
-            if not reachable:
-                info["serviceDown"] = True
-                info["serviceHint"] = ("监控器服务未启动（%s 无监听）。启动：python mode_gate.py sw-monitor start，"
-                                       "再执行 python mode_gate.py sw-monitor attach --drained。" % url)
-            else:
-                # 端口有监听但拿不到看板 → 不是“服务没起来”，保留原错误（如 token/桥问题）。
-                info["serviceDown"] = False
-    except Exception:
-        pass
-    return {"ok": True, "monitor": info}
+    return {"ok": True, "monitor": _monitor().describe_service(info)}
 
 
 def _monitor_start_paths():
@@ -5460,8 +5485,14 @@ def _monitor_start_paths():
     data_dir = os.path.dirname(token_file) if token_file else ""
     if not data_dir:
         return None, "sw_monitor.json 缺少 tokenFile，无法推断监控器数据目录（--data）。"
-    # workspace-root：当前任务工作目录（产物所在处）或交付根。
-    ws_root = _default_work_dir()
+    # 进程跨任务复用，允许范围必须稳定。每个 plan 再限定到自己的 work_dir。
+    import settings
+    ws_root = settings.delivery_root()[0]
+    wf = _read_json_file(WORKFLOW_STATE_PATH) or {}
+    wd = wf.get("work_dir")
+    if wd and not Path(wd).resolve().is_relative_to(Path(ws_root).resolve()):
+        # work-dir 手工指定到交付根以外时不扩大范围到共同祖先。
+        ws_root = wd
     # solidworks-exe：connection_state.json 的 paths.sldworks_exe。
     sw_exe = ""
     try:
@@ -5486,6 +5517,31 @@ def _monitor_start_paths():
             "solidworks_exe": sw_exe, "dsh_tools": tools_dir}, None
 
 
+def _monitor_launch_status(client):
+    """start 只验证服务响应。接管和心跳独立判断，不代替调用方确认排空。"""
+    st = client.status_summary()
+    code = st.get("code")
+    ready = bool(st.get("pulse_alive") and not code and not st.get("quarantined"))
+    needs_attach = code in ("MONITOR_NOT_ATTACHED", "HOST_EPOCH")
+    if needs_attach or code == "TASK_UNKNOWN":
+        # 宿主读到旧 host.token 也可能在发 RPC 前就拒绝 board。
+        # page-status 允许接管前只读访问，能确认监控器确实已响应。
+        pages = client.call("page-status", timeout=1)
+        if not isinstance(pages.get("dirty_pages"), list) or type(pages.get("revision")) is not int:
+            raise RuntimeError("监控器 page-status 响应不完整")
+        hint = (_MONITOR_HINTS["MONITOR_NOT_ATTACHED"] if needs_attach else
+                "监控器已运行。请核对本轮任务并执行 python mode_gate.py sw-monitor plan。")
+    elif st.get("quarantined"):
+        hint = "监控器已运行，但处于隔离状态。" + _MONITOR_HINTS["RECOVERY_REQUIRED"]
+    elif ready:
+        hint = "监控器已接管，心跳正常。"
+    elif st.get("revision") is not None:
+        hint = "监控器已运行，心跳异常。请先核对 python mode_gate.py sw-monitor status。"
+    else:
+        raise RuntimeError(st.get("error") or code or "未收到有效的监控器状态")
+    return {"ok": True, "ready": ready, "needsAttach": needs_attach, "monitor": st, "hint": hint}
+
+
 def cmd_sw_monitor_launch(force=False, solidworks_exe=None, data_dir=None, workspace_root=None):
     """【2026-12-25 第二轮 · BUG-10 修复】按配置自动拉起 monitor.py。
 
@@ -5502,10 +5558,7 @@ def cmd_sw_monitor_launch(force=False, solidworks_exe=None, data_dir=None, works
                 "hint": "先在工作流 init/select 时自动写入 sw_monitor.json（enabled=true, url, tokenFile），再重试 sw-monitor start。"}
     # 已经在运行就不重复启动。
     try:
-        st = client.status_summary()
-        if st.get("pulse_alive"):
-            return {"ok": True, "alreadyRunning": True, "monitor": st,
-                    "hint": "监控器已在运行。可直接执行 python mode_gate.py sw-monitor attach --drained。"}
+        return {**_monitor_launch_status(client), "alreadyRunning": True}
     except Exception:
         pass
     paths, why = _monitor_start_paths()
@@ -5530,34 +5583,29 @@ def cmd_sw_monitor_launch(force=False, solidworks_exe=None, data_dir=None, works
            "--dsh-tools", paths["dsh_tools"], "--solidworks-exe", paths["solidworks_exe"]]
     try:
         log_dir = paths["data"]
-        out_log = open(os.path.join(log_dir, "monitor.stdout.log"), "ab")
-        err_log = open(os.path.join(log_dir, "monitor.stderr.log"), "ab")
         flags = 0x08000000 | 0x00000008 if os.name == "nt" else 0  # CREATE_NO_WINDOW | DETACHED_PROCESS
-        proc = subprocess.Popen(cmd, stdout=out_log, stderr=err_log, stdin=subprocess.DEVNULL,
-                                close_fds=True, creationflags=flags if os.name == "nt" else 0)
+        with open(os.path.join(log_dir, "monitor.stdout.log"), "ab") as out_log, \
+                open(os.path.join(log_dir, "monitor.stderr.log"), "ab") as err_log:
+            proc = subprocess.Popen(cmd, stdout=out_log, stderr=err_log, stdin=subprocess.DEVNULL,
+                                    close_fds=True, creationflags=flags)
     except Exception as e:
         return {"ok": False, "gate": "MONITOR_START_FAILED", "error": "启动 monitor.py 失败：%r" % (e,),
                 "command": cmd}
-    # 等端口/token 就绪（最多约 8 秒）：轮询 status_summary 的 pulse_alive 或错误不再是 ENOENT。
-    ready = False
+    launched = {"pid": proc.pid, "data": paths["data"], "solidworks_exe": paths["solidworks_exe"],
+                "command": cmd}
     last_err = ""
     for _ in range(16):
         time.sleep(0.5)
+        exit_code = proc.poll()
+        if exit_code is not None:
+            last_err = "monitor.py 已退出，退出码 %s" % exit_code
+            break
         try:
-            st = client.status_summary()
-            last_err = str(st.get("error") or "")
-            if st.get("pulse_alive") or (st.get("reachable") is not False and not last_err):
-                ready = True
-                break
-            if proc.poll() is not None:
-                break
+            return {**launched, **_monitor_launch_status(client), "started": True, "lastError": None}
         except Exception as e:
-            last_err = repr(e)
-    return {"ok": bool(ready), "started": proc.poll() is None, "pid": proc.pid,
-            "ready": ready, "data": paths["data"], "solidworks_exe": paths["solidworks_exe"],
-            "command": cmd, "lastError": last_err or None,
-            "hint": ("监控器已启动。请执行 python mode_gate.py sw-monitor attach --drained 完成接管。"
-                     if ready else "monitor.py 已尝试启动但尚未就绪；查看 %s 下的 monitor.stderr.log。" % paths["data"])}
+            last_err = str(e)
+    return {**launched, "ok": False, "started": proc.poll() is None, "ready": False,
+            "lastError": last_err, "hint": "未确认监控器启动成功。请查看 %s 下的 monitor.stderr.log。" % paths["data"]}
 
 
 def cmd_sw_monitor_attach(drained=False, recover=False, reason="", dirty_rev=None):
@@ -5578,6 +5626,10 @@ def cmd_sw_monitor_attach(drained=False, recover=False, reason="", dirty_rev=Non
                            "observed_rev": pages["revision"]})
     except Exception as e:
         return _monitor_error(e)
+    if out.get("state") != "ready":
+        code = "RECOVERY_REQUIRED" if out.get("state") == "quarantined" else "MONITOR_NOT_ATTACHED"
+        return {"ok": False, "ready": False, "gate": "SW_MONITOR", "code": code, "monitor": out,
+                "error": "监控器未完成接管。", "hint": _MONITOR_HINTS[code]}
     _refresh_sw_lock_mirror()
     # select 可能早于 attach 执行。若当时监控器不可用，select 的 plan
     # 只会记录失败，任务会一直处于 TASK_UNKNOWN。接管成功后补做一次
@@ -5587,7 +5639,7 @@ def cmd_sw_monitor_attach(drained=False, recover=False, reason="", dirty_rev=Non
         monitor_plan = cmd_sw_monitor_plan()
     except Exception as e:
         monitor_plan = {"ok": False, "error": repr(e)}
-    return {"ok": True, "monitor": out, "monitor_plan": monitor_plan,
+    return {"ok": True, "ready": True, "monitor": out, "monitor_plan": monitor_plan,
             "hint": ("监控器已接管 SW 使用权。drained=%s"
                      % bool(drained))}
 
@@ -5606,8 +5658,11 @@ def cmd_sw_monitor_plan(rooms_json=None):
     # （2026-11-12 真机复现：NameError: name 'work_dir' is not defined）。
     # 用既有的 _default_work_dir()：它就是"产物在哪"的权威推断，且已修过
     # 双轨问题（读 workflow_state.work_dir 而不是硬编码桌面 test）。
-    wd = _default_work_dir()
+    wf = _read_json_file(WORKFLOW_STATE_PATH) or {}
+    wd = wf.get("work_dir") or _default_work_dir()
     task = client.task_of()
+    if task and wf.get("task_id") != task:
+        return {"ok": False, "gate": "TASK_CHANGED", "error": "任务已切换，请重新核对本轮任务目录。"}
     if not task:
         return {"ok": False, "error": "workflow_state.json 里没有 task_id，"
                                       "请先 workflow_gate.py init/select"}
@@ -5642,6 +5697,11 @@ def cmd_sw_monitor_plan(rooms_json=None):
             rooms = ((plan.get("subagent_plan") or {}).get("rooms")) or None
         except Exception:
             rooms = None
+    mode = str(wf.get("task_mode", ""))
+    grouped_direct = mode == "3" and uses_rooms(wf)
+    if grouped_direct and (task != wf.get("task_id") or (rooms or []) != (wf.get("direct_rooms") or [])):
+        return {"ok": False, "gate": "SUBAGENT_PLAN_STALE",
+                "error": "监控器分工必须与本轮主会话登记的方案一致，请核对 plan-direct 和 select。"}
     if not rooms:
         # Bind the task now, even when the approved room draft is not ready.
         # The next real plan call replaces this provisional empty room set.
@@ -5651,15 +5711,24 @@ def cmd_sw_monitor_plan(rooms_json=None):
                                        "rooms": [], "provisional": True})
         except Exception as e:
             return _monitor_error(e)
-        return {"ok": True, "provisional": True, "plan": out, "task": task,
-                "hint": "任务已登记，等待七阶段插件交出真实房间编制后再次 plan。"}
+        if grouped_direct:
+            hint = ("任务已登记。主会话先执行 python workflow_gate.py plan-direct <JSON文件> 分工，"
+                    "再执行 python workflow_gate.py select，按房间派发建模子代理。")
+        elif mode in ("1", "3"):
+            hint = "任务已登记。请在主会话调用 engineering_direct_part 建模。"
+        else:
+            hint = "任务已登记，等待七阶段插件交出真实房间编制后再次 plan。"
+        return {"ok": True, "provisional": True, "plan": out, "task": task, "hint": hint}
     try:
         out = client.call("plan", {"task": task, "root": wd,
                                    "simulation_required": False,
                                    "rooms": rooms})
     except Exception as e:
         return _monitor_error(e)
-    return {"ok": True, "plan": out, "task": task}
+    result = {"ok": True, "plan": out, "task": task}
+    if grouped_direct and wf.get("step") == "direct_planning" and wf.get("direct_rooms"):
+        result["hint"] = "分工已登记。主会话执行 python workflow_gate.py select 后再派发建模子代理。"
+    return result
 
 
 def monitor_part_event(op, room, part, command, gen=0, file_path=None, reason=None):
@@ -5876,12 +5945,8 @@ def _sw_lock(state):
 
 
 def _lock_needed(state):
-    """模式 2 一律需要 SW 使用权许可。
-
-    旧实现在这里返回"要不要排队"；现在恒为 True：监控器接管后没有
-    "不需要许可"的情形（连单房间也要过 begin/end 记账）。
-    """
-    return str(state.get("mode")) == "2"
+    """采用房间编排的任务，即使只有一个房间也需要 SW 使用权许可。"""
+    return uses_rooms(state)
 
 
 def _exec_ident():
@@ -6157,33 +6222,35 @@ def cmd_declare(mode):
         return {"ok": False, "gate": "TASK_MODE_CONFLICT", "error": "任务进行中，请用 workflow_gate.py status 查看当前模式。"}
     state["mode"] = mode
     state["mode_name"] = MODE_NAMES[mode]
+    state["requires_subagent"] = uses_rooms(wf) if active and wf.get("task_mode") else mode in ("2", "3")
     state["declared_at"] = time.time()
     # ── 【Bug4 修复】declare 2 = 新任务开始 → 记录任务纪元 ──
     # 纪元用于把"上一轮残留的 DSH_* 旧件"与本轮新件区分开，
     # 防止总装时误用旧件（真实发生：11:xx 的旧大臂混进 16:xx 的新设计）。
-    # 注意：仅当 mode==2 且尚未有纪元（或显式 --new-epoch）时刷新，
+    # 注意：仅当使用房间且尚未有纪元（或显式 --new-epoch）时刷新，
     #   避免重复 declare 把纪元不断推后、导致本轮已产出的零件被误标为遗留。
-    _want_new_epoch = (mode == "2") and (
+    _want_new_epoch = uses_rooms(state) and (
         "--new-epoch" in sys.argv or not state.get("task_epoch_started_at"))
     if _want_new_epoch:
         state["task_epoch_started_at"] = time.time()
         state["task_epoch_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     # ── 【Bug1 修复】declare 时把 workflow_state 的并行模式落到 mode_state ──
     # 保证 mode_state.json 里 parallel_mode 字段始终有值（不再恒为 None）。
-    if mode == "2" and not _norm_pmode(state.get("parallel_mode")):
+    if uses_rooms(state) and not _norm_pmode(state.get("parallel_mode")):
         _pm = get_parallel_mode()          # 回退读 workflow_state
         if _pm in ("parallel", "sequential"):
             state["parallel_mode"] = _pm
             state["parallel_mode_updated_at"] = time.time()
     save_state(state)
     return {"ok": True, "mode": mode, "mode_name": MODE_NAMES[mode],
-            "requires_subagent": mode == "2",
-            **tool_plan(mode, wf.get("simulation_enabled") if active else None),
+            "requires_subagent": uses_rooms(state),
+            **tool_plan(mode, wf.get("simulation_enabled") if active else None,
+                        legacy_direct=mode == "3" and not uses_rooms(state)),
             "parallel_mode": _norm_pmode(state.get("parallel_mode"))}
 
 
-def _require_subagent_plan():
-    """房间开工前必须有总计子代理登记过的编制（判据来自落盘文件，不是自述）。"""
+def _require_subagent_plan(state=None):
+    """开工前核验当前任务的房间编制和选派状态。"""
     try:
         import mode2_flow as _m2
     except Exception as e:
@@ -6193,6 +6260,28 @@ def _require_subagent_plan():
         _plan = _m2.get_subagent_plan(_mode2_work_dir(), with_status=False)
     except Exception as e:
         return {"ok": False, "error": "读取编制失败: %r" % (e,)}
+    wf = _m2._workflow_state()
+    if state is None:
+        state = load_state()
+    direct = _direct_room_gate(state, wf)
+    if direct is not None:
+        guard = task_owner_guard(wf)
+        if guard:
+            return guard
+        if not _plan.get("ok") or not _m2.check_direct_plan(_plan, wf):
+            return {"ok": False, "gate": _plan.get("gate") or ("SUBAGENT_PLAN_STALE" if _plan.get("ok") else "SUBAGENT_PLAN_REQUIRED"),
+                    "error": "缺少本轮有效编制，请由主会话执行 workflow_gate.py plan-direct <JSON文件>。"}
+        if not direct["ok"]:
+            return direct
+    else:
+        failure = _check_expert_plan(_m2, _plan, wf)
+        if failure:
+            return failure
+    return {"ok": True, "plan": _plan, "dependencies": _m2.room_dependencies(_plan["rooms"]),
+            "assembly_confirmed": wf.get("assembly_confirmed"), "limit": _m2.parallel_room_limit()}
+
+
+def _check_expert_plan(_m2, _plan, wf):
     if not _plan.get("ok"):
         return {
             "ok": False,
@@ -6228,11 +6317,9 @@ def _require_subagent_plan():
     if not _m2.plan_matches_design(_plan, _rc, _task_now):
         return {"ok": False, "gate": "SUBAGENT_PLAN_STALE",
                 "error": "编制与当前任务、批准版本或房间草案不符，请重新 register-design。"}
-    wf = _m2._workflow_state()
     if wf.get("analysis_entry") == "direct" and wf.get("step") != "user_selected":
         return {"ok": False, "gate": "SELECT_REQUIRED", "error": "请先核对载荷并执行 workflow_gate.py select。"}
-    return {"ok": True, "plan": _plan, "dependencies": _m2.room_dependencies(_plan["rooms"]),
-            "assembly_confirmed": wf.get("assembly_confirmed"), "limit": _m2.parallel_room_limit()}
+    return None
 
 
 def _mode2_work_dir():
@@ -6245,16 +6332,49 @@ def _mode2_work_dir():
         return None
 
 
+def _direct_room_gate(state, wf):
+    direct = wf.get("task_mode") == "3" and uses_rooms(wf)
+    marked = state.get("mode") == "3" and uses_rooms(state)
+    if not (direct or marked):
+        return None
+    if not (direct and marked and wf.get("task_id") and wf["task_id"] == state.get("task_id")):
+        return {"ok": False, "gate": "TASK_MODE_CONFLICT", "error": "房间状态与本轮直接建模任务不符。"}
+    if wf.get("step") != "user_selected" or (wf.get("monitor_plan") or {}).get("ok") is not True:
+        return {"ok": False, "gate": "SELECT_REQUIRED", "error": "请先登记分工并成功执行 workflow_gate.py select。"}
+    return {"ok": True}
+
+
+def direct_room_access(room=None, state=None, wf=None):
+    """新模式 3 以本任务唯一活动绑定授权。其余模式由各自原有入口检查。"""
+    if state is None:
+        state = load_state()
+    if wf is None:
+        wf = _read_json_file(WORKFLOW_STATE_PATH) or {}
+    gate = _direct_room_gate(state, wf)
+    if not gate or not gate["ok"]:
+        return gate
+    sid = (os.environ.get("DSH_SESSION_ID") or "").strip()
+    root = wf.get("seven_stage_root_session_id")
+    subs = state.get("subagents") or {}
+    own = [name for name, rec in state.get("rooms", {}).items()
+           if rec.get("active") and rec.get("task_id") == wf["task_id"]
+           and (subs.get(name) or {}).get("id") == sid]
+    if not root or not sid or sid == root or len(own) != 1 or (room and room != own[0]):
+        return {"ok": False, "gate": "SUBAGENT_BINDING_REQUIRED",
+                "error": "仅本任务已绑定的子代理可在自己的活动房间建模，请核对 room-start 和 subagent-assign。"}
+    return {"ok": True, "gate": "OPEN", "mode": "3", "room": own[0], "session": sid}
+
+
 def cmd_room_start(name):
     state = load_state()
-    if str(state.get("mode")) != "2":
-        err = "直接建模由主对话执行，无需登记小屋。仅 AI自主设计机械任务 使用房间编排。"
+    if not uses_rooms(state):
+        err = "当前任务由主会话执行，无需登记建模房间。"
         return {"ok": False, "error": err}
     # ── 强制点 C：房间开工前必须已由总计子代理登记编制 ──────────────────
     # 实测违规：十阶段还停在 TaskUnderstanding，就直接 room-start + fork×2，
     #   而且 prompt 里的零件清单和门禁波次要求对不上。
     # 编制是"该开哪几间、每间做什么"的唯一来源；没有编制就不许开工。
-    _plan_gate = _require_subagent_plan()
+    _plan_gate = _require_subagent_plan(state)
     if not _plan_gate.get("ok"):
         return _plan_gate
     plan = _plan_gate["plan"]
@@ -7800,6 +7920,11 @@ def cmd_room_end(name, force=False, dry_run=False):
     # 这里在【任何副作用之前】判重，命中就直接回上一次的结论，不再二次执行。
     # dry-run 不参与幂等（它本来就零副作用，重复预演无害）。
     if not dry_run:
+        wf = _read_json_file(WORKFLOW_STATE_PATH) or {}
+        if wf.get("task_mode") == "3" and uses_rooms(wf):
+            guard = task_owner_guard(wf)
+            if guard:
+                return guard
         try:
             _hit, _prev = idempotent_check(
                 "room-end", name, ["--force"] if force else [])
@@ -8193,6 +8318,11 @@ def cmd_room_end(name, force=False, dry_run=False):
 
 
 def cmd_room_fail(name):
+    wf = _read_json_file(WORKFLOW_STATE_PATH) or {}
+    if wf.get("task_mode") == "3" and uses_rooms(wf):
+        guard = task_owner_guard(wf)
+        if guard:
+            return guard
     # ══ 【三大防线 · 留痕体检】══════════════════════════════════════
     # room-fail 是唯一能"清掉 active 房间"却原本完全不经防线的官方命令，
     #   而它正是自动 finished 路径的必要前置。这里不阻断（回退本就是
@@ -8625,7 +8755,7 @@ def cmd_status():
     active = [k for k, v in state.get("rooms", {}).items() if v.get("active")]
     _pm = _norm_pmode(state.get("parallel_mode"))
     return {"ok": True, "mode": state.get("mode"), "mode_name": state.get("mode_name"),
-            "requires_subagent": str(state.get("mode")) == "2",
+            "requires_subagent": uses_rooms(state),
             "active_rooms": active, "room_count": len(active),
             # 【Bug1 修复】标注来源：persisted=来自 mode_state.json 落盘值（权威）；
             #   fallback=从 workflow_state.json 兼容回退；unknown=两处都没有。
@@ -8637,7 +8767,10 @@ def cmd_status():
 def cmd_check():
     state = load_state()
     mode = str(state.get("mode", "1"))
-    if mode != "2":
+    checked = direct_room_access(os.environ.get("DSH_ROOM"), state)
+    if checked is not None:
+        return checked
+    if not uses_rooms(state):
         return {"ok": True, "gate": "OPEN", "mode": mode}
     active = [k for k, v in state.get("rooms", {}).items() if v.get("active")]
     pmode = get_parallel_mode()
@@ -8793,7 +8926,7 @@ def main():
               "usage": "python mode_gate.py <命令> [参数...]",
               "modes": MODE_NAMES,
               "commands": {
-                  "declare <1|2|3>": "声明任务模式。新任务用 workflow_gate.py init 指定 --mode，仅模式 2 启用小屋门禁。",
+                  "declare <1|2|3>": "声明任务模式。新任务用 workflow_gate.py init 指定 --mode，模式 2 和 3 启用小屋门禁。",
                   "room-start <房间名>": "登记小屋开始（编排命令，仅主对话可调）",
                   "room-end <房间名> [--force]": "小屋完成：清理+释放SW锁+关SW"
                                                    "（--force 强制释放 SW 锁，Bug-25/27）",

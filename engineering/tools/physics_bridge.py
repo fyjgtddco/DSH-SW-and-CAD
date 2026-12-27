@@ -32,6 +32,7 @@ import argparse
 import time
 import re
 from functools import wraps
+from mode_checker import uses_rooms
 
 # Fix Windows GBK encoding
 if sys.platform == "win32":
@@ -100,7 +101,7 @@ def _simulation_record(workflow, room, report):
     if not part or not os.path.isfile(part):
         return None
     part = os.path.realpath(part)
-    if workflow.get("task_mode") in ("1", "3"):
+    if workflow.get("task_mode") in ("1", "3") and not uses_rooms(workflow):
         root = os.path.realpath(os.path.join(workflow["work_dir"], "parts"))
         if os.path.normcase(os.path.dirname(part)) != os.path.normcase(root):
             return None
@@ -157,13 +158,30 @@ def _task_simulation(command):
             return command(*args, **kwargs)
         if wf["simulation_enabled"] is not True:
             return {"ok": False, "gate": "SIMULATION_DISABLED", "error": "本任务已关闭仿真，不执行 FEA 或疲劳求解。"}
+        assigned = None
+        if wf.get("task_mode") == "3" and uses_rooms(wf):
+            from inspect import signature
+            from mode_gate import direct_room_access
+            # CLI 传位置参数，SW 桥传关键字。求解前核对归属，防止凭据写到别的房间。
+            bound = signature(command).bind(*args, **kwargs)
+            assigned = direct_room_access(_resolve_defense_room(bound.arguments.get("room")), wf=wf)
+            if not assigned["ok"]:
+                return assigned
+            if "room" in bound.signature.parameters:
+                bound.arguments["room"] = assigned["room"]
+                args, kwargs = bound.args, bound.kwargs
         result = command(*args, **kwargs)
         report = result.get("final_report") or result
         if result.get("verdict") == "FAIL" and result.get("real_geometry_bound"):
             report = {"run_id": "fatigue", "real_geometry": {"part_path": result["part_path"]},
                       "fea_result": {"fatigue": {"verdict": "FAIL"}}, "room": _resolve_defense_room()}
         if report.get("run_id") and report.get("fea_result") and wf.get("task_id") and wf.get("work_dir"):
-            room = "主会话建模" if wf.get("task_mode") in ("1", "3") else report.get("room")
+            if assigned:
+                room = assigned["room"]
+                if report.get("room") and report["room"] != room:
+                    return {"ok": False, "gate": "SUBAGENT_BINDING_REQUIRED", "error": "仿真报告与当前房间不符。"}
+            else:
+                room = "主会话建模" if wf.get("task_mode") in ("1", "3") else report.get("room")
             if room:
                 record = _simulation_record(wf, room, report)
                 if record:

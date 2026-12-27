@@ -1,4 +1,4 @@
-"""交叉验证房间校核和逐件核验。只对模式 2 的显式关闭免交缺失的 FEA 凭据。"""
+"""交叉验证房间与逐件核验。仅分房任务显式关闭仿真时免交缺失的 FEA 凭据。"""
 import json
 import os
 from pathlib import Path
@@ -53,6 +53,10 @@ def main():
                 check(False, simulation_enabled=value)
             check(False, task_mode="1")
             check(False, task_mode=2)
+            check(False, task_mode="3")
+            check(False, task_mode="3", requires_subagent=1)
+            check(True, task_mode="3", requires_subagent=True)
+            check(False, task_mode="3", requires_subagent=True, simulation_enabled=True)
             material.return_value = {"ok": False, "level": "BLOCK", "reasons": ["material"]}
             check(False)
             material.return_value = {"ok": True, "level": "PASS"}
@@ -61,6 +65,7 @@ def main():
             domain.write_text(json.dumps(receipt))
             (reports / "R.physics.json").write_text(json.dumps(receipt | {"overall": "FAIL"}))
             check(False)
+            check(False, task_mode="3", requires_subagent=True)
 
 
 if __name__ == "__main__":

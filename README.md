@@ -74,11 +74,13 @@ DSH 的插件分三个平面，**放错位置会互相连坐**：
 |------|------|----------|
 | **1 · 直接画图型任务** | 直接发来一张 CAD 二维三视图 | 主对话核对视图和尺寸，按需用 AutoCAD 绘制二维图、用 SolidWorks 建模，或两者都做 |
 | **2 · AI自主设计机械任务** | 给出功能或工况，需要 AI 设计方案、选型或计算关键参数 | 从工程分析 1.1 开始，复核批准后分配建模小屋 |
-| **3 · 完备方案下的直接建模任务** | 已给出完整设计方案，结构、尺寸及所需装配关系明确 | 主对话直接用 SolidWorks 建模、装配并对照方案验证 |
+| **3 · 完备方案下的直接建模任务** | 已给出完整设计方案，结构、尺寸及所需装配关系明确 | 主对话先拆分部件和依赖，子代理按方案并行建模、验证，按需总装和出图 |
 
-模式 1 和 3 分别用 `workflow_gate.py init "<任务>" --mode 1` 和 `workflow_gate.py init "<任务>" --mode 3` 登记任务及交付目录，按提示选用工具，跳过专家卡分析。主对话核验交付物后运行 `workflow_gate.py finish-direct`。即使涉及多个零件，只要方案已定，也可按模式 3 直接建模。
+模式 1 和 3 都跳过专家卡分析。模式 1 由主对话用 `workflow_gate.py init "<任务>" --mode 1` 登记，核验交付物后用 `workflow_gate.py finish-direct` 收尾。
 
-**仿真按模式独立设置**，默认模式 1 关、模式 2 和 3 开。`init` 保存本次任务的 `simulation_enabled`，修改设置从下次新建任务生效。关闭时跳过有限元分析（FEA）、疲劳校核和 Webots，照常检查材料、几何和领域规则。开启时先按已确认工况对真实零件做 FEA 和疲劳校核。模式 1 和 3 缺少必要条件时，用 `workflow_gate.py finish-direct --simulation-unavailable "原因"` 记录未验证。
+模式 3 用 `workflow_gate.py init "<任务>" --mode 3` 进入 `direct_planning`。主对话按[分工示例](engineering/skills/mode-selection/SKILL.md#模式-3--完备方案下的直接建模任务)整理任务号、完整零件名和房间依赖，执行 `workflow_gate.py plan-direct "<分工.json>"`，再用 `workflow_gate.py select` 调度子代理。单件同样交给子代理，主对话负责协调和核验。按需显式列出总装和出图房间。
+
+**仿真按模式独立设置**，默认模式 1 关、模式 2 和 3 开。`init` 保存本次任务的 `simulation_enabled`，修改设置从下次新建任务生效。关闭时跳过有限元分析（FEA）、疲劳校核和 Webots，照常检查材料、几何和领域规则。开启时先按已确认工况对真实零件做 FEA 和疲劳校核。缺少必要条件时，模式 1 用 `workflow_gate.py finish-direct --simulation-unavailable "原因"` 记录未验证，模式 2、3 由小屋上报缺项。
 
 ---
 
@@ -152,23 +154,23 @@ DSH 的插件分三个平面，**放错位置会互相连坐**：
   <img src="assets/gifs/04-subagents.gif" alt="子代理工作区显示各建模房间的进展" width="720">
 </p>
 
-主对话按已批准的工程分析结果登记建模房间，每个房间指定一个子代理。独立房间按宿主并发上限分批启动，默认同一根会话最多 3 个子代理。对 SolidWorks 的操作仍需排队取得使用权。
+模式 2、3 由主对话为每个房间指定一个子代理。独立房间按宿主并发上限分批启动，默认同一根会话最多 3 个子代理。对 SolidWorks 的操作仍需排队取得使用权。
 
 | 角色 | 负责什么 | 权限边界 |
 |------|----------|----------|
 | 主对话 | 工况与基线确认、终审批准、登记编制、调度房间和交付 | 只记录真实答复 |
-| 分析子代理 | 总控编排，Design 设计与审核，Math 计算比较，Coding 整理初版工序，Systems 独立复核 | 仅使用任务包公布的工具，独立提交结果 |
+| 分析子代理（仅模式 2） | 总控编排，Design 设计与审核，Math 计算比较，Coding 整理初版工序，Systems 独立复核 | 仅使用任务包公布的工具，独立提交结果 |
 | 建模小屋 | 按房间建模、验证并上报进度 | 只处理本房间零件 |
 
-房间数量由已批准的建模草案决定，每个房间应写明 `parts` 和 `why`。主对话用 `register-design` 登记，凭证来自插件。
+模式 2 用 `register-design` 登记已批准的建模草案，模式 3 用 `plan-direct` 登记原方案分工。每个房间写明 `name`、`type`、`parts`、`why` 和 `depends_on`。按已登记的波次运行无参 `select`，直至返回 `finished=true`。
 
 ### 波次
 
 | 波次 | 房间 | 干什么 |
 |------|------|--------|
 | **第 1 波** | 建模小屋 1..N | 并行建模（SW 使用权由监控器排队） |
-| **第 2 波** | 总装与验证 | 只有第 1 波**全部** `room-end` 后才允许开始 |
-| **第 3 波** | 工程图输出 | 总装完成后出三视图 / 剖视 / 标注 |
+| **第 2 波** | 总装与验证 | 第 1 波全部 `room-end` 后用 `confirm-assembly` 确认零件清单，再执行 `select` |
+| **第 3 波** | 工程图输出 | 前置房间完成后出三视图 / 剖视 / 标注 |
 
 ### SW 是单实例，所以由【外部监控器】统一发使用权
 
@@ -218,7 +220,7 @@ python "<根>\tools\mode_gate.py" room-board --json
 
 ## 🛡️ 三大防线：本项目的核心
 
-模式 2 的材料和领域检查始终保留。下表及收尾流程中的防线②只在本任务开启仿真时执行。关闭仿真时用 `python "$engRoot\tools\physics_bridge.py" validate-domain <domain> --room <room> --params-file <设计参数.json>` 独立检查领域规则。
+模式 2、3 的材料和领域检查始终保留。下表及收尾流程中的防线②只在本任务开启仿真时执行。关闭仿真时用 `python "$engRoot\tools\physics_bridge.py" validate-domain <domain> --room <room> --params-file <设计参数.json>` 独立检查领域规则。
 
 | # | 防线 | 凭据 | 判不通过的依据 |
 |---|------|------|----------------|
@@ -420,8 +422,10 @@ python "$T\_root.py"            # 不确定根目录？先跑这个自检
 
 | 子命令 | 用途 |
 |--------|------|
-| `init "<任务>" --mode 1` 或 `--mode 3` | 登记直接画图或按完备方案建模的任务，返回工具选择建议 |
-| `finish-direct` | 模式 1 和 3 核验交付物后收尾 |
+| `init "<任务>" --mode 1` | 登记直接画图任务，返回工具选择建议 |
+| `finish-direct` | 模式 1 核验交付物后收尾 |
+| `init "<任务>" --mode 3` | 按完备方案开启分工，返回 `direct_planning` 和任务号 |
+| `plan-direct "<分工.json>"` | 模式 3 主对话登记零件归属和房间依赖，随后执行无参 `select` |
 | `init "<任务>"` 或 `init "<任务>" --mode 2` | 初始化模式 2 任务，主对话立即按 `next_tool` 进入工程分析 1.1 |
 | `provide_context "<已确认工况原文>"` | 人工批准且登记编制后调用一次，生成载荷工况 |
 | `confirm-load "<用户原话>"` | 在载荷来自估算时登记用户复核结果 |
@@ -431,7 +435,7 @@ python "$T\_root.py"            # 不确定根目录？先跑这个自检
 | `status` / `gate-summary` / `check` | 状态 / 总览 / 是否允许建模 |
 | `recover` / `restart <房间>` / `reset` | 恢复卡住 / 重做房间 / 清空重来 |
 | `mode2 <子命令>` | 分析下游契约：`register-design` / `recheck-design` / `parts-board` … |
-| `register-design` | ★ 真实根会话登记房间编制（唯一入口） |
+| `register-design` | 模式 2 真实根会话登记已批准的房间编制 |
 | `seven-status` / `pre-delivery` | 专家卡凭证进度（`stage-status` 为旧别名）/ 交付前总闸 |
 
 > 除 `status` / `gate-summary` 这类只读命令外，**只许根会话调用**；
@@ -561,7 +565,7 @@ DSH-SW-and-CAD-main/
 
 只有开启仿真、FEA 与疲劳校核仍无法覆盖所需的运动或碰撞验证，且本次返回 `simulation_result.webots_eligible=true`，才能补充 Webots。强度或疲劳判定为 `FAIL` 时保留失败结论。
 
-模式 1 和 3 在 `direct_modeling` 阶段由工程根会话使用宿主绑定的「主会话建模」身份。模式 2 在 `select` 后、`room-end` 前使用本任务唯一绑定的活跃小屋。查询、取消和安全停止也要核对归属。
+模式 1 在 `direct_modeling` 阶段由工程根会话使用宿主绑定的「主会话建模」身份。模式 2、3 在 `select` 后、`room-end` 前使用本任务唯一绑定的活跃小屋。查询、取消和安全停止也要核对归属。
 
 ### 三个入口
 

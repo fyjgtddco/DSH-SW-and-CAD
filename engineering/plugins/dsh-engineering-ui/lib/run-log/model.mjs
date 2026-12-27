@@ -327,7 +327,7 @@ export function projectChildRun(log, label) {
   return { agent, events, receipts };
 }
 
-export function buildSnapshot({rootSessionId, sessions, state, steps, mode = 'history', limit = 300,
+export function buildSnapshot({rootSessionId, sessions, state, steps, roomRun, mode = 'history', limit = 300,
   observedAt = Date.now(), warnings = [], includeAll = false, monitor = null}) {
   if (!validId(rootSessionId)) throw new Error('根会话 ID 无效');
   const notices = list(warnings).map(w => clean(w, 300)).filter(Boolean);
@@ -352,6 +352,9 @@ export function buildSnapshot({rootSessionId, sessions, state, steps, mode = 'hi
   if (state && !authoritative) notices.push('状态文件与此根会话不匹配，已忽略。');
   const participants = [...source.values()].filter(s => belongs(s.header.id));
   const roleOf = new Map([[rootSessionId,'root']]);
+  for (const sid of roomRun?.workers ?? []) {
+    if (sid !== rootSessionId && source.has(sid)) roleOf.set(sid, 'worker');
+  }
   if (authoritative) {
     // 专家卡侧车的 workers 是 { role: sessionId }：每张卡由一个执行子代理求解。
     for (const [role, sid] of Object.entries(state.workers ?? {})) if (id(sid)) roleOf.set(sid, role);
@@ -411,8 +414,8 @@ export function buildSnapshot({rootSessionId, sessions, state, steps, mode = 'hi
     recent.changedAt = (changed && sorted.filter(r => r.taskId === recent.taskId &&
       r.changedAt > changed.changedAt).at(-1)?.changedAt) ?? null;
   }
-  const workflow = authoritative ? projectState(state,steps,recent) : recent ?? null;
-  if (!authoritative) notices.push(workflow ? '阶段取自最后一条完整工具回执。' : '暂无可核对的分析进度。');
+  const workflow = roomRun ?? (authoritative ? projectState(state,steps,recent) : recent ?? null);
+  if (!roomRun && !authoritative) notices.push(workflow ? '阶段取自最后一条完整工具回执。' : '暂无可核对的分析进度。');
   if (mode === 'live') notices.push('运行内容来自 DSH 会话事件，已提交的模型回复和工具结果会出现在时间线。');
   events.sort((a,b) => b.at-a.at || (b.seq ?? 0)-(a.seq ?? 0) || a.id.localeCompare(b.id));
   const slowest = events.filter(e => ['tool','model'].includes(e.kind) && e.durationMs > 0)

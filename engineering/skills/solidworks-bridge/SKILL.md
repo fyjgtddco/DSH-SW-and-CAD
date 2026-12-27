@@ -12,12 +12,14 @@ provider: filesystem
 
 # SolidWorks 建模桥接（DSH_SW 通用版）
 
-按图或按完备方案直接建模时，由主对话按 `mode-selection` 的模式 1 或 3 调用 `engineering_direct_part`。下文涉及房间、子代理、归属登记的操作仅用于模式 2。各模式均须遵守 SW 监控许可。
+模式 1 按图建模由主对话调用 `engineering_direct_part`。模式 2、3 由主对话调度小屋，子代理按房间归属建模。模式 3 仅已绑定的建模子代理可用 `engineering_direct_part` 逐件提交本房间支持的工序，用 `job_output` 核对 `state=saved`。主对话不得代建。各模式均须遵守 SW 监控许可。
 
 > **本文件是通用版**：不写死任何电脑路径或 SolidWorks 版本号。
 > 复制到其他电脑后，把 `<包目录>` 替换成实际路径即可。
 
 ## 0. 核心架构
+
+外部监控器接管 COM 后，建模子代理用 `engineering_direct_part` 交给监控器执行。下图只适用于支持脚本的执行环境。收到 `COM_GATE_REQUIRED` 或 `COM_ROOM_UNSUPPORTED` 时，报告具体未完成的工序或装配，禁止绕开监控直接启动 SW。`status`、`doctor`、`info`、`list` 和 `conn-probe` 只连接已运行的实例，查询不会启动 SW。
 
 ```
 DSH (pwsh 工具)

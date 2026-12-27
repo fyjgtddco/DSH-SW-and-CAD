@@ -48,10 +48,10 @@ const askAnswer = m => {
     const body = pick && custom ? pick + ' / ' + custom : (pick || custom);
     return '[' + a.id.trim() + '] ' + (body || '（用户跳过该题）');
   }).join('\n');
-  return {text, ids: answers.map(a => a.id.trim())};
+  return {text, answers, ids: answers.map(a => a.id.trim())};
 };
 const directUser = agent => {
-  const out = [];
+  const out = [],forms=new Map(),pending=new Map();
   for (const m of (agent.session.deriveMessages?.() ?? [])) {
     if (m.role === 'user' && m.source?.kind === 'user' && m.id) {
       const text = (m.content ?? []).filter(x => x && x.type === 'text')
@@ -59,51 +59,73 @@ const directUser = agent => {
       if (text.trim()) out.push({id: String(m.id), text, source: 'user'});
       continue;
     }
-    const asked = askAnswer(m);
+    if(m.role==='assistant'){
+      for(const call of m.content??[]){
+        if(call?.type!=='tool-call'||call.name!=='ask_user_question'||!call.id)continue;
+        let request;
+        try { request=typeof call.arguments==='string'?JSON.parse(call.arguments):call.arguments; }
+        catch { continue; }
+        if(!Array.isArray(request?.questions))continue;
+        forms.set(call.id,request.questions);
+        for(const q of request.questions)if(q?.id)pending.set(q.id,call.id);
+      }
+      continue;
+    }
+    const asked = !m.isError && askAnswer(m);
     if (asked) {
+      const questions=m.id&&m.source.callId===m.toolCallId?forms.get(m.toolCallId):undefined;
+      if(questions)for(const id of asked.ids)if(pending.get(id)===m.toolCallId)pending.delete(id);
       out.push({id: String(m.id ?? m.toolCallId ?? ('ask-' + out.length)),
-        text: asked.text, source: 'user-question', questionIds: asked.ids,
-        toolCallId: m.toolCallId ? String(m.toolCallId) : undefined});
+        text: asked.text, source: 'user-question', questionIds: asked.ids, taskId: m.taskId ?? m.source.taskId,
+        toolCallId:m.toolCallId,questions,answers:asked.answers});
     }
   }
+  // 同号重问被中断时，不能把上一次答复当作本次回执。
+  if(pending.size)for(const row of out)if(row.questionIds?.some(id=>pending.has(id)))row.superseded=true;
   return out;
 };
 
-// 只认"对真实宿主提问工具、且挂在本工单上的答复"。
-function engineeringAnswers(agent, record, question) {
-  const messages = agent.session.deriveMessages?.() ?? [];
-  const toolResult = messages.find(m=>m.id===record.id && m.role==='tool' && m.isError!==true);
-  const callId = toolResult?.toolCallId;
-  const call = callId && messages.flatMap(m=>m.role==='assistant' ? (m.content ?? []) : [])
-    .find(b=>b.type==='tool-call' && b.id===callId && b.name==='ask_user_question');
-  if (!call || toolResult.source?.callId!==callId) return {};
-  let request, response;
-  try {
-    request=typeof call.arguments==='string' ? JSON.parse(call.arguments) : call.arguments;
-    response=JSON.parse(toolResult.content.filter(b=>b.type==='text').map(b=>b.text).join(''));
-  } catch { return {}; }
-  const asked = new Map((Array.isArray(request?.questions) ? request.questions : []).map(x=>[x.id,x]));
-  const answers = Array.isArray(response?.answers) ? response.answers : [];
-  return Object.fromEntries(question.items.filter(q=>asked.get(q.id)?.question===q.question).flatMap(q=>{
-    if (answers.filter(a=>a.id===q.id).length!==1) return [];
+// 保留完整题意，仅兼容空白、句末标点和题尾括号注解。题中数字、否定词等不能改。
+function sameQuestion(expected, actual) {
+  const compact=s=>String(s??'').replace(/\s+/gu,'').replace(/[?？!！.。]+$/u,'');
+  const base=compact(expected), shown=compact(actual);
+  return !!base && (base===shown || shown.startsWith(base) &&
+    /^[?？!！.。]*[(（][^()（）]+[)）]$/u.test(shown.slice(base.length)));
+}
+
+// 只认对真实宿主提问工具、且挂在本工单上的答复。
+function engineeringAnswers(record, question, errors) {
+  const {questions:asked,answers}=record;
+  if (!asked) {
+    errors.push({field:'toolCallId',expected:'ask_user_question',actual:record.toolCallId});
+    return {};
+  }
+  return Object.fromEntries(question.items.flatMap(q=>{
+    const mismatch=(field,expected,actual)=>{
+      errors.push({key:q.key,id:q.id,field,expected,actual});
+      return [];
+    };
+    const rows=asked.filter(item=>item?.id===q.id);
+    if(rows.length!==1)return mismatch('id',q.id,asked.map(item=>item?.id));
+    const [shown]=rows;
+    if(!sameQuestion(q.question,shown.question))return mismatch('question',q.question,shown.question);
+    if (answers.filter(a=>a.id===q.id).length!==1) return mismatch('answers.id',q.id,answers.map(a=>a.id));
     const answer=answers.find(a=>a.id===q.id);
+    const options=shown.options;
+    const labels=q.options?.map(o=>o.label)??[];
+    const actual=Array.isArray(options)?options.map(o=>o?.label):[];
+    if(labels.length!==actual.length || labels.some((label,i)=>label!==actual[i]))
+      return mismatch('options.label',labels,actual);
+    const custom=answer?.custom?.trim() ?? '';
     if (q.options) {
-      const options=asked.get(q.id).options;
-      const custom=answer?.custom?.trim() ?? '';
-      if (question.scope && custom && !answer?.selected?.length && Array.isArray(options) &&
-          options.length===q.options.length && q.options.every((o,i)=>o.label===options[i]?.label))
+      if (question.scope && custom && !answer?.selected?.length)
         return [[q.key,custom]];
-      if (custom || answer?.selected?.length!==1 || !Array.isArray(options) ||
-        options.length!==q.options.length || !q.options.every((o,i)=>o.label===options[i]?.label) ||
-        !q.options.some(o=>o.label===answer.selected[0])) return [];
+      if (custom || answer?.selected?.length!==1 || !labels.includes(answer.selected[0]))
+        return mismatch('selected',labels,answer);
       return [[q.key,answer.selected[0]]];
     }
-    if (!asked.get(q.id).options?.length && !answer?.selected?.length &&
-        request.questions.filter(item=>item.id===q.id).length===1) {
-      const custom=answer?.custom?.trim() ?? '';
-      if (custom) return [[q.key,custom]];
-    }
-    return [];
+    if (!answer?.selected?.length && custom) return [[q.key,custom]];
+    return mismatch('custom','非空文本',answer);
   }));
 }
 
@@ -354,7 +376,7 @@ export function install(ctx, config, createUserMessage) {
       return custom ? [[q.key, custom]] : [];
     }));
   };
-  const experts=installExpertCards(ctx,{stateDir,currentWorkflow,readWorkflow,actorOf,
+  const experts=installExpertCards(ctx,{stateDir,workflowFile,currentWorkflow,readWorkflow,actorOf,
     userMessages:directUser,answersOf:engineeringAnswers,message:msg,answersFromPayload,
     // 【2026-12-24 · OBS-006】透传步骤记忆的 inFlight 残留复位：宿主冷恢复时用于清理 DSH 异常停机遗留的
     //   inFlight:true（详见 expert-cards.js clearStaleInflight）。ctx 上的记忆服务可能是注入别名或

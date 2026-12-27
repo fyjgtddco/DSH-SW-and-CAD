@@ -21,6 +21,8 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -93,6 +95,8 @@ class StubBridge(BaseHTTPRequestHandler):
                        "checks": {}, "blockers": []}
             elif op == "page-status":
                 out = {"ok": True, "dirty_pages": [], "revision": 0}
+            elif op in ("attach", "recover"):
+                out = {"ok": True, "state": "ready"}
             else:
                 out = {"ok": True, "state": "reserved"}
         data = json.dumps(out, ensure_ascii=False).encode("utf-8")
@@ -104,6 +108,118 @@ class StubBridge(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+
+def check_monitor_scope(mg, mc, tmp):
+    """真实协调器，临时数据库，不启动 SW。复现跨任务登记和两房间竞争。"""
+    from sw_monitor.monitor import Coordinator, Fault
+    state = Path(tmp)
+    cfg = state / "sw_monitor.json"
+    original = cfg.read_bytes()
+    delivery = state / "delivery"
+    dirs = [delivery / "old", delivery / "new"]
+    for wd in dirs:
+        wd.mkdir(parents=True)
+    (state / "connection_state.json").write_text(json.dumps({"paths": {"sldworks_exe": sys.executable}}))
+    wf = state / "workflow_state.json"
+    wf.write_text(json.dumps({"task_id": "old", "work_dir": str(dirs[0])}))
+    error = {"enabled": True, "code": "ENOENT", "error": "ENOENT host.token", "pulse_alive": False}
+    with patch.dict(os.environ, DSH_DELIVERY_ROOT=str(delivery)), patch.object(mc, "status_summary", return_value=error), \
+            patch.object(mg, "_sw_running", return_value=False), patch.object(mg, "_sw_lock_mirror", return_value={}):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            config = {"enabled": True, "url": "http://127.0.0.1:%s" % probe.getsockname()[1]}
+            cfg.write_text(json.dumps(config))
+            check("未配置 tokenFile 时使用状态目录", mc.load_config()["tokenFile"] == str(state / "sw_monitor_data" / "host.token"))
+            cfg.write_text(json.dumps({**config, "tokenFile": "data/host.token"}))
+            paths, why = mg._monitor_start_paths()
+            check("相对凭据路径不随 cwd 改变", paths["data"] == str(state / "data"), why)
+            down = mg.cmd_sw_monitor_status()["monitor"]
+            check("服务未启动优先提示启动命令，保留原始错误", down["serviceDown"] and
+                  down["error"] == down["serviceHint"] and "sw-monitor start" in down["error"]
+                  and down["detail"]["code"] == "ENOENT", down)
+            probe.listen()
+            up = mg.cmd_sw_monitor_status()["monitor"]
+            check("有监听时保留真实凭据错误", not up["serviceDown"] and up["code"] == "ENOENT", up)
+        cfg.write_bytes(original)
+        check("启动范围使用稳定交付根", paths["workspace_root"] == str(delivery), paths)
+        m = Coordinator(state / "scope.db", paths["workspace_root"])
+        try:
+            def rpc(op, **data):
+                return m.call(op, {"epoch": "test", **data})
+            rpc("attach", drained=True)
+            rooms = [{"name": room, "type": "model", "parts": [room]} for room in ("A", "B")]
+            for wd in dirs:
+                wf.write_text(json.dumps({"task_id": wd.name, "work_dir": str(wd)}))
+                with patch.object(mc, "call", side_effect=lambda op, payload: rpc(op, **payload)):
+                    planned = mg.cmd_sw_monitor_plan(json.dumps(rooms))
+                    check("同一监控器按任务登记 " + wd.name, planned["ok"], planned)
+            try:
+                rpc("plan", task="outside", root=str(state), rooms=rooms)
+                check("交付根外任务被拒绝", False)
+            except Fault as exc:
+                check("交付根外任务被拒绝", "PATH_OUTSIDE_TASK" in str(exc))
+            a, b = (dict(task="new", room=room, session=room, ticket=room) for room in ("A", "B"))
+            rpc("request", **a)
+            lease = rpc("claim", **a)["lease"]
+            rpc("begin", **a, lease=lease, command="build")
+            check("A 占用时 B 排队", rpc("request", **b)["state"] == "queued")
+            try:
+                rpc("claim", **b)
+                check("B 无法同时领取许可", False)
+            except Fault as exc:
+                check("B 无法同时领取许可", "NOT_GRANTED" in str(exc))
+            rpc("end", **a, lease=lease, command="build")
+            rpc("release", **a, lease=lease, drained=True)
+            check("A 释放后 B 可领取许可", bool(rpc("claim", **b)["lease"]))
+        finally:
+            m.close()
+
+
+def check_monitor_launch(mg, mc, tmp):
+    """模拟宿主先读到 token、再连上服务，绝不启动真实监控器或自动接管。"""
+    waiting = {"pulse_alive": False, "code": "MONITOR_NOT_ATTACHED",
+               "error": "MONITOR_NOT_ATTACHED: 监控器尚未 attach(drained)"}
+    pages = {"ok": True, "dirty_pages": [], "revision": 0}
+    paths = dict(monitor_py="monitor.py", data=tmp, workspace_root=tmp,
+                 solidworks_exe="SLDWORKS.exe", dsh_tools=tmp)
+    with patch.object(mg, "_monitor_start_paths", return_value=(paths, None)), \
+            patch.object(mg.subprocess, "Popen") as spawn, patch.object(mg.time, "sleep") as sleep, \
+            patch.object(mc, "status_summary", return_value=waiting) as status, \
+            patch.object(mc, "call") as rpc:
+        spawn.return_value.poll.return_value = None
+        spawn.return_value.pid = 123
+        # 残留 token 使宿主也会报 NOT_ATTACHED。先验证服务真的响应，再判定启动完成。
+        rpc.side_effect = [mc.MonitorError("MONITOR_ERROR", "MONITOR_UNREACHABLE"), pages, pages]
+        launched = mg.cmd_sw_monitor_launch()
+        check("服务已响应时启动成功，仍须显式排空接管",
+              launched.get("ok") and launched.get("started") and launched.get("ready") is False
+              and launched.get("needsAttach") is True and not launched.get("lastError")
+              and "attach --drained" in launched["hint"] and sleep.call_count <= 1, launched)
+        again = mg.cmd_sw_monitor_launch()
+        check("未接管时重复 start 不另起服务，不自动接管",
+              again.get("alreadyRunning") and again.get("needsAttach") and spawn.call_count == 1
+              and [c.args[0] for c in rpc.call_args_list] == ["page-status"] * 3, again)
+        rpc.side_effect = mc.MonitorError("MONITOR_ERROR", "MONITOR_UNREACHABLE")
+        failed = mg.cmd_sw_monitor_launch()
+        check("只有 token 无响应不可误报成功",
+              not failed["ok"] and not failed["ready"] and "MONITOR_UNREACHABLE" in failed["lastError"], failed)
+        status.return_value = {"pulse_alive": False, "code": "ENOENT", "error": "ENOENT host.token"}
+        spawn.return_value.poll.return_value = 1
+        exited = mg.cmd_sw_monitor_launch()
+        check("进程提前退出时不报告启动成功", not exited["ok"] and not exited["started"], exited)
+        status.return_value = {"pulse_alive": True, "quarantined": False}
+        online = mg.cmd_sw_monitor_launch()
+        check("心跳正常无需重复接管", online.get("alreadyRunning") and online.get("ready")
+              and "attach --drained" not in online["hint"], online)
+        status.return_value = {"pulse_alive": True, "quarantined": True}
+        frozen = mg.cmd_sw_monitor_launch()
+        check("有心跳但隔离时不能使用", frozen.get("alreadyRunning") and not frozen.get("ready"), frozen)
+        rpc.reset_mock()
+        rpc.side_effect = [pages, {"ok": True, "state": "quarantined"}]
+        blocked = mg.cmd_sw_monitor_attach(drained=True)
+        check("隔离态不能算已接管，且不登记任务", not blocked.get("ok")
+              and [c.args[0] for c in rpc.call_args_list] == ["page-status", "attach"], blocked)
 
 
 def main():
@@ -189,6 +305,8 @@ def main():
         check("接入后 enabled() 为真", mc.enabled() is True)
 
         importlib.reload(mg)
+        check_monitor_launch(mg, mc, tmp)
+        check_monitor_scope(mg, mc, tmp)
         # attach 在 select 之后执行时，必须补登记已有编制，否则后续 board
         # 只会得到 TASK_UNKNOWN。
         work_dir = os.path.join(tmp, "task")
@@ -203,8 +321,27 @@ def main():
             check("无房间草案时先登记 provisional 任务，避免 TASK_UNKNOWN",
                   provisional.get("ok") is True and provisional.get("provisional") is True,
                   provisional)
+            for mode, grouped, expected in (("3", False, "engineering_direct_part"),
+                                            ("1", False, "engineering_direct_part"),
+                                            ("3", True, "plan-direct"), ("2", True, "七阶段")):
+                wf = {"task_id": "T", "task_mode": mode, "work_dir": work_dir}
+                if grouped:
+                    wf["requires_subagent"] = True
+                with patch.object(mg, "_read_json_file", return_value=wf):
+                    hint = mg.cmd_sw_monitor_plan()["hint"]
+                check("模式 %s 空编制提示 %s" % (mode, expected), expected in hint
+                      and ("七阶段" in hint) == (mode == "2")
+                      and (expected != "plan-direct" or "select" in hint), hint)
             with open(os.path.join(work_dir, "mode2_plan.json"), "w", encoding="utf-8") as f:
-                json.dump({"subagent_plan": {"rooms": [{"name": "传动", "type": "model", "parts": ["臂段"]}]}}, f)
+                rooms = [{"name": "传动", "type": "model", "parts": ["臂段"]}]
+                json.dump({"subagent_plan": {"rooms": rooms}}, f)
+            wf = {"task_mode": "3", "step": "direct_planning", "task_id": "T",
+                  "requires_subagent": True, "direct_rooms": rooms}
+            with patch.object(mg, "_read_json_file", return_value=wf):
+                hint = mg.cmd_sw_monitor_plan()["hint"]
+                altered = mg.cmd_sw_monitor_plan(json.dumps([dict(rooms[0], name="未授权房间")]))
+                check("不得覆盖主会话已登记分工", altered.get("gate") == "SUBAGENT_PLAN_STALE", altered)
+            check("分工后提示 select，不再重复分工", "select" in hint and "plan-direct" not in hint, hint)
             attached = mg.cmd_sw_monitor_attach(drained=True)
         finally:
             mg._default_work_dir, mc.task_of = old_work_dir, old_task_of
@@ -214,7 +351,8 @@ def main():
         # 通过 sw_bridge 的取锁函数走一遍（它就是真实入口）
         import sw_bridge as sb
         importlib.reload(sb)
-        got = sb._gate_sw_lock("传动", command="run")
+        with patch.object(sb, "_ensure_guard_quiet"):
+            got = sb._gate_sw_lock("传动", command="run")
         check("拿到许可时返回 permit=True", got.get("permit") is True, got)
         check("许可带命令 ID", bool(got.get("command")), got)
 

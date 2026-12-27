@@ -264,14 +264,15 @@ window.__ModuleLoader__.load({
       '设置页「连接区」下方状态；开发者使用页的「诊断日志」；零件进度看板。': 'Status below Connections, Developer diagnostics and part progress.',
       'SW 使用权（房间锁 + 命令许可）': 'Room locks and command permissions for SolidWorks', '工作流门禁': 'Workflow checks',
       '主会话在这里登记和恢复任务。只有「AI自主设计机械任务」进入工程分析。': 'The main session registers and resumes tasks here. Only autonomous mechanical design runs engineering analysis.',
-      '模式 1 和 3 用 init "<任务>" --mode 1 或 --mode 3 登记，主会话直接绘图或建模，核对交付物后用 finish-direct 收尾。': 'Modes 1 and 3 use init "<task>" --mode 1 or --mode 3. The main session creates drawings or models, checks deliverables and runs finish-direct.',
+      '模式 1 用 init "<任务>" --mode 1 登记，主会话按图建模，核对交付物后用 finish-direct 收尾。': 'Mode 1 uses init "<task>" --mode 1. The main session models from the drawings, checks deliverables and runs finish-direct.',
+      '模式 3 用 init "<任务>" --mode 3 登记。主会话用 plan-direct 登记已有方案的分工，再用 select 查看可启动的房间。': 'Mode 3 uses init "<task>" --mode 3. The main session registers assignments from the supplied design with plan-direct and uses select to list available rooms.',
       '模式 2 用 init 登记任务后，主会话调用 engineering_analysis_step 的 start，直接进入 1.1 确认工程需求。': 'In mode 2, the main session registers the task with init, then calls engineering_analysis_step with start to confirm requirements at 1.1.',
       '独立任务可以交给子代理并行处理。有依赖的任务等上游结果确认后再启动。': 'Independent tasks can run on parallel sub-agents. Dependent tasks wait for confirmed upstream results.',
       '编排命令只许根会话调用；子代理调用一律拒绝（ROOT_SESSION_REQUIRED）。': 'Only the root session can call orchestration commands. Sub-agents receive ROOT_SESSION_REQUIRED.',
       '会话页签「工程模式」→ 工程流程（当前阶段高亮）。': 'Engineering Mode → Workflow, with the active stage highlighted.',
-      '模式 2 建模前核对已批准的设计方案与房间编制': 'Mode 2 checks the approved design and room assignments before modeling',
+      '模式 2 核对已批准的方案，模式 2 和 3 均须先登记房间分工': 'Mode 2 checks the approved design. Modes 2 and 3 both require room assignments before modeling.',
       '房间门禁（多屋协作）': 'Room checks (multi-room work)',
-      '模式 2 将批准的方案拆成「房间」，每间小屋独立建模、独立验收、独立下线。': 'Mode 2 divides the approved design into rooms. Each room models, validates and finishes independently.',
+      '模式 2 和 3 由主会话按方案分工，子代理分别建模和验收。': 'In modes 2 and 3, the main session assigns rooms. Subagents model and validate their parts.',
       'room-start / room-end / room-fail 记录房间生命周期；外购件房间走 purchased 类型豁免建模。': 'room-start, room-end and room-fail track each room. Purchased parts use the purchased type and skip modeling.',
       'C 模式（步步确认）是代码强制的：每个零件单独提问、单独答复、单独发授权令牌。': 'Mode C requires a separate question, answer and authorization token for each part.',
       '看板九态：只有 done/failed/dead 允许重启；waiting_sw（排队等 SW）严禁判死。': 'Of the nine states, only done, failed and dead allow restart. A room in waiting_sw is queued for SolidWorks and must remain active.',
@@ -300,13 +301,13 @@ window.__ModuleLoader__.load({
       '技能目录 <DSH_HOME>/skills/assembly-orchestration/SKILL.md': 'Skill file <DSH_HOME>/skills/assembly-orchestration/SKILL.md',
       'assembly-orchestration（多屋协作）': 'assembly-orchestration (multi-room work)',
       '主对话编排多个子代理（小屋）串行/并行，结果压缩传递。': 'The main conversation coordinates sequential or parallel sub-agents and sends condensed results.',
-      '模式 2 通过方案审核后，编排零件建模与总装。': 'In mode 2, schedules part modeling and final assembly after design review.',
+      '模式 2 按已批准的设计、模式 3 按用户提供的方案编排零件建模与总装。': 'Schedules part modeling and assembly from an approved design in mode 2 or the supplied design in mode 3.',
       '技能目录 <DSH_HOME>/skills/mode-selection/SKILL.md': 'Skill file <DSH_HOME>/skills/mode-selection/SKILL.md',
       'mode-selection（模式选择）': 'mode-selection (task routing)',
       'Agent 根据图纸、方案完整度和设计需求选择建模工具。': 'The agent chooses tools based on drawings, design completeness and requirements.',
       '1 · 直接画图型任务。收到 CAD 三视图，主会话按需用 cad-workflow 和 ac_bridge.py 绘制二维图，用 sw-design 和 engineering_direct_part 重建三维模型。': '1 · Direct drawing. Given three CAD views, use cad-workflow and ac_bridge.py for 2D or sw-design and engineering_direct_part for 3D reconstruction.',
       '2 · AI自主设计机械任务。需要设计方案或推导参数时，使用 engineering_analysis_step 分析、复核，再按批准的方案建模。': '2 · Autonomous mechanical design. For new solutions or derived parameters, use engineering_analysis_step for analysis and review. Model the approved design.',
-      '3 · 完备方案下的直接建模任务。主会话用 sw-design 和 engineering_direct_part 逐件建模，需要装配时再用支持装配的 SolidWorks 工具核对配合与干涉。': '3 · Direct modeling. Use sw-design and engineering_direct_part to build each part, then use SolidWorks assembly tools to check mates and interference when needed.',
+      '3 · 完备方案下的直接建模任务。主会话用 plan-direct 登记分工并执行 select。已绑定的子代理用 sw-design 和 engineering_direct_part 创建本房间的零件，再按依赖完成总装与出图。': '3 · Direct modeling from a complete design. The main session runs plan-direct and select. Assigned subagents use sw-design and engineering_direct_part to model their own parts, then proceed to assembly and drawings in dependency order.',
       '技能目录 <DSH_HOME>/skills/webots-simulation/SKILL.md': 'Skill file <DSH_HOME>/skills/webots-simulation/SKILL.md',
       'webots-simulation（仿真）': 'webots-simulation (simulation)',
       'Webots 场景、机器人驱动、传感器实验与碰撞证据。': 'Webots scenes, robot drives, sensor experiments and collision evidence.',
@@ -455,7 +456,7 @@ window.__ModuleLoader__.load({
       '更改从下一个新任务生效，当前任务不受影响。': 'Changes apply to new tasks only. The current task is unaffected.',
       '直接画图型任务': 'Direct drafting', '将 CAD 三视图转为 CAD 图纸或 SOLIDWORKS 模型。': 'Convert three CAD views into a CAD drawing or SOLIDWORKS model.',
       'AI自主设计机械任务': 'AI mechanical design', '由 AI 设计机械结构，原称「多部件装配」。': 'Let AI design the mechanism. Formerly called Multi-part assembly.',
-      '完备方案下的直接建模任务': 'Direct modeling from a complete design', '按完整方案直接在 SOLIDWORKS 中建模。': 'Build a SOLIDWORKS model from a fully specified design.',
+      '完备方案下的直接建模任务': 'Direct modeling from a complete design', '主会话按方案分工，子代理在 SOLIDWORKS 中建模。': 'The main session assigns work from the design. Subagents model in SOLIDWORKS.',
       '校核顺序': 'Simulation checks',
       '开启仿真后，先进行有限元分析（FEA）和疲劳校核。': 'Simulation starts with finite element analysis (FEA) and fatigue checks.',
       '只有仍需验证运动或碰撞，且任务记录允许时，才会考虑 Webots。其结果不能覆盖强度或疲劳校核失败的结论。': 'Webots is considered only if motion or collision checks are still needed and the task record permits it. It cannot override a failed strength or fatigue check.',
@@ -6668,7 +6669,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'eng-flow' }, h('div', { className: 'eng-flow-meta', role: 'status' }, h('strong', null, status)),
             showSteps ? executionStage(execution.stages[0], 1) : null,
             showSteps && !execution.direct ? analysis : null,
-            showSteps ? execution.stages.slice(1).map(function (stage, i) { return executionStage(stage, i + 3); }) : null,
+            showSteps ? execution.stages.slice(1).map(function (stage, i) { return executionStage(stage, i + (execution.direct ? 2 : 3)); }) : null,
             execution && execution.monitor ? h('p', null, execution.monitor) : null)),
         h('section', { className: 'eng-sv-box', 'aria-label': '交付资料' }, h('h2', null, '交付资料'),
           execution && execution.files.length ? h('ul', { className: 'eng-flow-files' }, execution.files.map(function (name) {
@@ -6867,7 +6868,7 @@ window.__ModuleLoader__.load({
       explanation: [
         '### 工作方式',
         '只发一张 CAD 三视图也可以。Agent 根据视图和尺寸直接绘图。'
-        + '已有完整设计方案时，Agent 直接用 SolidWorks 建模，即使包含多个零件也无需重新设计。'
+        + '已有完整设计方案时，主会话按方案分工，由各房间的子代理用 SolidWorks 建模，无需重新设计。'
         + '需要 AI 确定结构或推导设计参数时，先分析工况、设计和复核，待你批准后再分工建模。',
         '### 什么时候选',
         '需要真正产出三维模型与工程图（.sldprt / .slddrw / DWG / DXF）时选它；'
@@ -6894,7 +6895,7 @@ window.__ModuleLoader__.load({
       intro: 'Send a three-view CAD drawing, a complete design, or a mechanical design brief. The agent selects tools based on your input.',
       explanation: [
         '### How it works',
-        'A three-view CAD drawing alone is enough to start drafting. If you supply a complete design, the agent models it directly in SolidWorks, including multi-part assemblies. If you need a new design, the agent analyzes the requirements and calculates and reviews the design parameters before asking for your approval to start modeling.',
+        'A three-view CAD drawing alone is enough to start drafting. If you supply a complete design, the main session assigns rooms and their subagents model the design in SolidWorks. If you need a new design, the agent analyzes the requirements and calculates and reviews the design parameters before asking for your approval to start modeling.',
         '### When to choose it',
         'Choose it when you need a real 3D model and engineering drawings (.sldprt / .slddrw / DWG / DXF), 3D modeling, 2D drafting, or strength verification. Use Standard Mode for code, file handling, or document organization.'
       ].join('\n\n'),
@@ -8571,7 +8572,7 @@ window.__ModuleLoader__.load({
     var ENG_SIMULATION_MODES = [
       { id: '1', name: '直接画图型任务', hint: '将 CAD 三视图转为 CAD 图纸或 SOLIDWORKS 模型。' },
       { id: '2', name: 'AI自主设计机械任务', hint: '由 AI 设计机械结构，原称「多部件装配」。' },
-      { id: '3', name: '完备方案下的直接建模任务', hint: '按完整方案直接在 SOLIDWORKS 中建模。' },
+      { id: '3', name: '完备方案下的直接建模任务', hint: '主会话按方案分工，子代理在 SOLIDWORKS 中建模。' },
     ];
     // 两个目录入口和刷新后的页面都要等上次保存完成，再读取宿主的实际值。
     var simulationWrite = Promise.resolve();
@@ -11016,7 +11017,7 @@ window.__ModuleLoader__.load({
         lines.push('');
       }
       lines.push('请按 mode-selection 核对以上资料并选择建模工具。');
-      lines.push('按三视图直接绘图，有完整方案就用 SolidWorks 直接建模。需要自主设计时再进入工程分析。');
+      lines.push('按三视图直接绘图，有完整方案就按方案分工，由房间子代理用 SolidWorks 建模。需要自主设计时再进入工程分析。');
       lines.push('仅在关键输入缺失或冲突时向我确认，每一步给出可核对的中间结果。');
       return lines.join('\n');
     }

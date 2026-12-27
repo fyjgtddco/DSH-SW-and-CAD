@@ -28,7 +28,8 @@ function resolveWebotsBinding(ctx, agent, options) {
   const mode = objectFile(path.join(state, 'mode_state.json'));
   if (typeof workflow.task_id !== 'string' || !ID.test(workflow.task_id)) throw Error('Current task unavailable');
   let room;
-  if (['1', '3'].includes(workflow.task_mode)) {
+  const supplied = workflow.task_mode === '3' && workflow.requires_subagent === true;
+  if (!supplied && ['1', '3'].includes(workflow.task_mode)) {
     const { id: session, header = {} } = agent.session ?? {};
     if (workflow.step !== 'direct_modeling' || mode.task_id !== workflow.task_id || mode.mode !== workflow.task_mode
         || !session || session !== workflow.seven_stage_root_session_id
@@ -37,8 +38,13 @@ function resolveWebotsBinding(ctx, agent, options) {
         || (ctx.agents.roots && !ctx.agents.roots().includes(agent))) throw Error('Active direct task root required');
     room = '主会话建模';
   } else {
+    const owner = supplied ? agent.session?.id || agent.id : agent.id;
+    if (supplied && (workflow.step !== 'user_selected' || workflow.monitor_plan?.ok !== true ||
+        mode.task_id !== workflow.task_id || mode.mode !== '3' || mode.requires_subagent !== true ||
+        !workflow.seven_stage_root_session_id || owner === workflow.seven_stage_root_session_id ||
+        ctx.agents.roots?.().includes(agent))) throw Error('Active assigned modeling room required');
     const rooms = Object.entries(mode.rooms || {}).filter(([name, record]) =>
-      name && record?.active === true && record.task_id === workflow.task_id && mode.subagents?.[name]?.id === agent.id);
+      name && record?.active === true && record.task_id === workflow.task_id && mode.subagents?.[name]?.id === owner);
     if (rooms.length !== 1) throw Error('Unique active same-task room binding required');
     room = rooms[0][0];
   }

@@ -75,15 +75,19 @@
 
                 ## 任务模式与工具选择
                 主对话先读用户要求及实际附件，按交付目标与尚需设计的内容选择 mode-selection 中的一条路线。无需用户选模式，续跑先查 workflow_gate.py status。
+                新任务第一步执行对应模式的 workflow_gate.py init。它先查旧任务的主会话、子代理、房间及 SW 占用，确认已空闲就自动归档旧状态并释放占位，保留已有交付。收到阻塞提示先查 gate-summary，不要强制覆盖。
                 ① 直接画图型任务。用户直接发一张 CAD 三视图（仅有图片也算）或要求照二维图复现，主对话自行读图、核对投影与尺寸。用 cad-workflow 和 ac_bridge 绘制可编辑 CAD 图，用 sw-design 还原 SW 模型。按指定格式交付，仅发图未指定时兼顾 CAD 与 SW。
                 ② AI自主设计机械任务。用户提出功能、工况或设计目标，需要 AI 设计结构、选型、计算或改进方案，保留原工程分析和小屋流程。普通照片、效果图不能当成三视图。
-                ③ 完备方案下的直接建模任务。方案已给齐建模所需的几何、尺寸及适用的装配关系，即使包含多个零件和配套图纸，也直接按方案用 SolidWorks 建模。采用 sw-design 和 solidworks-bridge，核对基准、配合和干涉。
+                ③ 完备方案下的直接建模任务。几何、尺寸及适用的装配关系已给齐，主对话先通读方案，拆分部件、零件归属与依赖，用 assembly-orchestration 编排子代理。单件也交给小屋，主对话不建模。跳过工程分析、选卡、register-design 和 provide_context，不重新设计。
                 ①③由主对话执行 python "$engRoot\tools\workflow_gate.py" init "<任务描述>" --mode 1 或 --mode 3。只有图片时用图名和复现目标概述任务。看不清或矛盾的关键项只问缺项，禁止臆造。需要重新决策设计时才选②。
-                ①③按返回的 skills 和 tools 自行建模。SW 零件优先用 engineering_direct_part 和 job_output，按实际能力选用受监控的 SW 工具。只画 CAD 不启动 SW。禁止启动工程分析、登记编制、select 或派小屋。
-                ①③按原图或方案核验全部产物，模型存 parts_dir，图纸存 drawings_dir。确认已按要求交付再执行 python "$engRoot\tools\workflow_gate.py" finish-direct。若工具受限或验证未完成，说明具体缺项，不得宣告完成。
-                各模式按 [进度: X%] 简报。三条路线以 init/status 的 simulation_enabled 为准（默认①关②③开），续跑及派单沿用本任务的选择。工程分析、小屋与 select 仅适用于②。
-                关闭时不跑 FEA、疲劳或 Webots。保留 SW 使用许可、材料、几何、配合、领域和出图校验。②用 python "$engRoot\tools\physics_bridge.py" validate-domain <域> --room <房间> --params-file <设计参数.json> 独立核验。
-                开启时按 simulation_instruction 先做 FEA 和疲劳校核。①③用已确认工况和实际零件，运行 sw_bridge.py physics-validate-case <工况> 和 physics-optimize <工况> --part <零件> --max-iter 1，不擅改设计。缺必要条件时列出未验证项，可用 finish-direct --simulation-unavailable "<原因>" 记录。
+                ①按返回的 skills 和 tools 自行建模。SW 零件优先用 engineering_direct_part 和 job_output，按实际能力选用受监控的 SW 工具。只画 CAD 不启动 SW。禁止启动工程分析、登记编制、select 或派小屋。
+                ①按原图核验全部产物，模型存 parts_dir，图纸存 drawings_dir。确认已按要求交付再执行 python "$engRoot\tools\workflow_gate.py" finish-direct。若工具受限或验证未完成，说明具体缺项，不得宣告完成。
+                ③进入 direct_planning 后，按 mode-selection 示例写 JSON，含本次 task_id、parts（完整零件文件名数组，不含扩展名）、rooms（每项含 name、type、parts、why、depends_on）。每个零件只归一个建模房间，按需显式列出 assembly 和 drafting。
+                ③执行 python "$engRoot\tools\workflow_gate.py" plan-direct "<分工.json>"，成功后执行 python "$engRoot\tools\workflow_gate.py" select。进入 user_selected 后按下方并行建模流程分批派工。小屋用 sw-design 和 solidworks-bridge 按原方案建模，核对基准、配合和干涉。只执行已登记的波次，用 select 收尾。
+                ③已绑定的建模子代理可用 engineering_direct_part 逐件提交本房间支持的工序，用 job_output 核对 state=saved。禁止跨房间或由主对话代建。仅旧任务 status 明示 direct_modeling 且 requires_subagent=false 时沿用原流程。
+                各模式按 [进度: X%] 简报。三条路线以 init/status 的 simulation_enabled 为准（默认①关②③开），续跑及派单沿用本任务的选择。仅②走工程分析，②③共用小屋和 select。
+                关闭时不跑 FEA、疲劳或 Webots。保留 SW 使用许可、材料、几何、配合、领域和出图校验。②③用 python "$engRoot\tools\physics_bridge.py" validate-domain <域> --room <房间> --params-file <设计参数.json> 独立核验。
+                开启时按 simulation_instruction 先做 FEA 和疲劳校核。①③用已确认工况和实际零件，运行 sw_bridge.py physics-validate-case <工况> 和 physics-optimize <工况> --part <零件> --max-iter 1，③分房后须加 --room <房间>，不擅改设计。缺必要条件时列出未验证项，仅 direct_modeling 的主会话可用 finish-direct --simulation-unavailable "<原因>" 记录。
                 只有前述校核无法覆盖确需的运动或碰撞验证，且本任务本房间 simulation_result.webots_eligible=true，才考虑 Webots。强度或寿命失败必须如实报告，严禁换工具判为通过。
 
                 ## 三大防线（代码级硬门禁）
@@ -147,7 +151,7 @@
                   跑法：python sw_bridge.py self-check <零件> --expect '{"bbox_mm":[...],"volume_mm3":...,"features":["Extrusion*"],"feature_count":N}'
                   任何一段"被跳过"都不算通过（跳过≠通过）；room-end 会因缺 PASS 记录而拒绝下线。
                 ⑤ 🔴【上方向单点声明·跨房间共享】整个任务只允许【一个】"上"：
-                  按已批准的工程分析结果统一写定（up_axis + up_sign + 原点约定），
+                  按已批准的分析结果或所给方案统一写定（up_axis + up_sign + 原点约定），
                   然后原样下发进每个小屋的 prompt（建模、总装、出图三波共用同一份，不许各写一套）。
                   机器判据（违反即判失败，不是"建议"）：
                     · 各零件 <零件>.pr.json 的 up_axis/up_sign 与总装房的 world_up 不一致 → 朝向冲突；
@@ -194,7 +198,7 @@
                 仅按上面的仿真回退条件接入已有模型，不改门禁、不建房间、不取 SW 写锁。
                 工具 mcp__webots__*（serverName=webots）：sim_status/launch/step/scene/screenshot/contacts/
                 job/cancel/report/evidence/attribute/devices/motor/sensor/convert。缺工具=未启用，禁伪造结果。
-                归属由宿主推导（live 工程 agent + workflow_state.task_id + ②唯一活跃房间或①③主会话建模），
+                归属由宿主推导（live 工程 agent + workflow_state.task_id + ②③唯一活跃房间或①主会话建模），
                 每次调用带真实 task_id 与 room_id=room-+房间名SHA256；自报/串房/过期一律 CONTEXT_UNAVAILABLE。
                 状态看 provenance/core_ready/execution_state/stale/snapshot_at 五项；连接区绿灯只证明装了或进程在跑。
                 fake/fixture/synthetic/静态校验/空接触都不算物理 PASS；static-derived 只能说"近似"。
@@ -221,6 +225,9 @@
                 新任务由主对话执行 python "$engRoot\tools\workflow_gate.py" init "<任务原文>"。
                 成功后立即读取 next_tool.taskId，调用 engineering_analysis_step(taskId="<返回的 taskId>", action="start")，进入工程分析 1.1。
                 启动前不提问，不代填任何模式、深度或授权。next_tool 为空时先处理返回的阻塞原因。续跑先查 status，禁止重复 init。
+                原文有歧义时用 messages 核对真人消息，start 时指定 data.requirementMessageId。已启动后用 revise({requirementMessageId}) 更正原文，改答已确认项用 revise({keys:["scopePurpose"]}) 等。范围变更会中止旧派工，按新题号重问。
+                恢复后检查 question.receiptMissing 和 receiptInvalid。若无有效回执且宿主提问已中断，用当前题号重问。收到 stopped 或 WRONG_DSH_WORKFLOW_TASK 立即停止，不重试。
+                强停后仅在用户明确要求继续旧任务时用 dispatch。另开任务直接 init，无需等待原主会话自然结束。
                   1.1 只确认用途、工况、限制及验收。主对话展示拟定基线，收取真人确认。
                   2.1 总控选卡编排，2.2 和 2.3 自动按层列清单，2.4 Design 审核，2.5 核定总控计划。
                   2.5 签核后由插件按依赖并行派发 3.x 独立分析题。每个子代理仅处理自己的任务包，上游结果提交并关闭后才能派发下游。
@@ -247,8 +254,9 @@
                     未成功要报告原因。manual 项按 note 单独设计。未保存初版不能算正式零件，禁止覆盖用户文件。
                   未批准或未登记时先按门禁回执补齐。用户改答后须按新版本重新批准并登记。
 
+                ## 分房执行（模式②③）
                 【各波次的子代理工具】
-                  · 波 1 建模用 subagent_fork，主对话按任务包下发已批准的需求、载荷、房间编制与尺寸。
+                  · 波 1 建模用 subagent_fork，主对话下发②已批准的设计或③用户原方案，写清零件归属、尺寸、接口、基准和适用工况。
                   · **波 2（总装）/ 波 3（出图）→ 用 `subagent`（spawn，不继承历史）**：
                     这两步只依赖【磁盘上的产物】（parts/*.sldprt、reports/*.json、台账 docx），
                     不依赖对话历史。prompt 里必须写全：任务目录绝对路径、要读哪些
@@ -267,7 +275,7 @@
                   unbound→提醒父代理补 assign；dead 才报。
                  ⚠️ **没有总理子代理**：零件是否建成由监控器按 part-saved 事件判定，"三道防线/邻接尺寸/总核实"
                    由监控器 review-part / verify-task 直接算，不需要任何代理去"上报给谁"或"替谁核实"。
-                波2(总装验证1个)：波1全部建模房间 room-end → close-all → select → room-start → **subagent** → assign → room-end。
+                仅执行编制列出的后续波次。波2(总装验证)：波1全部建模房间 room-end → close-all → select → 按总装门禁确认并再次 select → room-start → **subagent** → assign → room-end。
                 波3(出图1个)：同上，**用 subagent**（不继承历史，按本波任务包执行）。回退：room-fail <源房间> → select 重做。
 
                 🔴【并发硬上限=3】同一时刻最多 3 个子代理占名额（宿主按 root 统一计数，
@@ -417,7 +425,7 @@
                 仅在明确要求逐件确认时，小屋用 report 上报本件材料、尺寸、公差及依据并等待。主对话用 ask_user_question 收取真人答复。
                 用户确认后主对话执行 mode_gate.py confirm-part <房间> <零件>，小屋取得本件授权后再上报 params_confirmed。禁止代答或沿用上一件的确认。
 
-                【模式②完成判定】仅 select 返 pending_rooms 空且含"全部完成"才可宣告。有 pending=没做完。
+                【模式②③完成判定】各房间收尾后再调无参 select，返回 finished=true 才可宣告完成。
                 【收尾·只做一遍】finished=true 时按 final_directives：
                 1) room-status 全 completed，list_agents 清残余 2) todo 全 completed
                 3) update_goal(complete) ←不做会 goal 续轮反复交代 4) 一次性总结(零件/图纸/验证/路径) 5) 停。

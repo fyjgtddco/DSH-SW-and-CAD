@@ -1057,7 +1057,7 @@ export class DefenseSigner {
       let reportsDir;
       try {
         const wf = JSON.parse(fsSync.readFileSync(pathSync.join(this.toolsDir, 'workflow_state.json'), 'utf8').replace(/^\uFEFF/, ''));
-        optional = wf.task_mode === '2' && wf.simulation_enabled === false &&
+        optional = (wf.task_mode === '2' || (wf.task_mode === '3' && wf.requires_subagent === true)) && wf.simulation_enabled === false &&
           (!opts.taskId || opts.taskId === wf.task_id);
         if (optional && wf.task_id) reportsDir = pathSync.join(this.toolsDir, 'reports', wf.task_id);
       } catch { optional = false; }

@@ -216,6 +216,39 @@ test('bridge: monitor down reports MONITOR_UNAVAILABLE, not NOT_ATTACHED', async
   }
 });
 
+test('bridge: token paths follow state dir and a closed port takes priority over missing token', async () => {
+  const { MonitorBridge } = await import('../lib/sw-monitor.js');
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { createServer } = await import('node:net');
+  const os = await import('node:os');
+  const path = (await import('node:path')).default;
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mon-state-'));
+  const server = createServer(socket => socket.end());
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const cfg = { enabled: true, url: 'http://127.0.0.1:' + server.address().port };
+    const file = path.join(dir, 'sw_monitor.json');
+    await writeFile(file, JSON.stringify(cfg));
+    const bridge = new MonitorBridge({ stateDir: () => dir });
+    assert.equal(bridge.config().tokenFile, path.join(dir, 'sw_monitor_data', 'host.token'));
+    await writeFile(file, JSON.stringify({ ...cfg, tokenFile: 'data/host.token' }));
+    assert.equal(bridge.config().tokenFile, path.join(dir, 'data', 'host.token'));
+    bridge.adapter = async () => { throw Object.assign(Error('missing host.token'), { code: 'ENOENT' }); };
+    const online = await bridge.status();
+    assert.equal(online.serviceDown, false);
+    assert.equal(online.code, 'ENOENT');
+    await new Promise(resolve => server.close(resolve));
+    const down = await bridge.status();
+    assert.equal(down.serviceDown, true);
+    assert.equal(down.code, 'MONITOR_SERVICE_DOWN');
+    assert.match(down.error, /sw-monitor start/);
+    assert.equal(down.detail.code, 'ENOENT');
+  } finally {
+    if (server.listening) server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('bridge: missing config reports MONITOR_NOT_ENABLED', async () => {
   const { MonitorBridge } = await import('../lib/sw-monitor.js');
   const { mkdtemp, rm } = await import('node:fs/promises');

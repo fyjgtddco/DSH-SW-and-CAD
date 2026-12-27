@@ -223,24 +223,46 @@ def _controller_signer(state, row, field):
     return signer if signer == row["worker"] else None
 
 
+def _registered_worker(state, role, worker):
+    """核对同一总控下的真实岗位，跨总控时还必须有该岗位的移交记录。"""
+    meta = state.get("workerSessions", {}).get(worker, {})
+    if (not worker or not state.get("nestedWorkers") or meta.get("id") != worker
+            or meta.get("role") != role or state.get("workerProviders", {}).get(worker) != "spawn"
+            or worker in (state["root"], state["workers"]["planner"], state["workers"]["review"])):
+        return False
+    parent = meta.get("parentSession")
+    # _controller_signer 在读取各岗位之前已逐任核对接替链、任务、根会话和路线签发记录。
+    return parent == state["workers"]["planner"] or any(
+        t["from"] == parent and t["root"] == state["root"] and t["taskId"] == state["taskId"]
+        and (t["kept"].get(worker) == role or t.get("archived", {}).get(worker) == role)
+        for t in state.get("controllerTransfers", []))
+
+
 def _assigned_worker(state, role, row, target=None):
-    """并行步骤按已提交的派工与归档回执核对，不能拿最后一个同岗位会话代替。"""
+    """按本步派工及双份回执核对签发人，换岗后不拿最新会话代替历史签发人。"""
     parallel = state.get("parallel") or {}
     slot = parallel.get("tasks", {}).get(target)
     if not slot:
         current = state["workers"].get(role)
         worker = row.get("worker")
-        if current == worker or not state.get("controllerTransfers"):
+        if current == worker:
             return current
-        # 接管后下级也可能再次失联。仅承认移交名册和本任务双份归档共同指向的旧岗位。
-        sessions = state["workerSessions"]
-        transfers = state["controllerTransfers"]
-        if (not current or worker in state["workers"].values() or row.get("role") != role
-                or state["workerProviders"].get(current) != "spawn"
-                or sessions[current]["parentSession"] not in {t["to"] for t in transfers}
-                or not any(t["from"] == sessions[worker]["parentSession"]
-                           and t["kept"].get(worker) == role for t in transfers)):
+        if (not current or not worker or worker in state["workers"].values()
+                or row.get("role") != role or row["identity"]["taskId"] != state["taskId"]):
             return None
+        sessions = state.get("workerSessions", {})
+        if "role" in sessions.get(worker, {}):
+            if not all(_registered_worker(state, role, w) for w in (current, worker)):
+                return None
+        else:
+            # 老任务未登记岗位，仅沿用原有的总控移交规则，不能据此放宽同父换岗。
+            transfers = state.get("controllerTransfers", [])
+            if (not transfers or state["workerProviders"].get(current) != "spawn"
+                    or sessions[current]["parentSession"] not in {t["to"] for t in transfers}
+                    or not any(t["from"] == sessions[worker]["parentSession"]
+                               and t["kept"].get(worker) == role for t in transfers)):
+                return None
+        # 此处只匹配回执，随后由 _read_expert_design 核验两份文件的路径、摘要、身份和签发人。
         return worker if any(not h.get("parallelTaskId") and h["worker"] == worker and h.get("role") == role
                              and h["identity"] == row["identity"] and h["receipt"] == row["receipt"]
                              for h in state.get("history", [])) else None
@@ -397,7 +419,8 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                 body = json.loads(raw)
                 if (hashlib.sha256(raw).hexdigest() != proof["sha256"]
                         or body["identity"] != identity or body["worker"] != expected_worker
-                        or (name == "result" and body["parameters"] != row["parameters"])):
+                        or (name == "result" and (body["parameters"] != row["parameters"]
+                                                  or body.get("role") != row.get("role")))):
                     return denied("审核证据缺失或已改动。", code="PROJECT_REVIEW_STALE")
     record_list = []
     reviewed_index = []

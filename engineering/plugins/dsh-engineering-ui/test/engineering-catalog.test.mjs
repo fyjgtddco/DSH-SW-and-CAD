@@ -42,7 +42,9 @@ test('任务模式按输入分配工具，只有自主设计走工程分析 1.1'
   const modes = CATALOG.find(entry => entry.id === 'skill-mode-selection');
   assert.match(modes.role[0], /直接画图型任务.*三视图.*cad-workflow.*sw-design.*engineering_direct_part/);
   assert.match(modes.role[1], /AI自主设计机械任务.*engineering_analysis_step/);
-  assert.match(modes.role[2], /完备方案下的直接建模任务.*sw-design.*engineering_direct_part/);
+  assert.match(modes.role[2], /完备方案下的直接建模任务.*plan-direct.*子代理.*sw-design/);
+  assert.match(modes.role[2], /已绑定的子代理.*engineering_direct_part.*本房间/);
+  assert.doesNotMatch(modes.role[2], /engineering_analysis_step/);
   assert.doesNotMatch(JSON.stringify(modes), /MODE SELECTED/);
   for (const name of ['直接画图型任务', 'AI自主设计机械任务', '完备方案下的直接建模任务']) {
     assert.ok(CLIENT_SRC.includes('### ' + name));

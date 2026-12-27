@@ -85,7 +85,8 @@ test('safe stop notifies only running conversations in THIS session tree', async
     () => assert.fail('Safe stop must leave the plugin running'));
   control.recordStep({ agent: cancelling, signal: cancelling.controller.signal });
   cancelling.cancel({ kind: 'user' });
-  control.recordExternalStart({ runId: 'external', local: false });
+  control.recordExternalStart({ runId: 'external', id: 'ext-child', parentSessionId: 'root', local: false });
+  control.recordExternalStart({ runId: 'external-other', id: 'other-ext', parentSessionId: 'other-root', local: false });
   const result = pauseAtBoundary(control, root);
   const stopped = control.safeStop('root');
   assert.equal(stopped.sent, 2);
@@ -138,7 +139,9 @@ test('immediate stop aborts THIS tree only, never other sessions, and never drai
     interrupt: (childId, authority) => { interrupted.push([childId, authority]); },
   });
   // 外部 provider 的激活不在 agents.list() 里，只能逐个 interrupt（不能 drain 整棵树）。
-  control.recordExternalStart({ runId: 'ext-run-1', id: 'ext-child-1', local: false });
+  control.recordExternalStart({ runId: 'ext-run-1', id: 'ext-child-1', parentSessionId: 'child-1', local: false });
+  control.recordExternalStart({ runId: 'ext-run-2', id: 'other-ext', parentSessionId: 'root-b', local: false });
+  control.recordExternalStart({ runId: 'ext-no-parent', id: 'unknown', local: false });
   const stopping = control.immediateStop('root-a');
   assert.equal(control.immediateStop('root-a'), stopping);
   assert.equal(control.safeStop('root-a'), null);
@@ -171,6 +174,36 @@ test('immediate stop aborts THIS tree only, never other sessions, and never drai
   // 本树 12001 个运行中的会话 + 1 个外部 provider 运行
   assert.equal(final.active, nested.length + 2);
   assert.equal(admissionClosed, false);
+});
+
+test('立即终止只记录已取消的岗位，新任务和真人新回合不受延迟取消影响', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const change of ['task', 'user/message', 'agent/inbox/spliced', 'cancel-error', 'during-cancel']) {
+    let taskId = 'old';
+    const root = agent('root', {status:'idle'}), child = agent('child',{child:true,parent:root.id});
+    const idle = agent('idle',{child:true,parent:root.id,status:'idle'});
+    const agents = [root, child, idle], marks = [], events = [];
+    root.session.snapshotEvents = () => events;
+    const control = createRunControl({ agents:{list:()=>agents} }, {
+      taskOf:()=>taskId, markStopped:(...args)=>marks.push(args),
+    });
+    if (change === 'cancel-error') child.cancel = () => { throw Error('cancel failed'); };
+    if (change === 'during-cancel') child.cancel = () => { taskId = 'new'; };
+    const stopping = control.immediateStop(root.id);
+    const restarted = agent(root.id);
+    agents[0] = restarted;
+    restarted.session.snapshotEvents = () => events;
+    if (change === 'task') taskId = 'new';
+    if (change === 'user/message') events.push({seq:1,type:change,data:{source:{kind:'user'}}});
+    if (change === 'agent/inbox/spliced') events.push({seq:1,type:change,data:{inserted:[{source:{kind:'user'}}]}});
+    const expected = ['cancel-error','during-cancel'].includes(change) ? [] : [['root','old',['child']]];
+    assert.deepEqual(marks,expected,change);
+    t.mock.timers.tick(3000);
+    const result = await stopping;
+    assert.equal(result.failed,change === 'cancel-error' ? 1 : 0);
+    if (change !== 'cancel-error') assert.equal(restarted.controller.signal.aborted,false,change);
+    assert.deepEqual(marks,expected,change);
+  }
 });
 
 test('stop without a root session id refuses to touch anything', () => {

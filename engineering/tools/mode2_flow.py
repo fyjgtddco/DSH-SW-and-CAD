@@ -71,6 +71,7 @@ import re
 import sys
 import time
 import zipfile
+from pathlib import Path
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -217,7 +218,7 @@ def load_plan(work_dir=None):
 def save_plan(plan, work_dir=None):
     plan = dict(plan or {})
     plan["schema"] = "dsh-engineering/mode2-plan@2"
-    plan["analysis_engine"] = ANALYSIS_ENGINE
+    plan["analysis_engine"] = None if (plan.get("subagent_plan") or {}).get("decided_by") == "supplied_design" else ANALYSIS_ENGINE
     plan["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     # task_id 一律以【权威目录】的 workflow_state 为准 ——
     # 否则编制与任务对不上，room-start 会被 SUBAGENT_PLAN_STALE 误拦。
@@ -751,6 +752,10 @@ def get_subagent_plan(work_dir=None, *, with_status=True):
                           "mode2_flow.py register-design 登记工程分析房间草案，"
                           "禁止使用固定房间表。")}
     out = {"ok": True, **sp}
+    if sp.get("decided_by") == "supplied_design":
+        if plan.get("task_id") != sp.get("task_id") or not check_direct_plan(sp, _workflow_state()):
+            return {"ok": False, "gate": "SUBAGENT_PLAN_STALE", "error": "完备方案分工与本任务不符。"}
+        return out
     if not with_status:  # select 和 room-start 随后会核对一次完整凭证。
         return out
     try:
@@ -1188,11 +1193,11 @@ def room_dependencies(rooms):
     """总装等全部零件完工，出图等总装。其他依赖沿用签核编制。"""
     parts = {r["name"] for r in rooms if r["type"] not in ("assembly", "drafting")}
     assembly = {r["name"] for r in rooms if r["type"] == "assembly"}
-    implicit = {"assembly": parts, "drafting": assembly}
+    implicit = {"assembly": parts, "drafting": assembly or parts}
     return {r["name"]: set(r.get("depends_on") or []) | implicit.get(r["type"], set()) for r in rooms}
 
 
-def _normalize_rooms_from_design(rooms, rationale):
+def _normalize_rooms_from_design(rooms, rationale, *, auto_final=True):
     """把 read_design 返回的 rooms 规范成门禁可直接消费的编制。
 
     与旧 set_subagent_plan 的校验口径保持一致（type 白名单 / 零件范围 /
@@ -1272,7 +1277,7 @@ def _normalize_rooms_from_design(rooms, rationale):
          "各零件三视图 + 装配图 + DWG/PDF 导出（自动补齐）"),
     )
     _auto_added = []
-    for _nm, _tp, _why in _AUTO_FINAL_ROOMS:
+    for _nm, _tp, _why in (_AUTO_FINAL_ROOMS if auto_final else ()):
         if any(r["type"] == _tp for r in norm):
             continue
         _use, _exist, _i = _nm, {r["name"] for r in norm}, 2
@@ -1297,6 +1302,58 @@ def _normalize_rooms_from_design(rooms, rationale):
         return {"ok": False, "gate": "ROOM_DEPENDENCY_CYCLE",
                 "error": "房间依赖成环，无法派工：" + " → ".join(exc.args[1])}
     return {"ok": True, "rooms": norm, "auto_added_final_rooms": (_auto_added or None)}
+
+
+def check_direct_plan(plan, wf):
+    """完备方案只核对本任务根会话登记的分工，不生成专家卡凭证。"""
+    return bool(wf.get("task_mode") == "3" and wf.get("requires_subagent") is True
+                and wf.get("task_id") and plan.get("task_id") == wf["task_id"]
+                and plan.get("decided_by") == "supplied_design"
+                and wf.get("direct_rooms") and plan.get("rooms") == wf["direct_rooms"])
+
+
+def register_direct_plan(data, wf):
+    def invalid(reason):
+        return {"ok": False, "gate": "INVALID_DIRECT_PLAN", "error": reason}
+
+    def names(values):
+        return isinstance(values, list) and all(isinstance(v, str) and v.strip() == v and 0 < len(v) <= 180
+            and v not in (".", "..") and not re.search(r'[\\/:*?"<>|\x00-\x1f]', v) for v in values)
+
+    if not isinstance(data, dict) or not wf.get("task_id") or data.get("task_id") != wf["task_id"]:
+        return invalid("分工文件必须填写本轮 task_id。")
+    parts, rooms = data.get("parts"), data.get("rooms")
+    if not parts or not names(parts) or len({p.casefold() for p in parts}) != len(parts):
+        return invalid("parts 必须是不重复的完整零件名列表。")
+    if any(not re.fullmatch(r"[^\W_][\w ().-]{0,99}", p) or p.lower().endswith((".", ".sldprt"))
+           or re.match(r"(?i)^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)", p) for p in parts):
+        return invalid("零件名须符合 engineering_direct_part 的文件名要求，不带路径和 .SLDPRT 后缀。")
+    if not isinstance(rooms, list) or not 0 < len(rooms) <= 100 or any(
+            not isinstance(row, dict) or not names([row.get("name")])
+            or not names(row.get("parts")) or len(row["parts"]) > 200
+            or len(set(row["parts"])) != len(row["parts"]) or not names(row.get("depends_on", []))
+            or not isinstance(row.get("why"), str) or not isinstance(row.get("type"), str)
+            for row in rooms):
+        return invalid("rooms 各项需要 name、type、parts、why 和可选的 depends_on 名称列表。")
+    if len({row["name"].casefold() for row in rooms}) != len(rooms):
+        return invalid("房间名称重复。")
+    norm = _normalize_rooms_from_design(rooms, wf["task"], auto_final=False)
+    if not norm["ok"]:
+        return invalid(norm["error"])
+    rooms = norm["rooms"]
+    assigned = [p for row in rooms if row["type"] not in ("assembly", "drafting") for p in row["parts"]]
+    if sorted(assigned) != sorted(parts):
+        return invalid("每个零件必须且只能归属一个建模房间，不能漏分、重复或超出清单。")
+    plan = load_plan(wf["work_dir"])
+    if plan.get("_load_error"):
+        return invalid(plan["_load_error"])
+    if plan.get("task_id") and plan["task_id"] != wf["task_id"]:
+        return invalid("分工文件属于其他任务，拒绝覆盖。")
+    plan["task_id"] = wf["task_id"]
+    plan["subagent_plan"] = {"decided_by": "supplied_design", "task_id": wf["task_id"],
+                             "rooms": rooms, "count": len(rooms), "rationale": wf["task"]}
+    saved = save_plan(plan, wf["work_dir"])
+    return {**saved, "rooms": rooms, "requires_subagent": True}
 
 
 def register_design_plan(work_dir=None, include_records=False, actor=None):
@@ -1570,8 +1627,27 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
         return {"ok": False, "blockers": [plan["_load_error"]], "checked": False}
 
     # ── ① 专家卡凭证（含"设计是否被改过"）──────────────────────────────
-    _ss = recheck_design(work_dir)
-    if not _ss.get("ok"):
+    wf = _workflow_state()
+    supplied = wf.get("task_mode") == "3" and wf.get("requires_subagent") is True
+    _ss = {} if supplied else recheck_design(work_dir)
+    if supplied:
+        wd = Path(wf["work_dir"]).resolve()
+        if (wf.get("step") != "user_selected" or plan.get("task_id") != wf.get("task_id")
+                or Path(work_dir or wd).resolve() != wd or not check_direct_plan(plan.get("subagent_plan") or {}, wf)):
+            blockers.append("完备方案分工与当前任务不符或尚未派工。")
+        elif require_monitor:
+            # 监控器的 other 只核实房间收尾，仍须逐一检查计划中的实际交付物。
+            from task_workspace import DRAWING_EXTS
+            for room in wf["direct_rooms"]:
+                drawing = room["type"] == "drafting"
+                folder = wd / ("drawings" if drawing else "parts")
+                exts = DRAWING_EXTS if drawing else (".sldasm",) if room["type"] == "assembly" else (".sldprt",)
+                actual = {f.stem for f in folder.glob("*") if f.suffix.lower() in exts and f.is_file()
+                          and f.resolve().parent == folder and f.stat().st_size}
+                for name in room["parts"]:
+                    if name not in actual:
+                        blockers.append("缺少计划交付物：%s / %s（%s）" % (room["name"], name, "/".join(exts)))
+    elif not _ss.get("ok"):
         blockers.append("工程分析交接未通过：%s" % (_ss.get("error") or "凭证不可用"))
     else:
         _saved = ((plan.get("seven_stage") or {}).get("revision"))
@@ -1584,7 +1660,7 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
     sp = plan.get("subagent_plan")
     if not sp:
         blockers.append("缺少子代理编制（必须由工程分析 read_design 的房间草案登记）")
-    elif sp.get("decided_by") != SUBPLAN_AUTHORITY:
+    elif not supplied and sp.get("decided_by") != SUBPLAN_AUTHORITY:
         blockers.append("子代理编制不是由【%s】决定的（实际 %r）"
                         % (SUBPLAN_AUTHORITY, sp.get("decided_by")))
     elif _ss.get("ok") and str(sp.get("seven_stage_ticket") or "") != str(_ss.get("ticket") or ""):
@@ -1593,7 +1669,7 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
     # ── ③ 监控器统一核实 ───────────────────────────────────────────────
     # 每次【重算】，不采信任何落盘结论：验收之后若模型/凭据/台账被改动，
     # 这里必须立刻变 stale 并拒绝交付。
-    simulation = _ss.get("ok") and _ss.get("simulation_only") is True
+    simulation = bool(_ss.get("ok") and _ss.get("simulation_only") is True)
     if _ss.get("ok") and sp and not plan_matches_design(sp, _ss, current_task_id(work_dir)):
         blockers.append("编制与当前任务或批准的房间不符，请重新登记。")
     if simulation:
@@ -1617,7 +1693,7 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
 
     # ── ④ ★ 交付前必须有一份汇总 docx ───────────────────────────────
     _docx = None
-    if require_monitor and not simulation:
+    if require_monitor and not simulation and not supplied:
         _docx = _check_docx_deliverable(work_dir=work_dir,
                                         registry_work_dir=registry_work_dir)
         if not _docx.get("ok"):
@@ -1638,7 +1714,7 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
     _banned = ["三防线全部签发", "三防线均已签发", "全部签发", "三道防线全部通过"]
     return {"ok": not blockers, "blockers": blockers, "checked": True,
             "simulation_only": bool(simulation),
-            "analysis_engine": ANALYSIS_ENGINE,
+            "analysis_engine": None if supplied else ANALYSIS_ENGINE,
             # ── 【A8】强放行披露（交付文案的强制输入）──────────────────────
             "bypass": _bypass,
             "bypass_count": _bypass.get("count"),
@@ -1650,7 +1726,7 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
                 "必须原样渲染 bypass_line，并注明这些判定未获真几何 FEA 证据。"
                 if (_bypass.get("count") or 0) > 0 else
                 "本次无强放行记录，可以正常表述三防线结论。"),
-            "seven_stage": {"ok": _ss.get("ok"), "ticket": _ss.get("ticket"),
+            "seven_stage": None if supplied else {"ok": _ss.get("ok"), "ticket": _ss.get("ticket"),
                             "revision": _ss.get("revision"),
                             "analyst_session_id": _ss.get("analyst_session_id"),
                             "error": _ss.get("error")},

@@ -8,13 +8,13 @@ DSH 工程模式是一个面向机械设计的工作台。它从用户要解决�
 
 1. **直接画图型任务**。发来 CAD 二维三视图后，主对话按图核对尺寸，按需用 AutoCAD 画二维图、用 SolidWorks 建模，或同时交付两者。
 2. **AI自主设计机械任务**。需要 AI 确定结构、选型或推导关键参数时，从工程分析 1.1 开始，复核批准后分配建模小屋。
-3. **完备方案下的直接建模任务**。方案已明确结构、尺寸和所需装配关系时，主对话直接用 SolidWorks 建模并验证，多零件装配也适用。
+3. **完备方案下的直接建模任务**。方案已明确结构、尺寸和所需装配关系时，主对话按方案拆分部件、归属与依赖，子代理分批并行建模、验证，按需总装和出图。
 
-主对话用 `workflow_gate.py init "<任务>" --mode 1` 或 `workflow_gate.py init "<任务>" --mode 3` 登记直接任务和交付目录，按提示选用工具，跳过专家卡分析。核验交付物后运行 `workflow_gate.py finish-direct`。使用 `--mode 2` 或省略模式参数时，按原流程进入工程分析。
+模式 1 和 3 跳过专家卡分析。模式 1 用 `workflow_gate.py init "<任务>" --mode 1` 登记，核验交付物后运行 `workflow_gate.py finish-direct`。模式 3 用 `workflow_gate.py init "<任务>" --mode 3` 初始化，按[分工示例](skills/mode-selection/SKILL.md#模式-3--完备方案下的直接建模任务)准备 JSON，用 `workflow_gate.py plan-direct "<分工.json>"` 登记，随后用无参 `workflow_gate.py select` 调度和收尾。使用 `--mode 2` 或省略模式参数时，按原流程进入工程分析。
 
 **仿真设置**按模式独立保存，默认模式 1 关、模式 2 和 3 开。新任务在 `init` 时保存开关值 `simulation_enabled`，后续改动从下个任务生效。关闭时跳过有限元分析（FEA）、疲劳校核和 Webots，保留材料、几何和领域检查。
 
-开启时先用已确认工况和真实零件做 FEA 和疲劳校核。只有仍需补充运动或碰撞验证且本次 `simulation_result.webots_eligible=true` 时，才使用 Webots。强度或疲劳失败必须如实报告。模式 1 和 3 缺少验证条件时，主对话用 `finish-direct --simulation-unavailable "原因"` 记录未验证。
+开启时先用已确认工况和真实零件做 FEA 和疲劳校核。只有仍需补充运动或碰撞验证且本次 `simulation_result.webots_eligible=true` 时，才使用 Webots。强度或疲劳失败必须如实报告。缺少验证条件时，模式 1 用 `finish-direct --simulation-unavailable "原因"` 记录未验证，模式 2、3 由小屋上报缺项。
 
 ## 整体结构
 

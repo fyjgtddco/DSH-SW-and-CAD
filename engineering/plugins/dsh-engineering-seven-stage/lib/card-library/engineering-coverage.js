@@ -3,8 +3,21 @@ import { optimizeCardSelection } from '../analysis-optimizer.js';
 // A short excerpt from a verified card. References are reading leads only,
 // never extra mandatory dependencies or proof that an input was supplied.
 export function cardInputGuide(card,body) {
-  const lines=body.split(/\r?\n/).map(line=>line.trim().replaceAll('**',''));
-  const cells=line=>line.replace(/^\||\|$/g,'').split('|').map(x=>x.trim());
+  // Normalise heading styles before looking for rows. A value beside the
+  // header belongs to this field, not to the following procedure or checks.
+  const lines=body.split(/\r?\n/).map(raw=>{
+    const line=raw.trim().replace(/^(?:-|#{1,6})\s+/,'').replaceAll('**','').replaceAll('｜','|');
+    if(!line.startsWith('输'))return line;
+    return line.replace(/^(输入|输出)(?:[：:]\s*)?字段\s*[|/／][^：:]*[：:]\s*(?=\S)/,'$1字段：')
+      .replace(/^(输入|输出)(?:和所有者|及接口|与接收方|字段\s*→\s*接收方)[：:\s]+/,'$1：')
+      .replace(/^输出[：:](?:候选、数字、模型接口、试验要求或验收结论|字段、状态、单位、接收岗位和建模\/检验用途)([：:\s]+|$)/,
+        (_,separator)=>separator?'输出字段：':'输出字段')
+      .replace(/^输出字段\s*→\s*接收方$/,'输出字段 | 接收方');
+  });
+  // Ignore pipes only inside paired parentheses. A source label such as
+  // "table 5 a)" must not absorb the preceding column separator.
+  const cells=line=>line.replace(/^\||\|$/g,'').replace(/[（(][^（）()]*[）)]/g,
+    group=>group.replaceAll('|','｜')).split('|').map(x=>x.trim());
   const inputs=[],references=new Set();
   function add(value,source='',unit=''){
     if(!value)return;
@@ -13,25 +26,75 @@ export function cardInputGuide(card,body) {
     const local=/^(\d{3})\s*卡(?:输出|给出|提供|结果)?$/.exec(source);
     if(local&&/-\d{3}$/.test(card.id))references.add(card.id.slice(0,-3)+local[1]);
   }
-  const header=lines.findIndex(t=>/^\|\s*(?:输入|输入字段|输入量|必需输入)\s*\|/.test(t)&&/来源|单位/.test(t));
+  const start=lines.findIndex(t=>/^(?:输入(?:字段|（requires)|requires(?:（输入|\s*\/\s*source_of_input))/.test(t));
+  const out=lines.findIndex(t=>/^(?:输出字段(?:\s*\||$)|provides\s*\/\s*consumers$)/.test(t));
+  const header=lines.findIndex((t,i)=>i>start&&(out<0||i<out)&&
+    (/^\|\s*(?:输入|输入字段|输入量|必需输入|名称|字段|信号|参数|数据)\s*\|/.test(t)||
+     start>=0&&i<=start+2&&t.startsWith('|')&&t.includes('来源'))&&/来源|单位|量纲/.test(t)&&
+    (start>=0||!t.includes('接收方')&&!t.includes('用途')));
   if(header>=0){
-    const columns=cells(lines[header]),source=columns.findIndex(c=>c.includes('来源')),unit=columns.findIndex(c=>c.includes('单位'));
+    const columns=cells(lines[header]),source=columns.findIndex(c=>c.includes('来源')),unit=columns.findIndex(c=>/单位|量纲/.test(c));
     for(let i=header+1;lines[i]?.startsWith('|');i++){
       const row=cells(lines[i]);
       if(row.length===columns.length&&!/^:?-+:?$/.test(row[0]))add(row[0],row[source],row[unit]);
     }
   }
   if(!inputs.length){
-    const inline=lines.find(t=>/^(?:-\s*|\|\s*)?(?:必需输入|输入字段|必要输入)\s*[:：|]/.test(t)&&!t.includes('来源/回执'));
-    const index=lines.findIndex(t=>/^输入字段.*来源.*[：:]$/.test(t));
-    const value=inline?.replace(/^.*?(?:必需输入|输入字段|必要输入)\s*[:：|]\s*/,'').replace(/\|$/,'')||
-      (index>=0?lines[index+1]:card.inputs);
-    if(typeof value==='string'&&!/^(?:来源\/回执|无$|未拆出|—|待补)/.test(value.trim()))add(value.trim());
+    const index=lines.findIndex(t=>/^输入字段\s*\|.*(?:来源|单位)/.test(t));
+    if(index>=0){
+      const columns=cells(lines[index]),source=columns.findIndex(c=>c.includes('来源')),unit=columns.findIndex(c=>c.includes('单位'));
+      for(const line of lines.slice(index+1)){
+        if(!line||/^(?:\||顺序|操作顺序|执行(?:[：:、与和／/|]|$)|输出字段|输出[：:]|判据|通过证据|取数)/.test(line))break;
+        const row=cells(line);
+        if(row.length!==columns.length){
+          if(!inputs.length&&row.length===1)add(line);
+          else if(!inputs.length&&row[0].includes('。'))add(row[0].split('。',1)[0]);
+          else if(columns.length===2&&source===1&&row.length===3)add(row[0],row[1]);
+          break;
+        }
+        add(row[0],row[source],row[unit]);
+      }
+    }
+  }
+  if(!inputs.length){
+    const inline=lines.find(t=>/^(?:-\s*|\|\s*)?(?:必需输入|输入字段|必要输入|输入(?:（requires[^）]*）)?)\s*[:：|]/.test(t)&&!/\|.*(?:来源|单位)/.test(t));
+    const value=inline?.replace(/^(?:-\s*|\|\s*)?[^:：|]+[:：|]\s*/,'').replace(/\|$/,'')||
+      lines.find(t=>t.startsWith('责任岗位与状态'))?.match(/触发。输入([^。]+)/)?.[1]||card.inputs;
+    if(typeof value==='string'&&!/^(?:来源\/回执|单位.*\||\||无$|未拆出|—|待补)/.test(value.trim()))
+      add(value.split(/[；;]\s*(?:输出|接口|操作顺序)[：:]/,1)[0].trim());
   }
   references.delete(card.id);
-  if(!inputs.length)return;
-  const summary=inputs.join('；');
-  return {inputs:summary.length>240?summary.slice(0,238)+'…':summary,...(references.size?{references:[...references]}:{})};
+  // Some indexes store the table header in outputs. Only expose the
+  // actual values below it, including CAD features from the source.
+  const values=[];
+  let use=out>=0?cells(lines[out]).findIndex(s=>/用途|特征/.test(s)):-1;
+  const outputRow=out<0?-1:lines.findIndex((line,i)=>i>out&&line);
+  if(outputRow>=0)for(const line of lines.slice(outputRow)){
+    if(!line||/^(?:通过证据|失败|验收|操作顺序|输入字段|判据|依据与资源|原始依据|返工)/.test(line)||
+        lines[outputRow].startsWith('|')&&!line.startsWith('|'))break;
+    if(/^\|[\s:|-]+\|$/.test(line))continue;
+    const row=cells(line.replace(/^-\s*/,''));
+    if(/^(?:输出|名称|字段|输出字段|结果)$/.test(row[0])){
+      use=row.findIndex(s=>/用途|特征|供谁用/.test(s));
+      continue;
+    }
+    values.push([row[0],row[use]].filter(s=>s&&s!=='—').join(' '));
+  }
+  if(!values.length){
+    const inline=lines.find(t=>/^(?:-\s*)?输出(?:字段|（provides[^）]*）)?\s*[:：]\s*\S/.test(t));
+    const value=inline?.replace(/^[^:：]+[:：]\s*/,'')||
+      lines.find(t=>t.startsWith('输出与失败恢复'))?.match(/^输出与失败恢复\s*[：:]?\s*([^。]+)/)?.[1]||card.outputs;
+    if(typeof value==='string'&&value.trim()&&!/^(?:工作状态|状态\/公差|单位.*\||未拆出|无$|—|待补)/.test(value))values.push(value.trim());
+  }
+  if(!inputs.length&&!values.length)return;
+  function summary(rows,limit){
+    const text=rows.join('；');
+    if(text.length<=limit)return text;
+    const width=Math.max(12,Math.floor(limit/rows.length)-1);
+    return rows.map(t=>t.length>width?t.slice(0,width-1)+'…':t).join('；').slice(0,limit);
+  }
+  return {...(inputs.length?{inputs:summary(inputs,240)}:{}),...(values.length?{outputs:summary(values,160)}:{}),
+    ...(references.size?{references:[...references]}:{})};
 }
 
 // A frozen engineering baseline may describe scope in prose, even on tasks
@@ -141,6 +204,19 @@ function engineeringRequirements(baseline, plan) {
   for (const [index, topic] of (plan.reviewTopics ?? []).entries()) {
     if (!(plan.specialtyChecks ?? []).some(spec => spec.topic === topic))
       add('review.' + index, topic, { source: 'reviewTopics', text: topic }, [topic]);
+  }
+  // A general method for the assembly cannot certify either component's
+  // geometry. Keep their evidence gaps independent, even after a match.
+  if(plan.specialtySearchRequired||plan.expanded&&(baseline.modelScope||!plan.selected.some(c=>c.layer==='按需设计'))){
+    const title=baseline.requirement?.text?.trim()??'';
+    const parts=title.length<=70&&!/[，。；,;!！?？\n]|无需|不需要|不使用|不用|不含|排除|禁止|取消/.test(title)?
+      [...new Set(title.split(/以及|与|及其?|、|(?<!饱|混|温)和/).map(t=>t.trim()).filter(t=>t.length>=2&&t.length<=32))]:[];
+    const targets=parts.length>=2&&parts.length<=4?parts:plan.specialtySearchRequired&&!requirements.length?
+      [parts.length===1?parts[0]:'专项机构']:[];
+    for(const [index,part] of targets.entries()){
+      add('modelScope.'+index,part+'的建模依据',{source:'requirement',text:title},
+        ['核对实际尺寸、接口、运动约束与参数出处，缺少专项依据时标明缺口']);
+    }
   }
   return requirements;
 }

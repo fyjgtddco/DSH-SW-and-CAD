@@ -18,6 +18,7 @@ export const CARD_PACKAGE_NAME = 'dsh-sw-and-cad-card';
 export const CARD_INDEX_DIRNAME = '数据与核对';
 export const CARD_MARKDOWN_DIRNAME = '逐卡';
 
+let packageDir;
 function isCardPackage(dir) {
   if (!dir) return false;
   try {
@@ -34,6 +35,8 @@ function isCardPackage(dir) {
  * @returns {string|null} 卡包目录绝对路径；未下载返回 null。
  */
 export function resolveCardPackageDir() {
+  // Cache only a successful location. Recheck the manifest after a package change.
+  if(packageDir&&isCardPackage(packageDir))return packageDir;
   let dir;
   try { dir = path.dirname(fileURLToPath(import.meta.url)); } catch (e) { return null; }
   for (let i = 0; i < 10 && dir; i++) {
@@ -45,13 +48,13 @@ export function resolveCardPackageDir() {
       ...(path.basename(dir)==='node_modules'
         ? [path.join(dir,'dsh-sw-and-cad','engineering','plugins','dsh-engineering-ui',CARD_PACKAGE_NAME)] : []),
     ];
-    for (const cand of direct) if (isCardPackage(cand)) return cand;
+    for (const cand of direct) if (isCardPackage(cand)) return packageDir=cand;
     try {
       const plugins = path.join(dir, 'plugins');
       for (const ent of fs.readdirSync(plugins, { withFileTypes: true })) {
         if (!ent.isDirectory()) continue;
         const cand = path.join(plugins, ent.name, CARD_PACKAGE_NAME);
-        if (isCardPackage(cand)) return cand;
+        if (isCardPackage(cand)) return packageDir=cand;
       }
     } catch (e) { /* 没有 plugins 目录 */ }
     const parent = path.dirname(dir);
@@ -106,13 +109,32 @@ export function findCardMarkdown(id) {
   return mdMapCache.map.get(String(id)) || null;
 }
 
+/** A synchronous selection shares one manifest lookup, never cached file contents. */
+export function cardReader() {
+  const root=resolveCardMarkdownDir();
+  return (id,card,metadata=false)=>{
+    if(!root)return null;
+    const direct=card&&card.id===id&&/^[A-Za-z0-9-]+$/.test(id)&&['基础原则','按需设计'].includes(card.layer)&&
+      Number.isSafeInteger(card.vol)&&path.join(root,card.layer,'第'+card.vol+'卷',id+'.md');
+    let abs=direct,raw;
+    if(abs)try{raw=fs.readFileSync(abs,'utf8');}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+    if(raw===undefined){
+      // Older packages do not use layer/volume directories.
+      abs=findCardMarkdown(id);
+      if(!abs)return null;
+      raw=fs.readFileSync(abs,'utf8');
+    }
+    raw=raw.replace(/^\uFEFF/,'');
+    if(!metadata)return {raw};
+    const st=fs.statSync(abs);
+    return {abs,relPath:path.relative(root,abs).replace(/\\/g,'/'),raw,lines:raw.split(/\r?\n/),mtimeMs:st.mtimeMs,size:st.size};
+  };
+}
+
 /** 读取一张卡的逐卡 Markdown。未找到返回 null；读失败抛错。 */
-export function readCardMarkdown(id) {
-  const abs = findCardMarkdown(id);
-  if (!abs) return null;
-  const raw = fs.readFileSync(abs, 'utf8').replace(/^\uFEFF/, '');
-  const st = fs.statSync(abs);
-  return { abs, relPath: path.relative(resolveCardMarkdownDir(), abs).replace(/\\/g, '/'), raw, lines: raw.split(/\r?\n/), mtimeMs: st.mtimeMs, size: st.size };
+export function readCardMarkdown(id,card) {
+  return cardReader()(id,card,true);
 }
 
 /**

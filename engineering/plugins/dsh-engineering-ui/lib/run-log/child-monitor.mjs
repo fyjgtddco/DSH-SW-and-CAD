@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { projectChildRun, validId } from './model.mjs';
 
 // A TCP probe only authorizes a launch attempt. The existing monitor RPC proves readiness.
-function portState(port) {
+export function portState(port) {
   return new Promise(resolve => {
     const socket = createConnection({ host: '127.0.0.1', port });
     function finish(state) { socket.destroy(); resolve(state); }

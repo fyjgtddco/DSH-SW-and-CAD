@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { workflowGuide } from './workflow-guide.mjs';
 
 const list = value => Array.isArray(value) ? value : [];
@@ -19,8 +20,17 @@ export function readSessionWorkflow(file, sessionId) {
     /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(wf.task_id ?? '') ? wf : null;
 }
 
+export function isSuppliedDesign(wf) {
+  return wf?.task_mode === '3' && wf.requires_subagent === true;
+}
+
+export function matchesSuppliedPlan(wf, plan) {
+  return isSuppliedDesign(wf) && plan?.task_id === wf.task_id && plan.decided_by === 'supplied_design' &&
+    Array.isArray(wf.direct_rooms) && wf.direct_rooms.length > 0 && isDeepStrictEqual(wf.direct_rooms, plan.rooms);
+}
+
 export function isDirectWorkflow(wf) {
-  return ['1', '3'].includes(wf?.task_mode) && ['direct_modeling', 'finished'].includes(wf.step);
+  return !isSuppliedDesign(wf) && ['1', '3'].includes(wf?.task_mode) && ['direct_modeling', 'finished'].includes(wf.step);
 }
 
 const states = {
@@ -53,13 +63,16 @@ export function projectWorkflowExecution(file, wf, analysis, board) {
     };
   }
   const tid = wf?.task_id;
+  const supplied = isSuppliedDesign(wf);
   const dir = wf ? path.dirname(file) : null;
   const mode = dir ? readJson(path.join(dir, 'mode_state.json')) : null;
   const registry = dir ? readJson(path.join(dir, `artifacts_registry.${tid}.json`)) : null;
   const record = wf && typeof wf.work_dir === 'string' && path.isAbsolute(wf.work_dir)
     ? readJson(path.join(wf.work_dir, 'mode2_plan.json')) : null;
-  const plan = record && record.seven_stage?.task_id === tid && record.subagent_plan?.task_id === tid ? record : null;
-  const stale = plan && analysis && (analysis.phase !== 'ready' || plan.seven_stage.revision !== analysis.revision);
+  const plan = record && record.subagent_plan?.task_id === tid && (supplied
+    ? wf.step !== 'direct_planning' && matchesSuppliedPlan(wf, record.subagent_plan)
+    : record.seven_stage?.task_id === tid) ? record : null;
+  const stale = !supplied && plan && analysis && (analysis.phase !== 'ready' || plan.seven_stage.revision !== analysis.revision);
   const planned = list(plan?.subagent_plan?.rooms).filter(room => typeof room?.name === 'string' && room.name);
   const watched = board?.task === tid && Array.isArray(board?.parts) ? board : null;
   const rooms = planned.map(item => {
@@ -115,7 +128,11 @@ export function projectWorkflowExecution(file, wf, analysis, board) {
   const docx = basename(plan?.docx_export?.path);
   const reviewed = rooms.filter(room => models.includes(room) || room.type === 'purchased');
   const closed = reviewed.filter(room => room.closed).length;
-  const stages = [
+  const assignmentRows = rooms.map(room => ({ name: room.name, status: stale ? 'revisit' : 'complete', detail: room.parts.join('、') }));
+  const stages = supplied ? [
+    stage('directPlanning', '按已有方案分工', rooms.length ? 'complete' : wf.step === 'direct_planning' ? 'active' : 'blocked',
+      rooms.length ? `已登记 ${rooms.length} 个房间` : '主会话核对零件清单、分配房间并登记依赖', assignmentRows),
+  ] : [
     stage('intake', '任务与工况确认', loadPending ? 'waiting' : intake,
       loadPending ? '估算载荷待复核' : intake === 'complete' ? '工程需求已确认' : '1.1 确认用途、工况、限制和验收目标', wf ? [
         { name: '工程需求与验收目标', status: intake },
@@ -123,14 +140,19 @@ export function projectWorkflowExecution(file, wf, analysis, board) {
       ] : []),
     stage('handoff', '方案交接与房间编制', stale ? 'revisit' : rooms.length ? 'complete' : 'pending',
       stale ? '方案已变化，编制待重新登记' : rooms.length ? `已登记 ${rooms.length} 个房间` : '等待登记通过复审的方案与编制',
-      rooms.map(room => ({ name: room.name, status: stale ? 'revisit' : 'complete', detail: room.parts.join('、') }))),
+      assignmentRows),
+  ];
+  stages.push(
     stage('model', 'SolidWorks 零件建模', aggregate(model),
       model.length ? `已确认保存 ${model.filter(row => row.status === 'complete').length} / ${model.length} 件` : '等待零件编制', model),
     stage('verification', '材料、物理与领域校核', aggregate(verification), '逐件核对当前版本的三类凭据', verification),
-    stage('simulation', '专项仿真与 Webots', webotsLive ? 'active' : aggregate(simulation),
+    supplied && wf.simulation_enabled === false ? stage('simulation', '专项仿真与 Webots', 'skipped', '本任务未开启仿真')
+    : stage('simulation', '专项仿真与 Webots', webotsLive ? 'active' : aggregate(simulation),
       webotsLive ? `Webots · ${webotsRoom.name} · ${webots.job_state === 'RUNNING' ? '正在运行' : '正在启动'}` : '逐件查看专项仿真结论', simulation),
-    stage('assembly', '整机装配与验证', aggregate(assembly), wf?.assembly_confirmed ? '总装输入已获确认' : '总装输入、装配配合与干涉检查', assembly),
-    stage('drawing', '工程图与格式导出', aggregate(drawing), '零件图、装配图及适用的交付格式', drawing),
+    stage('assembly', '整机装配与验证', supplied && plan && !assembly.length ? 'skipped' : aggregate(assembly),
+      wf?.assembly_confirmed ? '总装输入已获确认' : '总装输入、装配配合与干涉检查', assembly),
+    stage('drawing', '工程图与格式导出', supplied && plan && !drawing.length ? 'skipped' : aggregate(drawing),
+      '零件图、装配图及适用的交付格式', drawing),
     stage('delivery', '整体验收与交付', finished ? 'complete' : 'pending',
       finished ? '流程门禁已归档本任务' : '统一核实、资料汇总与归档', wf ? [
         ...auxiliary,
@@ -139,10 +161,17 @@ export function projectWorkflowExecution(file, wf, analysis, board) {
         { name: 'DOCX 汇总登记', status: docx ? 'complete' : 'unknown', detail: docx },
         { name: '任务归档', status: finished ? 'complete' : 'pending', detail: wf.finished_at },
       ] : []),
-  ];
+  );
   if (auxiliary.length) stages.at(-1).guide = [...workflowGuide.auxiliary, ...workflowGuide.delivery];
   return {
     stages, finished, hasWorkflow: Boolean(wf), modeName: wf?.mode_name,
+    ...(supplied ? { direct: true, roomRun: {
+      taskId: tid, source: '房间编制与执行记录',
+      phase: finished ? '已归档' : wf.step === 'direct_planning' ? '按已有方案分工' : '按房间执行',
+      step: rooms.filter(room => room.status === 'active').map(room => room.name).join('、') || null,
+      done: rooms.filter(room => room.status === 'complete').length, total: rooms.length,
+      workers: mode?.task_id === tid ? rooms.map(room => own(mode.subagents, room.name)?.id).filter(Boolean) : [],
+    } } : {}),
     monitor: !watched && rooms.length ? '暂未取得本任务的监控器逐件看板。' : '',
     files: [...new Set([...rooms.flatMap(room => room.files), ...(docx ? [docx] : [])])],
   };

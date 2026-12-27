@@ -212,6 +212,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from mode_checker import uses_rooms
+
 
 def _import_sibling(name):
     """import 与【本文件同目录】的同级模块，绝不拿到别的副本。
@@ -874,8 +876,7 @@ def cmd_conn_probe_process_only(targets=None):
        让用户到时候自己选择去设置连接啥的，就是只做检测就行了，
        关了 UI 就更新就行了，其他不用搞。"
 
-    conn-probe 会发 COM Dispatch：SW 未开时可能【把它拉起来】，
-      还可能把窗口置前/最大化，10 分钟一次会周期性打断用户。
+    conn-probe 会尝试附着已有 COM 对象，定期自动刷新只需查进程。
     自动刷新必须走这条纯 tasklist 路径：
       · 进程在  → 保持上次完整探测的结论；
       · 进程没了 → connected=False（灯熄灭）；
@@ -1091,30 +1092,19 @@ def get_sw():
 
 
 def _prop(obj, name):
-    """无参 COM 成员在 dynamic dispatch 下按属性访问。"""
-    return getattr(obj, name)
+    """读取标量或文档列表。早期绑定为无参方法，晚期绑定可能已求值。"""
+    value = getattr(obj, name)
+    return value() if callable(value) else value
 
 
 def cmd_status(sw):
-    """SW 连接与文档状态。
-
-    ── 【观察点 8 修复】必须判空：`sw is None` 时优雅返回，而不是崩溃 ──────
-    原实现直接访问 `sw.RevisionNumber`。而 `sw` 在两处会是 None：
-      · 命令属于 _NO_SW_CMDS（纯计算）时，main() 显式把 sw 置为 None；
-      · SW 未安装 / COM 连接失败 / 被其它房间独占导致 Dispatch 失败。
-    此时抛 `AttributeError: 'NoneType' object has no attribute 'RevisionNumber'`，
-    主对话无法用它诊断"SW 到底连上没有"，排查效率极低。
-    现在统一返回 {"ok": false, "connected": false, "error": "sw not connected"}。
-
-    ⚠️ 本函数【只报告拿到的东西】，不主动去连接 SolidWorks ——
-       连接动作由建模命令（get_sw）承担；查询状态不应有启动软件的副作用。
-    """
+    """读取已附着实例的连接与文档状态。"""
     if sw is None:
-        # ── 【连接自检修复】统一走结构化结果（含连接失败的具体原因）──────
         return _sw_not_connected_result("status")
+
     docs = []
     try:
-        dl = sw.GetDocuments
+        dl = _prop(sw, "GetDocuments")
         if dl:
             for i, d in enumerate(dl):
                 if d:
@@ -1128,12 +1118,10 @@ def cmd_status(sw):
         docs = [{"error": str(e)}]
     # 各字段独立取值：任一 COM 成员不可用不应让整条 status 崩掉。
     _fields = {}
-    for _k, _acc in (("revision", lambda: sw.RevisionNumber),
-                     ("visible", lambda: sw.Visible),
-                     ("pid", lambda: sw.GetProcessID),
-                     ("doc_count", lambda: sw.GetDocumentCount)):
+    for _k, name in (("revision", "RevisionNumber"), ("visible", "Visible"),
+                     ("pid", "GetProcessID"), ("doc_count", "GetDocumentCount")):
         try:
-            _fields[_k] = _acc()
+            _fields[_k] = _prop(sw, name)
         except Exception as e:
             _fields[_k] = None
             docs.append({"warn": "%s unavailable: %s" % (_k, e)})
@@ -1318,7 +1306,7 @@ def early_status_snapshot(sw=None):
         except Exception:
             _out["binding"] = None
         try:
-            _rev = getattr(sw, "RevisionNumber", None)
+            _rev = _prop(sw, "RevisionNumber")
             _out["revision"] = str(_rev) if _rev is not None else None
         except Exception:
             _out["revision"] = None
@@ -1686,12 +1674,13 @@ def cmd_doctor(sw):
         try:
             result["solidworks"] = {
                 "connected": True,
-                "revision": str(sw.RevisionNumber),
+                "revision": str(_prop(sw, "RevisionNumber")),
                 "visible": bool(sw.Visible),
                 "binding": getattr(sw, "_dsh_binding", None),
             }
             import swapi
-            result["solidworks"]["version_major"] = swapi._version_major(sw)
+            major = result["solidworks"]["revision"].partition(".")[0]
+            result["solidworks"]["version_major"] = int(major) if major.isdecimal() else 0
             tmpl = swapi.get_part_template(sw)
             result["template"] = tmpl or "NOT FOUND (请检查 SolidWorks 模板目录)"
         except Exception as e:
@@ -1879,7 +1868,7 @@ def cmd_info(sw):
         "title": _prop(d, "GetTitle"),
         "path": _prop(d, "GetPathName") or "",
         "type": _doc_type_name(_prop(d, "GetType")),
-        "saved": d.GetSaveFlag if hasattr(d, "GetSaveFlag") else None,
+        "saved": _prop(d, "GetSaveFlag") if hasattr(d, "GetSaveFlag") else None,
     }
 
 
@@ -1888,7 +1877,7 @@ def cmd_list(sw):
     if sw is None:
         return _sw_not_connected_result("list")
     try:
-        docs = sw.GetDocuments
+        docs = _prop(sw, "GetDocuments")
         out = []
         if docs:
             for i, d in enumerate(docs):
@@ -1901,7 +1890,7 @@ def cmd_list(sw):
                     })
         return {"ok": True, "count": len(out), "docs": out}
     except Exception:
-        n = sw.GetDocumentCount
+        n = _prop(sw, "GetDocumentCount")
         out = []
         for i in range(n):
             try:
@@ -3323,12 +3312,14 @@ def _verify_run_artifacts(script_path, result):
 
 # 模式由任务输入决定。仅未登记的旧调用需要从零件数和脚本内容推断装配风险。
 def _mode2_preflight_for_run(script_path, room=None):
-    """建模脚本执行前的 Mode 2 前置校验。返回 {ok} 或 {ok:False, ...}。"""
-    # ① 先看是不是已经在 Mode 2 里干活（room-start 已做过编制校验）
+    """建模脚本执行前核对任务与房间身份。"""
+    import mode_gate as _mg
+    _st = _mg.load_state() or {}
+    wf = _mg._read_json_file(_mg.WORKFLOW_STATE_PATH) or {}
+    checked = _mg.direct_room_access(room, _st, wf)
+    if checked is not None:
+        return {**checked, "via": "mode3_active_room"} if checked["ok"] else checked
     try:
-        import mode_gate as _mg
-        _st = _mg.load_state() or {}
-        wf = _mg._read_json_file(_mg.WORKFLOW_STATE_PATH) or {}
         if wf.get("task_mode") in ("1", "3"):
             import workflow_gate as _wg
             if (wf.get("step") == "direct_modeling" and wf.get("task_id")
@@ -3408,7 +3399,7 @@ def _mode2_preflight_for_run(script_path, room=None):
         "why": "主对话先按实际图纸或方案选工具。需 AI 设计时必须先分析、复核与登记编制。",
         "how": [
             '1) 主对话用 python workflow_gate.py init "<任务>" --mode 1、2 或 3 登记任务。',
-            "   按 CAD 三视图复现选 1，完备方案选 3，直接按返回的工具建议建模。以下只用于模式 2。",
+            "   按 CAD 三视图复现选 1，完备方案选 3 并用 plan-direct 登记分工、select 派工。以下只用于模式 2。",
             "2) 真实根会话调 engineering_analysis_step action=start 开工；",
             "3) 按 status.question 用 ask_user_question 提问并 action=capture 回填；",
             "4) 全部问题完成并通过独立复核后，请真人批准当前版本；",
@@ -7974,7 +7965,7 @@ def _strip_room_args(args):
 
 
 def _detect_gate_room(args):
-    """检测房间名。并行模式(mode=2)下 --room 强制，缺失返回 None 让 caller 报错。"""
+    """检测房间名。并行建模无法确定房间时返回 None。"""
     # 1. 优先从 --room 参数读取
     for i, arg in enumerate(args):
         if arg == "--room" and i + 1 < len(args):
@@ -7991,7 +7982,7 @@ def _detect_gate_room(args):
             try:
                 with open(ms_path, "r", encoding="utf-8") as f:
                     ms = json.load(f)
-                if str(ms.get("mode", "1")) == "2":
+                if uses_rooms(ms):
                     # ── 【Bug5 修复】区分并行/串行，不再一律返回 None ──────
                     # ── 【BUG-04 修复】统一走 _authoritative_parallel_mode() ─
                     #   与 main()/room-start 共用同一权威来源，杜绝结论相反。
@@ -8277,6 +8268,12 @@ def _gate_sw_lock(room, command=None):
     ⚠️ 没有 DSH_SW_LOCK_OFF 旁路了。那个开关的语义是"跳过取锁"，
        在接管模式下等于绕过唯一权威 —— 教程 3.1 明令关闭这类旁路。
     """
+    import mode_gate as _mg
+    checked = _mg.direct_room_access(room)
+    if checked is not None and not checked["ok"]:
+        return {"denied": True, "code": checked["gate"], "error": checked["error"]}
+    if checked:
+        room = checked["room"]
     client = _monitor_client()
     if client is None:
         return {"denied": True, "code": "MONITOR_CLIENT_MISSING",
@@ -8290,7 +8287,8 @@ def _gate_sw_lock(room, command=None):
     cmd_id = "%s:%s:%s" % (room or "-", os.getpid(), uuid.uuid4().hex[:12])
     _room_heartbeat(room, "acquired")
     try:
-        out = client.permit(room, cmd_id, part=None)
+        session = {"session": checked["session"]} if checked else {}
+        out = client.permit(room, cmd_id, part=None, **session)
     except Exception as e:
         code = getattr(e, "code", "MONITOR_ERROR")
         extra = getattr(e, "extra", {}) or {}
@@ -8420,7 +8418,7 @@ def main():
             "note": "本输出为纯说明，不连接 SolidWorks、不取锁、不改任何状态",
             "usage": "python sw_bridge.py <命令> [参数...] [--room <房间名>]",
             "commands": {
-                "status": "连接状态 / 版本 / 已开文档（只读）",
+                "status": "只读已运行实例的连接状态、版本和文档，不启动 SolidWorks",
                 "doctor": "环境自检（新电脑先跑这个，只读）",
                 "sw-proc": "查看 SLDWORKS.EXE 进程与 PID（只读，不连 SW）",
                 "ping": "轻量存活探测（只读，不连 SW）",
@@ -8505,6 +8503,8 @@ def main():
                          ensure_ascii=False))
         sys.exit(2)
     cmd = args[0]
+    # 查询及展示只能附着现有实例。普通 Dispatch 即使在探测到进程后仍可能冷启动。
+    _ATTACH_ONLY = {"status", "doctor", "info", "list", "show"}
     # ══ 【P2/S2 修复】全局停机开关：命令入口第一行检查（_stop.py）══════════
     # 现场（减速机任务 §7 P2）：用户已下达停止令，子代理手里的下一条
     #   sw_bridge 命令仍照常执行 → 停止后仍有建模进程在跑。根因是入口不查
@@ -8535,11 +8535,12 @@ def main():
     _pmode = None
     try:
         import json as _json
-        _mg_path = _get_mode_gate_path()
+        # 并行模式查询会对齐并回写工作流状态，诊断命令无需进入该路径。
+        _mg_path = None if cmd in _ATTACH_ONLY or cmd in ("ping", "conn-probe") else _get_mode_gate_path()
         if _mg_path and os.path.exists(os.path.join(os.path.dirname(_mg_path), "mode_state.json")):
             with open(os.path.join(os.path.dirname(_mg_path), "mode_state.json"), "r", encoding="utf-8") as _f:
                 _ms = _json.load(_f)
-            if str(_ms.get("mode", "1")) == "2":
+            if uses_rooms(_ms):
                 _need_room = True
                 # ── 【Bug5 修复】读取权威落盘的并行模式 ──────────────────
                 # 原实现只看 mode==2 就强制 --room，【完全不区分 D/E】：
@@ -8581,7 +8582,7 @@ def main():
     #
     # ① 跳锁/豁免 --room：只读诊断类不需要 SW 独占权。
     #    原先 doctor 因 parallel_mode=D 被强制要求 --room，无法做独立环境自检。
-    #    ⚠️ 在本集合【不等于】不连 SW —— doctor/status/info/list 必须连，
+    #    ⚠️ 在本集合【不等于】不连 SW —— doctor/info/list 必须连，
     #       否则无法回答"SW 到底连上没有"（这正是本集合存在的意义）。
     _NO_LOCK_CMDS = {"self-path", "doctor", "status", "info", "list",
                      "sw-proc", "help", "version", "ping",
@@ -8650,7 +8651,7 @@ def main():
                      # （主对话想全局核查装配质量时没有房间归属）。
                      "asm-verify"}
     # ② 真正不碰 SolidWorks 的命令（main() 据此把 sw 置为 None）。
-    #    ⚠️ 绝不包含 doctor / status / info / list —— 它们必须连 SW。
+    #    ⚠️ 绝不包含 doctor / info / list —— 它们必须连 SW。
     #
     # ── 【BUG-02 实机补强】纯计算命令【不连接 SolidWorks】─────────────
     # 原实现无条件 get_sw()，即使 physics-* 这类完全不碰 SW 的命令
@@ -8701,7 +8702,7 @@ def main():
     #   几何、不写业务产物；主对话（不属于任何房间）想全局看一眼 SW 现状时，
     #   原先被"并行模式下必须指定 --room"直接拒掉(exit=2)，而主对话没有
     #   --room 归属 → 全局诊断路径彻底断掉。
-    # 因此：本集合豁免 --room 与 SW 锁，但【仍然】执行 get_sw()。
+    # 因此：本集合豁免 --room 与 SW 锁，只附着已运行的实例。
     # 注意：真正写文件的 drawing / dwg / run / annotate / title-block 等
     #   【仍强制】--room（见 _ROOM_REQUIRED_CMDS），锁与产物归属不受影响。
     _DIAG_NO_ROOM_CMDS = {"show"}
@@ -8800,6 +8801,7 @@ def main():
         # 教程 3.3：begin 成功之前不得创建实际 CAD worker。
         # 排队时【直接返回 job id】—— 不 sleep、不重试、不占回合（图一的根因）。
         _lock = _gate_sw_lock(_room_id, command=cmd)
+        _room_id = _lock.get("room") or _room_id
         # 把本次命令 ID 传给同进程内的 cmd_run，用于逐零件上报（教程 4）。
         # 用环境变量而不是参数，是因为 cmd_run 的签名被多个入口复用；
         # 它只在本进程生命周期内有效，子进程会继承 —— 这正是我们要的
@@ -8849,12 +8851,7 @@ def main():
             except Exception:
                 _build_win = None
     try:
-        # ── 【连接自检修复】只把【真正不碰 SW】的命令置 None ─────────────
-        # _NO_SW_CMDS 现在只含 纯计算(physics-*/cad-validate) / 仅CAD(ac-*) /
-        #   纯本地元信息(self-path/version/ping/sw-proc) 三类。
-        #   doctor / status / info / list 【不在】其中 → 它们会真实建立 SW
-        #   连接，从而能回答"SW 到底连上没有"（原先它们被误置 None，
-        #   导致自检永远失败）。
+        # _NO_SW_CMDS 不预先连接 SW，_ATTACH_ONLY 只能读取现有 COM 实例。
         #
         # ── 【连接自检修复】连接失败【不再】把 traceback 抛给 AI ──────────
         # 原实现 get_sw() 一旦抛异常就冒泡到外层 except → exit 1 + traceback，
@@ -8866,6 +8863,16 @@ def main():
         _LAST_SW_CONNECT_ERROR = None
         if cmd in _NO_SW_CMDS:
             sw = None
+        elif cmd in _ATTACH_ONLY:
+            sw = None
+            processes, error = _sw_processes()
+            if not processes or error:
+                _LAST_SW_CONNECT_ERROR = error or "未检测到 SLDWORKS.EXE 进程"
+            else:
+                try:
+                    sw = _import_sibling("conn_state").get_active_sw()
+                except Exception as exc:
+                    _LAST_SW_CONNECT_ERROR = "无法附着已运行的 SolidWorks: %s" % exc
         else:
             try:
                 sw = get_sw()
@@ -8885,7 +8892,7 @@ def main():
         #   这里统一在【派发之前】拦一次，语义单一、不可能漏。
         #
         # 三类命令【必须放行】，它们各自的语义本来就不依赖 sw：
-        #   · status / doctor  —— 【诊断类】：sw=None 恰恰是它们要报告的事实；
+        #   · status / doctor   —— 【诊断类】：sw=None 恰恰是它们要报告的事实；
         #   · close-all         —— 【释放类】：本体是 taskkill 兜底，
         #        恰恰在 SW 卡死/连不上时最需要能用（拦截它会形成死结：
         #        "连不上 → 想关掉它 → 因连不上被拒"）；
@@ -8900,6 +8907,10 @@ def main():
 
         if cmd == "status":
             result = cmd_status(sw)
+            result.update(command=cmd, running=None if error else bool(processes),
+                          pids=[p.get("pid") for p in processes])
+            if sw is None:
+                result["hint"] = "本次只读检查未启动 SolidWorks。使用外部监控器时由监控器管理实例。"
         elif cmd == "doctor":
             result = cmd_doctor(sw)
         elif cmd == "open":
@@ -9120,7 +9131,7 @@ def main():
             result = cmd_conn_status()
         # ── 【10 分钟自动刷新】纯进程层检测（零 COM / 零弹窗）──────────────
         #   设置页每 10 分钟调它一次：只看进程在不在，没了就把灯熄灭。
-        #   与 conn-probe 严格分开 —— 后者会发 COM，可能把软件拉起来。
+        #   与 conn-probe 严格分开，自动刷新不访问 COM。
         elif cmd == "conn-probe-process-only":
             _pot = None
             for _i in range(1, len(_args)):

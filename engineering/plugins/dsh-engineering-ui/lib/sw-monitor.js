@@ -27,7 +27,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { isDirectWorkflow, readSessionWorkflow } from './run-log/workflow-execution.mjs';
+import { portState } from './run-log/child-monitor.mjs';
+import { isDirectWorkflow, isSuppliedDesign, matchesSuppliedPlan, readSessionWorkflow } from './run-log/workflow-execution.mjs';
 
 /** 监控器配置文件名（放在工程状态目录里，与 mode_state.json 同级）。 */
 export const CONFIG_NAME = 'sw_monitor.json';
@@ -64,6 +65,27 @@ const NEEDS_TASK = new Set([
 /** 需要长时间阻塞的操作（HTTP 等待窗给足，其余给短窗）。 */
 const LONG_OPS = new Set(['acquire', 'wait-rooms']);
 
+function stateRecord(dir, file) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8').replace(/^\uFEFF/, '')); }
+  catch { return null; }
+}
+
+// 已有方案由 select 登记监控器计划。子代理只能使用本轮分给自己的唯一活动房间。
+function assignedRoom(dir, wf, session, requestedRoom) {
+  const mode = stateRecord(dir, 'mode_state.json');
+  const rooms = Object.keys(mode?.rooms || {}).filter(name =>
+    mode.rooms[name]?.active === true && mode.rooms[name].task_id === wf.task_id &&
+    mode.subagents?.[name]?.id === session);
+  if (!session || !wf.seven_stage_root_session_id || session === wf.seven_stage_root_session_id ||
+      wf.step !== 'user_selected' || wf.monitor_plan?.ok !== true || !wf.task_id ||
+      mode?.mode !== '3' || mode.requires_subagent !== true || mode.task_id !== wf.task_id ||
+      rooms.length !== 1 || (requestedRoom !== undefined && requestedRoom !== rooms[0])) {
+    throw Object.assign(Error('SUBAGENT_BINDING_REQUIRED: 请核对本任务的 select、room-start 和 subagent-assign。'),
+      { code: 'SUBAGENT_BINDING_REQUIRED' });
+  }
+  return rooms[0];
+}
+
 /**
  * 读取接入配置。缺失 / 损坏 → null（= 未接入，调用方据此走"未接管"分支）。
  * @param {string} stateDir 工程状态目录
@@ -80,7 +102,9 @@ export function readConfig(stateDir) {
     const raw = JSON.parse(text);
     if (!raw || typeof raw !== 'object' || raw.enabled !== true) return null;
     if (!raw.url || typeof raw.url !== 'string') return null;
-    if (!raw.tokenFile || typeof raw.tokenFile !== 'string') return null;
+    if (!Object.hasOwn(raw, 'tokenFile')) raw.tokenFile = path.join('sw_monitor_data', 'host.token');
+    if (typeof raw.tokenFile !== 'string' || !raw.tokenFile.trim()) return null;
+    raw.tokenFile = path.resolve(stateDir, raw.tokenFile);
     return raw;
   } catch (e) {
     return null;
@@ -217,13 +241,13 @@ export class MonitorBridge {
       && !/(?:[. ]|\.sldprt)$/i.test(s) && !/^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(s);
     return {
       name: 'engineering_direct_part',
-      description: '仅工程主会话在模式 1 按三视图、模式 3 按完整方案直接建一个 SolidWorks 零件。'
+      description: '模式 1 主会话或模式 3 已绑定的建模子代理创建一个 SolidWorks 零件。模式 3 主会话先用 plan-direct 分工并执行 select，子代理只提交本房间的零件。'
         + '只接受监控器白名单工序，长度用 mm。用 job_output 核实 state=saved 再建下一件。不能生成装配体或工程图。',
       parameters: { type: 'object', additionalProperties: false, required: ['taskId', 'part', 'material', 'steps'],
         properties: {
           taskId: { type: 'string', description: '本次 init 返回的 task_id' },
           part: { type: 'string', description: '零件名，不含路径和扩展名，保存至 parts/<零件名>.SLDPRT' },
-          parts: { type: 'array', items: { type: 'string' }, description: '多件时每次传同一份完整零件名列表，包含 part' },
+          parts: { type: 'array', items: { type: 'string' }, description: '主会话多件时每次传同一份完整零件名列表，包含 part。房间子代理可省略此字段。' },
           material: { type: 'string', description: '指定材料牌号' },
           steps: { type: 'array', minItems: 1, maxItems: 500,
             description: 'sketch ["Front Plane"、"Top Plane" 或 "Right Plane" 中一个]，circle [x,y,r]，rectangle [cx,cy,w,h]，line [x1,y1,x2,y2]，end_sketch []，extrude/cut [深度]，gear [模数,齿数,厚度,孔径]，helix_gear [模数,齿数,厚度,螺旋角,压力角,孔径]。',
@@ -237,8 +261,9 @@ export class MonitorBridge {
         try {
           const { agent, signal, callId, rootCallId } = exec;
           const { id: session, header = {} } = agent?.session ?? {};
-          if (!session || header.origin === 'subagent' || header.parentSession || agent.parentSession || agent.parentId
-              || Number(agent.delegationDepth ?? header.delegationDepth ?? 0) !== 0 || !await isEngineeringScope(agent)) {
+          const parent = header.parentSession || agent?.parentSession || agent?.parentId;
+          const child = parent || header.origin === 'subagent' || Number(agent?.delegationDepth ?? header.delegationDepth ?? 0) !== 0;
+          if (!session || !await isEngineeringScope(agent)) {
             throw Error('ROOT_SESSION_REQUIRED');
           }
           const dir = this.stateDirFn();
@@ -246,12 +271,25 @@ export class MonitorBridge {
           const current = () => {
             if (signal?.aborted || runControl.isSafeStopping(agent) || fs.existsSync(path.join(dir, 'STOP_ALL'))
                 || /^(1|true|yes|on|stop|stopped|kill|halt)$/i.test(process.env.DSH_KILL_SWITCH?.trim())) throw Error('TASK_STOPPED');
-            const wf = readSessionWorkflow(path.join(dir, 'workflow_state.json'), session);
+            const wf = readSessionWorkflow(path.join(dir, 'workflow_state.json'), parent || session);
+            if (isSuppliedDesign(wf)) {
+              if (!parent || session === wf.seven_stage_root_session_id) throw Error('SUBAGENT_REQUIRED: 已有方案须由主会话用 plan-direct 登记分工，再由绑定的房间子代理建模。');
+              if (wf.task_id !== taskId || !path.isAbsolute(wf.work_dir || '')) throw Error('DIRECT_TASK_REQUIRED');
+              const room = assignedRoom(dir, wf, session);
+              const plan = stateRecord(wf.work_dir, 'mode2_plan.json')?.subagent_plan;
+              if (!matchesSuppliedPlan(wf, plan)) throw Error('DIRECT_PLAN_MISMATCH');
+              const spec = plan.rooms.find(item => item?.name === room);
+              if (!['structural', 'transmission', 'housing', 'support', 'spring', 'thermal', 'corrosion'].includes(spec?.type) ||
+                  !Array.isArray(spec.parts) || !spec.parts.includes(part) || !Array.isArray(parts) ||
+                  !parts.every(name => spec.parts.includes(name))) throw Error('PART_NOT_ASSIGNED');
+              return { root: wf.work_dir, room };
+            }
+            if (child) throw Error('ROOT_SESSION_REQUIRED');
             if (!isDirectWorkflow(wf) || wf.step !== 'direct_modeling' || wf.task_id !== taskId
                 || !path.isAbsolute(wf.work_dir || '')) throw Error('DIRECT_TASK_REQUIRED');
-            return wf.work_dir;
+            return { root: wf.work_dir, room: '主会话建模' };
           };
-          const root = current();
+          const { root, room } = current();
           if (!Array.isArray(parts) || parts.length > 200 || !parts.includes(part) || !parts.every(validName)
               || new Set(parts.map(p => p.toLowerCase())).size !== parts.length) throw Error('INVALID_PARTS');
           if (typeof material !== 'string' || !material.trim() || material.length > 180) throw Error('INVALID_MATERIAL');
@@ -259,12 +297,11 @@ export class MonitorBridge {
               || !steps.every(s => operations.includes(s?.op) && Array.isArray(s.args))) throw Error('COM_STEPS_INVALID');
           const jobs = ctx.get('jobs');
           if (!jobs?.start) throw Error('JOBS_UNAVAILABLE');
-          // 监控器按任务隔离 SW 使用权。这里仅登记监控身份，不创建子代理。
-          const room = '主会话建模';
-          await this.call('plan', { task: taskId, root, rooms: [{ name: room, type: 'model', parts }] }, signal);
+          if (!child) await this.call('plan', { task: taskId, root, rooms: [{ name: room, type: 'model', parts }] }, signal);
           const board = await this.call('board', { task: taskId }, signal);
           const row = board.parts.find(p => p.room === room && p.name === part);
-          if (board.task !== taskId || current() !== root || !row) throw Error('TASK_CHANGED');
+          const latest = current();
+          if (board.task !== taskId || latest.root !== root || latest.room !== room || !row) throw Error('TASK_CHANGED');
           if (!['not_started', 'failed', 'rebuilding'].includes(row.state)) throw Error('PART_NOT_READY: ' + row.state);
           const file = 'parts/' + part + '.SLDPRT';
           if (fs.existsSync(path.join(root, file))) throw Error('OUTPUT_ALREADY_EXISTS');
@@ -383,17 +420,22 @@ export class MonitorBridge {
    * 返回 { state: 'reserved'|'queued', ticket, lease?, position? }
    */
   async acquire({ room, session, wait_s = 0 } = {}) {
+    const dir = this.stateDirFn();
+    const wf = stateRecord(dir, 'workflow_state.json');
+    const supplied = isSuppliedDesign(wf);
+    if (supplied) assignedRoom(dir, wf, session, room);
     const ticket = 'tk-' + randomUUID();
+    const scope = { room, session: session || '', ticket, ...(supplied ? { task: wf.task_id } : {}) };
     let got = await this.call('request', {
-      room, session: session || '', ticket,
+      ...scope,
       timeout: Math.max(0, Math.min(Number(wait_s) || 0, 25)),
     });
     // 队首会立刻被预留；否则在队列里等。wait_s>0 时让监控器自己阻塞到
     // 有结论（最多 25 秒，适配器会自动续窗）。
     if (got.state === 'reserved' || got.state === 'claimed') {
-      const claimed = await this.call('claim', { room, session: session || '', ticket });
+      const claimed = await this.call('claim', scope);
       if (room) this.tickets.set(String(room), ticket);
-      return Object.assign({ ticket }, got, claimed);
+      return { ticket, ...got, ...claimed, ...(supplied ? { binding: { ...scope, lease: claimed.lease } } : {}) };
     }
     if (room) this.tickets.set(String(room), ticket);
     return Object.assign({ ticket }, got);
@@ -430,6 +472,19 @@ export class MonitorBridge {
       out.pulse_alive = false;
       out.error = String((e && e.message) || e);
       out.code = (e && e.code) || null;
+      try {
+        const url = new URL(cfg.url);
+        if (url.protocol === 'http:' && url.hostname === '127.0.0.1') {
+          const state = await portState(Number(url.port || 80));
+          out.serviceDown = state === 'closed' || state === 'timeout';
+          if (out.serviceDown) {
+            out.detail = { code: out.code, error: out.error };
+            out.code = 'MONITOR_SERVICE_DOWN';
+            out.error = out.serviceHint = '监控器未启动或端口不可达。执行 python mode_gate.py sw-monitor start，'
+              + '确认旧命令和 COM 操作排空后再执行 python mode_gate.py sw-monitor attach --drained。';
+          }
+        }
+      } catch { /* 配置不合法时保留原始错误。 */ }
     }
     return out;
   }

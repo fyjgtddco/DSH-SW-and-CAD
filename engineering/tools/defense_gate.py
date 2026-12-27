@@ -2979,7 +2979,8 @@ def check_room_defense(room, require_physics=None):
         require_physics = room_type_requires_physics(rtype)
 
     # 关闭仿真只免交缺失的物理凭据。已生成的结果仍须核验，领域校核独立执行。
-    skip_fea = (require_physics and state.get("task_mode") == "2"
+    from mode_checker import uses_rooms
+    skip_fea = (require_physics and uses_rooms(state)
                 and state.get("simulation_enabled") is False and not physics_attest_read_path(room))
     details = {}
     blockers = []

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-const {resolveCardPackageDir}=await import('../lib/card-library/card-package.js');
+const {resolveCardPackageDir,readCardMarkdown}=await import('../lib/card-library/card-package.js');
 if (!resolveCardPackageDir()) { console.log('SKIP catalog-selection: expert card package is not installed'); process.exit(0); }
 const {catalog,decide,scopePlan,fullCard}=await import('../lib/card-library/catalog.js');
+const {cardInputGuide}=await import('../lib/card-library/engineering-coverage.js');
 const input=text=>({requirement:{text},inputs:{},profile:[],expandCards:true,scopeFirst:true});
 const select=text=>{
   const plan=decide(input(text));
@@ -151,5 +152,116 @@ assert.ok(!motion.inputGuide['V5-C01-013'].references.includes('V5-C01-012'),'�
 assert.ok(!motion.selectionOptimization.topics?.some(t=>['单个','轨迹'].includes(t.goal)));
 assert.ok(motion.selectionOptimization.readingHints.some(c=>c.id==='V5-C01-010'));
 assert.ok(!motion.selected.some(c=>c.id==='V5-C01-010'));
+// Exercise both the warm excerpt cache and a modified in-memory copy of
+// the exact same card, without writing to the installed package.
+const joint='V5-C01-011';
+const original=structuredClone(motion.inputGuide[joint]);
+motion.inputGuide[joint].inputs='另一个任务';
+motion.inputGuide[joint].references?.push('OTHER-999');
+assert.deepEqual(decide(input('机械臂空载轨迹演示，空间定位并改变工具姿态')).inputGuide[joint],original);
+const md=readCardMarkdown(joint,catalog().cards.get(joint));
+assert.ok(md.size>0&&md.lines.length>1);
+assert.throws(()=>fullCard(joint,true,()=>({raw:md.raw.replaceAll(joint,joint+' changed')})),/CARD_BODY_VERSION_CHANGED/);
+assert.ok(fullCard(joint,true).body.includes(joint));
 assert.ok(!decide(input('并联机械臂空载轨迹演示')).selectionOptimization.readingHints.some(c=>c.id==='V5-C01-010'));
+const questionsOf=text=>scopePlan(detailed(text)).questions.map(q=>q.question).join(' ');
+assert.doesNotMatch(questionsOf('船用冷库风机'),/推进系统/);
+assert.match(questionsOf('船用推进器'),/推进系统/);
+assert.doesNotMatch(questionsOf('轨道车辆车门'),/走行部|轮对/);
+const mesh=decide(detailed('一对圆柱齿轮对啮合间隙'));
+assert.ok(!mesh.specialtyChecks?.some(f=>f.subject==='轮对'));
+assert.ok(!mesh.selectionOptimization.webSearch?.terms.includes('轮对'));
+assert.ok(!mesh.selected.some(c=>c.id==='V7-J02-R3-01-008'));
+assert.doesNotMatch(questionsOf('车轮对中'),/走行部/);
+assert.match(questionsOf('列车轮对'),/走行部/);
+assert.match(questionsOf('数控铣床刀盘'),/整机布局|哪些部分/);
+assert.doesNotMatch(questionsOf('铣刀盘'),/哪些作业机构/);
+assert.match(questionsOf('盾构刀盘'),/哪些作业机构/);
+assert.doesNotMatch(questionsOf('矿山通风设备'),/截割|出料/);
+for(const task of ['风电塔架巡检机器人','采煤机远程维修设备','汽轮机叶片检修装置']){
+  assert.match(questionsOf(task),/被维护设备/);
+  assert.doesNotMatch(questionsOf(task),/作业机构|发电机|转子/);
+}
+assert.doesNotMatch(hintsFor('水下自主巡检机器人'),/室内|医院|插秧/);
+assert.doesNotMatch(hintsFor('深海观测机器人'),/管道检测|管道清洗/);
+assert.match(hintsFor('深海观测机器人'),/水下机器人/);
+assert.doesNotMatch(hintsFor('流体管路安装'),/符号/);
+assert.match(hintsFor('流体管路图形符号判读'),/符号/);
+assert.doesNotMatch(questionsOf('多足搬运机器人'),/上身|站立平衡/);
+assert.match(questionsOf('多足搬运机器人'),/步态|足端/);
+assert.match(hintsFor('多足行走机器人'),/移动功能/);
+const assemblies=decide(detailed('清洗滚筒与皮带传动系统'));
+assert.ok(assemblies.selected.some(c=>c.id==='V5-A04-001'));
+for(const item of ['清洗滚筒','皮带传动系统'])assert.ok(assemblies.selectionOptimization.uncovered.includes(item+'的建模依据'));
+assert.match(hintsFor('医院配送服务机器人'),/医院/);
+assert.doesNotMatch(hintsFor('高速旋转轴'),/外协/);
+assert.doesNotMatch(hintsFor('独立动力源选型'),/符号词典/);
+assert.doesNotMatch(hintsFor('齿轮箱状态维护方案'),/磨损补偿和维护调整/);
+assert.match(hintsFor('起重机构的工作循环评估'),/机构工作级别/);
+assert.doesNotMatch(hintsFor('起重机构的工作循环评估'),/整机工作级别/);
+assert.match(hintsFor('假肢驱动单元'),/假肢.*驱动/);
+assert.match(questionsOf('轻量假肢驱动机构'),/上肢|下肢/);
+assert.doesNotMatch(hintsFor('下肢假肢驱动单元'),/假肢臂|上肢/);
+assert.doesNotMatch(decide(detailed('小型自主作业机械臂')).recall[1].examples[0].title,/医院|军用/);
+assert.doesNotMatch(hintsFor('室外辅助机器人'),/康复/);
+assert.ok(need(['医院服务机器人']).some(c=>c.title.includes('医院服务机器人')));
+const webTerms=text=>decide(detailed(text)).selectionOptimization.webSearch?.terms??[];
+for(const [task,object,condition] of [
+  ['高压气体管路与法兰维护设备','管路','高压'],
+  ['多足越障检测机器人与平台','机器人','多足'],
+  ['深海测量设备与管道连接','管道连接','深海'],
+  ['液压站远程维护系统','液压站','远程维护'],
+  ['多工位凸轮分度装置与包装机','凸轮','分度']
+]){
+  const terms=webTerms(task);
+  assert.ok(terms.includes(object)&&terms.includes(condition),task+' => '+terms.join('/'));
+  assert.ok(terms.length<=3);
+}
+assert.ok(!webTerms('管路和阀门，无需高温').includes('高温'));
+for(const [text,fragment] of [['运输机器人夹具','运输机'],['包装机械手','包装机'],['流体管路接头','流体管']]){
+  const opt=decide(detailed(text)).selectionOptimization;
+  assert.ok(!opt.webSearch?.terms.includes(fragment),fragment);
+  assert.ok(!opt.readingHints.some(c=>c.for.some(t=>t===fragment)),fragment);
+}
+assert.ok(need(['带式运输机与运输机器人']).some(c=>c.title.includes('带式运输机')));
+assert.ok(need(['带式运输机']).some(c=>c.title.includes('拉紧装置')));
+assert.doesNotMatch(questionsOf('洁净室检测设备'),/搬运|接触工件/);
+assert.doesNotMatch(questionsOf('空间站检修机械手'),/工位|桌面/);
+for(const term of ['齿轮系统','叶轮系统'])assert.ok(!need([term],Infinity).some(c=>c.matches.includes('轮系')));
+assert.ok(need(['轮系']).some(c=>c.matches.includes('轮系')));
+const periodic=decide(detailed('高速凸轮分度工作台'));
+assert.ok(periodic.selectionOptimization.readingHints.some(h=>/凸轮/.test(h.title)&&/分度角/.test(h.inputs)&&/凸轮轮廓/.test(h.outputs)));
+assert.ok(!periodic.selectionOptimization.readingHints.some(h=>/弧焊|位置控制系统/.test(h.title)));
+assert.ok(!periodic.selectionOptimization.readingHints.some(h=>/不宜用于高速/.test(catalog().cards.get(h.id).exclude)));
+assert.ok(!periodic.selected.some(c=>periodic.selectionOptimization.optionalRecommendations.includes(c.id)));
+assert.ok(periodic.selectionOptimization.webSearch?.terms?.length);
+assert.deepEqual(periodic.selectionOptimization,decide(detailed('高速凸轮分度工作台'),Infinity).selectionOptimization);
+const io=id=>cardInputGuide(catalog().cards.get(id),fullCard(id,true).body);
+assert.match(io('V4-V18-014').inputs,/压力等级.*螺纹制式.*密封方式/);
+assert.match(io('V4-V18-014').outputs,/加工要求.*过渡方案/);
+assert.doesNotMatch(io('V4-V18-014').outputs,/判据及原始依据|失败或缺参/);
+assert.match(io('V5-C08-014').inputs,/楼层平面与电梯位置/);
+assert.match(io('V5-C08-014').outputs,/导航传感器布置/);
+assert.match(io('V3-Q04-009').inputs,/前序张力谱/);
+assert.match(io('V3-Q04-009').outputs,/移动全包络/);
+assert.match(io('V7-K51-R3-29-002').outputs,/能力匹配候选清单/);
+assert.equal(io('V2-J04-021').inputs,undefined);
+assert.equal(io('V5-A06-012').outputs,undefined);
+assert.match(io('V5-C01-006').outputs,/类型.*n.*m.*驱动数.*欠驱动度/);
+assert.match(io('V5-A02-003').inputs,/输出点清单.*各输出允许延迟/);
+assert.match(io('V5-A02-007').inputs,/执行器输入阻抗.*执行器信号制.*更新率/);
+assert.match(io('V4-V13-016').inputs,/01 型号.*表21\.8-196 a\)/);
+assert.match(io('V4-V06-002').inputs,/排量档.*压力.*转速/);
+assert.match(io('V2-F01-002').inputs,/原动机种类.*额定功率/);
+assert.doesNotMatch(io('V2-F01-002').inputs,/requires|---/);
+assert.match(io('V2-H09-001').outputs,/^选定蜗杆型式代号/);
+assert.doesNotMatch(io('V2-H09-001').outputs,/供谁用|---/);
+assert.match(io('V7-E02-R3-01-001').outputs,/^输出是一张逐连接检查表/);
+assert.match(io('V7-H02-R3-02-001').outputs,/^现状接口清单/);
+assert.match(io('V7-H02-R3-01-002').inputs,/^FF H1/);
+assert.match(io('V3-T02-006').outputs,/^油品类别候选/);
+assert.equal(io('V5-A01-008').inputs,'电源制式/电压/信号类型/量程');
+assert.match(io('V5-D01-001').inputs,/控制介质.*数控装置.*伺服.*检测装置/);
+assert.match(io('F03-01').inputs,/如输出扭矩.*环境与工况/);
+assert.match(io('F03-01').outputs,/^系统任务书摘要/);
 console.log('catalog selection OK');

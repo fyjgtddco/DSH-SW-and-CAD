@@ -35,7 +35,7 @@ SW changes require current source revision and unique persistent instance identi
 | 模式入口 | mode-selection 的「🟦 Webots 仿真分支」 | `engineering/skills/mode-selection/SKILL.md` |
 
 ### 三个必须记住的耦合点
-1. **宿主绑定身份**。模式 1 和 3 在 `direct_modeling` 阶段，工程根会话与 `seven_stage_root_session_id` 匹配、两份状态的任务与模式一致时，宿主绑定「主会话建模」。模式 2 在 `select` 后、`room-end` 前由当前工程代理使用唯一绑定的同任务活跃小屋。两者都从上下文读取 `task_id` 和 `room_id`。宿主核对 `reports/<room_id>.simulation.json` 中本任务、本房间的执行资格。
+1. **宿主绑定身份**。模式 1 在 `direct_modeling` 阶段，工程根会话与 `seven_stage_root_session_id` 匹配、两份状态的任务与模式一致时，宿主绑定「主会话建模」。模式 2、3 在 `select` 后、`room-end` 前由当前工程代理使用唯一绑定的同任务活跃小屋。两者都从上下文读取 `task_id` 和 `room_id`。宿主核对 `reports/<room_id>.simulation.json` 中本任务、本房间的执行资格。
 2. **不抢 SW 锁**：仿真链路不调 `sw_bridge`，因此不会进 `mode_gate` 的 FIFO 队列。
    但**生成输入的那一步**（SW 导出）照旧要走原来的 SW 锁，不能借仿真名义绕开。
 3. **失败要说失败**：`RUNTIME_NOT_READY` / `CALIBRATION_REQUIRED` / `CONTEXT_UNAVAILABLE`

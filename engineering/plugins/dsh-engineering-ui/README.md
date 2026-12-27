@@ -28,9 +28,9 @@ DSH「工程模式」配套 UI 插件。
 
 - **1 · 直接画图型任务**。收到 CAD 二维三视图后，执行 `workflow_gate.py init "<任务>" --mode 1`，按需在 AutoCAD 绘图或在 SolidWorks 建模，支持同时交付两者。
 - **2 · AI自主设计机械任务**。需要 AI 设计时，执行 `workflow_gate.py init "<任务>" --mode 2`（可省略 `--mode 2`），按 `next_tool` 进入工程分析 1.1。工况缺项、需求基线与终审仍通过宿主原生提问收取真实答复。
-- **3 · 完备方案下的直接建模任务**。结构、尺寸和所需装配关系明确时，执行 `workflow_gate.py init "<任务>" --mode 3`，直接用 SolidWorks 建模并验证。
+- **3 · 完备方案下的直接建模任务**。主对话按给定方案拆分部件、归属和依赖，执行 `workflow_gate.py init "<任务>" --mode 3`，用 `workflow_gate.py plan-direct "<分工.json>"` 登记分工，再执行 `workflow_gate.py select` 委派子代理并行建模和验证。
 
-模式 1 和 3 初始化时只登记任务和交付目录、提供工具建议，跳过专家卡分析。主对话核验交付物后运行 `workflow_gate.py finish-direct`。
+模式 1 和 3 跳过专家卡分析。模式 1 由主对话核验交付物并运行 `workflow_gate.py finish-direct`。模式 2、3 按房间依赖分批执行，用无参 `select` 推进和收尾。
 
 在 **工程模式专属插件页 → 可更改的 → 流程安排设计** 中，三种任务的仿真开关依次默认为关、开、开。也可从 **引擎与工具链 → 流程安排设计** 打开同一页面。每个开关单独保存，当前任务不受影响。
 

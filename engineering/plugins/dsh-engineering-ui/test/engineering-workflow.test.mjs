@@ -110,6 +110,53 @@ test('按图和按完整方案建模只显示当前会话的直接任务与交�
   }
 });
 
+test('模式 3 的完整方案先分工，再显示同任务房间与子代理进度，不读取专家卡', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-supplied-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const save = (name, value) => writeFileSync(join(dir, name + '.json'), JSON.stringify(value));
+  const wf = { task_id: 'T', task_mode: '3', requires_subagent: true, seven_stage_root_session_id: 'root',
+    step: 'direct_planning', work_dir: dir, simulation_enabled: false };
+  save('workflow_state', wf);
+  const reads = [];
+  const route = createRunLogHandler({
+    readSessionLog: id => ({ header: { id, parentSession: id === 'root' ? null : 'root' }, events: [] }),
+    listDescendants: () => [{ id: 'child' }], workflowFile: () => join(dir, 'workflow_state.json'),
+    stateDirCandidates: () => assert.fail('不读取专家卡'),
+    readMonitorBoard: async task => { reads.push(task); return { task, parts: [{ room: '支撑', name: '轴', state: 'building' }] }; },
+    queryOf: req => req.query, send: (_, status, body) => { assert.equal(status, 200); return body; },
+  });
+  const poll = (view = 'workflow') => route({ method: 'GET', query: new URLSearchParams({ rootSessionId: 'root', view }) }, {});
+  const start = await poll();
+  assert.equal(start.expert, false);
+  assert.equal(start.execution.direct, true);
+  assert.equal(start.execution.stages[0].status, 'active');
+  assert.match(JSON.stringify(start.execution.stages[0]), /plan-direct/);
+  assert.doesNotMatch(JSON.stringify(start.execution), /1\.1|专家卡|工程分析/);
+  assert.deepEqual(reads, []);
+  const plan = { task_id: 'T', decided_by: 'supplied_design', rooms: [{name:'支撑',type:'support',parts:['轴']}] };
+  wf.direct_rooms = plan.rooms;
+  save('workflow_state', { ...wf, step: 'user_selected' });
+  save('mode2_plan', { subagent_plan: { ...plan, task_id: 'old' } });
+  assert.equal((await poll()).execution.stages[0].rows.length, 0);
+  save('mode2_plan', { subagent_plan: plan });
+  save('mode_state', { mode: '3', task_id:'T', requires_subagent:true, rooms: { 支撑: {task_id:'T',active:true} },
+    subagents: { 支撑: {id:'child'} } });
+  const active = (await poll()).execution;
+  assert.equal(active.stages[0].status,'complete');
+  assert.equal(active.stages.find(s => s.id === 'model').status, 'active');
+  assert.equal(active.stages.find(s => s.id === 'simulation').status, 'skipped');
+  assert.equal(active.stages.find(s => s.id === 'assembly').status, 'skipped');
+  assert.equal(reads.at(-1),'T');
+  const log = await poll('log');
+  assert.equal(log.workflow.taskId, 'T');
+  assert.equal(log.agents.find(a => a.id === 'child').role, 'worker');
+  assert.doesNotMatch(JSON.stringify(log.warnings), /七阶段|分析进度/);
+  save('workflow_state', { ...wf, step: 'finished' });
+  const done = (await poll()).execution;
+  assert.equal(done.finished, true);
+  assert.equal(done.stages.at(-1).id, 'delivery');
+});
+
 test('直接进入 1.1，实际问题才显示等待，批准后可读取看板且不依赖旧选项', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-direct-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

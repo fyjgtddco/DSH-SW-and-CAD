@@ -246,7 +246,7 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     assert.equal(st.active.cardId,'dsh-design-audit');
     assert.equal(st.role,'design');
     assert.equal(st.active.stepId,'2.4');
-    assert.deepEqual(await plannerWake,{kind:'enter',messages:parallel?[otherMessage]:[]},'恢复父会话时只消费插件内部请求');
+    assert.deepEqual(await plannerWake,parallel?{kind:'enter',messages:[otherMessage]}:{kind:'reject'},'纯内部唤醒阻止外层追加目录，混合消息只消费插件内部请求');
     const {worker,identity}=state().active;
     const impostor={session:{id:worker,header:{parentSession:rootId}}};
     const rounds=state().rounds.used;
@@ -269,6 +269,7 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     }finally{globalThis.fetch=realFetch;}
     // Design 退回缺口 → 总控拿到检索回执重排，禁止直接开始原题。
     st=await finish({...designAudit,verdict:'return',missingSpecialty:true,gaps:['需补充控制信号与定位接口复核']});
+    agents.get(worker).status='idle';
     assert.equal(st.active.cardId,'route');
     assert.equal(state().active.packet.request.designFeedback.standards[0].records.length,1);
     assert.equal(st.completed,0);
@@ -302,6 +303,7 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     assert.equal(patch.round,1);
     st=await next(a2);
     assert.equal(st.active.cardId,'dsh-design-audit');
+    assert.equal(state().active.worker,worker,'2.4 复审复用已结算的 Design 岗位');
     assert.ok(state().active.packet.mustSearch);
     st=await finish({...designAudit,alternative:extra+' 根据点位控制方式逐项复查搬运信号与定位接口'});
     assert.equal(st.active.stepId,'3.1');
@@ -407,6 +409,49 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     const saved=state();
     const roles=new Set([...Object.keys(saved.workers),...saved.history.filter(h=>h.parallelTaskId).map(h=>h.role)]);
     assert.deepEqual([...roles].sort(),['coding','design','math','planner','review']);
+    if(!parallel){
+      // 岗位被替换不能抹掉已签发的审核、串行求解、计算和脚本；旧签发人必须逐份可追溯。
+      const changed=structuredClone(saved);
+      for(const role of ['design','math','coding']){
+        const id=changed.workers[role]='replacement-'+role;
+        changed.workerSessions[id]={id,role,parentSession:changed.workers.planner};
+        changed.workerProviders[id]='spawn';
+      }
+      const checkGate=(snapshot,expected)=>{
+        writeFileSync(statePath,JSON.stringify(snapshot));
+        gate(expected);
+      };
+      const audit=changed.designAudit.worker,coder=changed.coding[0].worker;
+      checkGate(changed,'OK');
+      for(const mutate of [
+        s=>{delete s.workerSessions[audit].role;},
+        s=>{s.workerSessions[audit].role='coding';},
+        s=>{s.workerSessions[audit].parentSession='other-planner';},
+        s=>{s.workerProviders[coder]='fork';},
+        s=>{s.history=s.history.filter(h=>h.worker!==coder);},
+        s=>{s.history.find(h=>h.worker===coder).receipt.calculations.sha256='bad';}
+      ]){
+        const invalid=structuredClone(changed);
+        mutate(invalid);
+        checkGate(invalid,'PROJECT_REVIEW_STALE');
+      }
+      const missing=structuredClone(changed);
+      missing.history=missing.history.filter(h=>h.identity.cardId!=='dsh-cad-handoff');
+      checkGate(missing,'PROJECT_ROUTE_STALE');
+      const moved=structuredClone(changed),from=moved.workers.planner,to='replacement-planner';
+      moved.workers.planner=to;
+      moved.workerSessions[to]={id:to,role:'planner',parentSession:moved.root};
+      moved.workerProviders[to]='spawn';
+      moved.startupApproval.originalPlanner=from;
+      moved.startupApproval.planner=to;
+      for(const role of ['design','math','coding'])moved.workerSessions[moved.workers[role]].parentSession=to;
+      const archived=Object.fromEntries(moved.history.filter(h=>['design','math','coding'].includes(h.role)).map(h=>[h.worker,h.role]));
+      moved.controllerTransfers=[{from,to,taskId:moved.taskId,root:moved.root,kept:{},archived,route:moved.route.receipt.result.sha256}];
+      checkGate(moved,'OK');
+      delete archived[audit];
+      checkGate(moved,'PROJECT_REVIEW_STALE');
+      writeFileSync(statePath,JSON.stringify(saved));
+    }
     if(parallel){
       assert.ok(saved.history.some(h=>h.parallelTaskId===final&&h.role==='math'));
       assert.ok(Object.values(saved.parallel.tasks).every(t=>t.status==='committed'));

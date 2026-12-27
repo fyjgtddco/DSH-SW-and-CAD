@@ -19,7 +19,7 @@ provider: filesystem
 
 ## 先读任务开关
 
-以 `init` 保存的 `simulation_enabled` 为准，默认模式 1 关、模式 2 和 3 开。关闭时跳过 FEA、疲劳和 Webots，保留材料、几何与领域检查。模式 2 使用 `python "$engRoot\tools\physics_bridge.py" validate-domain <domain> --room <room> --params-file <设计参数.json>` 独立检查领域规则。
+以 `init` 保存的 `simulation_enabled` 为准，默认模式 1 关、模式 2 和 3 开。关闭时跳过 FEA、疲劳和 Webots，保留材料、几何与领域检查。模式 2、3 使用 `python "$engRoot\tools\physics_bridge.py" validate-domain <domain> --room <room> --params-file <设计参数.json>` 独立检查领域规则。
 
 开启时先核验真实零件的强度和疲劳。仅当这条路径仍无法覆盖要求的运动或碰撞验证，且本轮 `simulation_result.webots_eligible=true` 时，才使用 `webots-simulation`。强度或疲劳 `FAIL` 必须保留，不能用补充仿真覆盖。
 
@@ -65,14 +65,17 @@ LLM 擅长生成设计方案，但不擅长计算物理真实性。
 # 三种模式先校验工况，再按模式执行下方一条求解命令
 python "$engRoot\tools\sw_bridge.py" physics-validate-case <case>
 
-# 模式 1 和 3 使用用户确认工况与真实零件，只校核一次，保留原图和方案
+# 模式 1 使用用户确认工况与真实零件，只校核一次，保留原图
 python "$engRoot\tools\sw_bridge.py" physics-optimize <case> --part <part> --max-iter 1
+
+# 模式 3 使用所给方案的已确认工况与本房间真实零件，只校核一次，保留方案
+python "$engRoot\tools\sw_bridge.py" physics-optimize <case> --part <part> --room <room> --max-iter 1
 
 # 模式 2 使用已确认的 gate_load_case.json 和本房间真实零件
 python "$engRoot\tools\sw_bridge.py" physics-optimize <case> --part <part> --room <room> --max-iter 5
 ```
 
-分别核对强度和疲劳结论。模式 1 和 3 缺少必要输入时，用 `python "$engRoot\tools\workflow_gate.py" finish-direct --simulation-unavailable "原因"` 记录未验证。不得把已知失败改为缺项。
+分别核对强度和疲劳结论。缺少必要输入时，模式 1 用 `python "$engRoot\tools\workflow_gate.py" finish-direct --simulation-unavailable "原因"` 记录未验证。模式 2、3 由小屋如实上报缺项，禁止虚构工况或把已知失败改为缺项。
 
 ## 载荷工况文件格式（load_case.json）
 

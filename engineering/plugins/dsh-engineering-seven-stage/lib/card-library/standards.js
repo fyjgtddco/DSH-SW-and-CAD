@@ -1,4 +1,5 @@
 import {catalog} from './catalog.js';
+import {publicEquipment} from './fields.js';
 
 // 外发只允许公开专业词，禁止项目原文、客户名、模型提供的网址和重定向。
 const site='https://openstd.samr.gov.cn/bzgk/std/';
@@ -16,10 +17,15 @@ const FULL_TIMEOUT_MS=45_000;
 let pendingList=null;
 let fullCache=null; // {at, records:[{number,title,status,effective,hcno}], pages}
 
+let catalogTerms;
 export function publicTerms(plan) {
-  const words=new Set(['机械安全','机械制图','尺寸公差','滚动轴承','齿轮','机器人','工业机器人','工业机器人 安全','极限与配合','深沟球轴承']);
-  for(const c of catalog().cards.values()) for(const word of c.keywords)
-    if(/^[\p{Script=Han}]{2,12}$/u.test(word))words.add(word);
+  if(!catalogTerms){
+    const keywords=new Set([...publicEquipment,'机械安全','机械制图','尺寸公差','滚动轴承','齿轮','机器人','工业机器人','工业机器人 安全','极限与配合','深沟球轴承']);
+    for(const c of catalog().cards.values())for(const word of c.keywords)
+      if(/^(?:[\p{Script=Han}]{2,12}|[A-Z]{2,10})$/u.test(word))keywords.add(word);
+    catalogTerms=keywords;
+  }
+  const words=new Set(catalogTerms);
   for(const f of plan?.specialtyChecks??[]) for(const word of [f.subject,...f.terms])
     if(/^[\p{Script=Han}A-Za-z]{2,16}$/u.test(word))words.add(word);
   return words;

@@ -48,6 +48,19 @@ test('only the live owner of an active same-mode direct task gets the main model
  directState('1');
  assert.throws(()=>mod.resolveWebotsContext({agents:{...directCtx.agents,roots:()=>[]}},root,options));
 });
+test('mode 3 with a supplied plan binds Webots to the assigned child only', () => {
+ const setup = (step, owner, ok = true) => directState('3', {step,requires_subagent:true,monitor_plan:{ok}}, {requires_subagent:true,
+   rooms:{支撑:{active:true,task_id:'task-1'}}, subagents:{支撑:{id:owner}}});
+ setup('direct_planning',agent.id);
+ assert.throws(resolve);
+ setup('user_selected',agent.id,false);
+ assert.throws(resolve);
+ setup('user_selected',agent.id);
+ assert.equal(resolve().room_label,'支撑');
+ assert.throws(()=>mod.resolveWebotsContext(directCtx,root,options));
+ setup('user_selected','other');
+ assert.throws(resolve);
+});
 test('simulation switch and same-room FEA evidence gate execution, never ownership checks, reads or stops', () => {
  for (const mode of ['1','2','3']) {
    const direct=mode!=='2', caller=direct?root:agent, host=direct?directCtx:ctx;

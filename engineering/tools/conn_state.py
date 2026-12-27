@@ -569,7 +569,13 @@ def _sw_process_list():
     return [], err
 
 
-def probe_sw(with_com=True):
+def get_active_sw():
+    """只附着运行中的 COM 对象。进程退出或未注册时不得回退到 Dispatch。"""
+    import win32com.client
+    return win32com.client.GetActiveObject("SldWorks.Application")
+
+
+def probe_sw(with_com=True, *, after_launch=False):
     """探测 SolidWorks：进程层 + （可选）COM 连接层。
 
     返回 dict：{running, pid, processes, connected, error}
@@ -588,18 +594,22 @@ def probe_sw(with_com=True):
     if err:
         out["error"] = err
         out["running"] = None
-    # ② COM 层：只有"已在运行"时才去连（未运行绝不 Dispatch，避免拉起 SW）
+    # 只有显式启动命令可走会激活实例的连接路径。
     if with_com and out.get("running"):
         try:
-            import swapi
-            sw = swapi.get_sw()
+            if after_launch:
+                import swapi
+                sw = swapi.get_sw()
+            else:
+                sw = get_active_sw()
             if sw is not None:
-                _ = sw.RevisionNumber       # 真实读取以确认连接
+                revision = sw.RevisionNumber
+                out["revision"] = str(revision() if callable(revision) else revision)
                 out["connected"] = True
-                out["revision"] = str(sw.RevisionNumber)
                 out["binding"] = getattr(sw, "_dsh_binding", None)
                 try:
-                    out["pid"] = out["pid"] or sw.GetProcessID
+                    pid = sw.GetProcessID
+                    out["pid"] = (pid() if callable(pid) else pid) or out["pid"]
                 except Exception:
                     pass
         except Exception as e:
@@ -951,7 +961,7 @@ def probe_nx(with_com=True):
     return probe_cae("nx")
 
 
-def probe_target(target, with_com=True):
+def probe_target(target, with_com=True, *, after_launch=False):
     """只探测单个目标（'sw' | 'cad' | 'abaqus' | 'nx' | 占位项），其余字段保持原值，落盘。
 
     【连接区扩展】新增 'abaqus' / 'nx' —— 两者都无 COM 接口，
@@ -966,7 +976,7 @@ def probe_target(target, with_com=True):
     # 【NX → Webots 改造】旧名先归一，保证写入的是规范键（webots）
     t = _TARGET_ALIASES.get(t, t)
     if t == "sw":
-        sw = probe_sw(with_com=with_com)
+        sw = probe_sw(with_com=with_com, after_launch=after_launch)
         sw["checked_at"] = now_str
         st["sw"] = sw
     elif t == "cad":
@@ -1560,7 +1570,7 @@ def launch(target, exe=None, wait_window=120, connect=True):
     if connect:
         try:
             if t == "sw":
-                res = probe_sw(with_com=True)
+                res = probe_sw(with_com=True, after_launch=True)
             elif t == "cad":
                 res = probe_cad(with_com=True)
             else:
@@ -1589,7 +1599,7 @@ def launch(target, exe=None, wait_window=120, connect=True):
 
     # 启动成功后再探一次，刷新状态文件（进程层信息也一并更新）
     try:
-        probe_target(t, with_com=connect)
+        probe_target(t, with_com=connect, after_launch=True)
     except Exception:
         pass
 

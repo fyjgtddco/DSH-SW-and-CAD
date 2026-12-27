@@ -1,3 +1,3 @@
 ﻿name: 工程模式
-description: 根据输入选择 CAD 三视图直接绘制、AI 自主机械设计或按完备方案直接用 SolidWorks 建模。
+description: 根据输入选择 CAD 三视图直接绘制、AI 自主机械设计或由子代理按完备方案并行建模。
 order: 4

@@ -189,6 +189,31 @@ function harness(handles = {}) {
   return { ctx, root, routes, hooks, asks, dispose, request };
 }
 
+test('换任务前可区分运行中的主会话、子会话和已停止会话，名单读取失败不能当作空闲', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'dsh-running-'));
+  const old = process.env.DSH_STATE_DIR;
+  process.env.DSH_STATE_DIR = dir;
+  writeFileSync(path.join(dir, 'settings.py'), '');
+  const h = harness();
+  t.after(() => {
+    h.dispose();
+    if (old === undefined) delete process.env.DSH_STATE_DIR; else process.env.DSH_STATE_DIR = old;
+    rmSync(dir, { recursive:true, force:true });
+  });
+  const read = () => JSON.parse(readFileSync(path.join(dir, 'platform_agents.json'), 'utf8'));
+  const refresh = h.hooks.all('agent/status').at(-1);
+  const child = {id:'child',status:'running',session:{id:'child-session'}};
+  h.ctx.agents.list = () => [{id:'root',status:'running'}, child, {id:'idle',status:'idle'}];
+  for (const expected of [['root','child','child-session'],['root'],undefined]) {
+    refresh();
+    await new Promise(resolve => setTimeout(resolve,350));
+    assert.ok(read().pulse.atMs);
+    assert.deepEqual(read().runningSessionIds,expected);
+    if (child.status==='idle') delete h.ctx.agents.list;
+    child.status='idle';
+  }
+});
+
 test('/settings 隔离读写三种任务的仿真开关，拒绝非法更新', async t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'dsh-simulation-'));
   const oldDir = process.env.DSH_STATE_DIR;
@@ -212,6 +237,48 @@ test('/settings 隔离读写三种任务的仿真开关，拒绝非法更新', a
   assert.deepEqual((await get()).simulation_by_mode, expected);
   await Promise.all([set({ '1': false }), set({ '2': true })]);
   assert.deepEqual((await get()).simulation_by_mode, { '1': false, '2': true, '3': false });
+});
+
+test('闲置主会话强停立即写入本任务标记，用户恢复后不补写', async t => {
+  const dir=mkdtempSync(path.join(tmpdir(),'dsh-ui-stop-'));
+  const workflow=path.join(dir,'workflow_state.json');
+  const env=['DSH_STATE_DIR','DSH_SEVEN_STAGE_WORKFLOW_FILE','DSH_SEVEN_STAGE_STATE_DIR'];
+  const old=env.map(key=>process.env[key]);
+  t.after(()=>{
+    env.forEach((key,i)=>{if(old[i]===undefined)delete process.env[key];else process.env[key]=old[i];});
+    rmSync(dir,{recursive:true,force:true});
+  });
+  process.env.DSH_STATE_DIR=dir;
+  process.env.DSH_SEVEN_STAGE_WORKFLOW_FILE=workflow;
+  const h=harness();
+  t.after(()=>h.dispose());
+  t.mock.timers.enable({apis:['setTimeout']});
+  h.root.session={header:{id:h.root.id,agentPreset:'engineering'},events:[]};
+  h.root.status='idle';
+  h.root.whenIdle=async()=>{};
+  h.ctx.agents.list=()=>[h.root];
+  const headers={'x-dsh-run-control':'1',host:'localhost:8080',origin:'http://localhost:8080'};
+  for(const mode of ['1','3']){
+    const taskId='direct-'+mode;
+    const stateDir=path.join(dir,mode==='1'?'seven_stage':'custom');
+    if(mode==='1')delete process.env.DSH_SEVEN_STAGE_STATE_DIR;
+    else process.env.DSH_SEVEN_STAGE_STATE_DIR=stateDir;
+    const mark=path.join(stateDir,taskId+'.stopped.json');
+    const task={task_id:taskId,seven_stage_root_session_id:h.root.id,task_mode:mode,step:'direct_modeling'};
+    writeFileSync(workflow,JSON.stringify(task));
+    const cancelled=Promise.withResolvers();
+    h.root.cancel=()=>cancelled.resolve();
+    const response=h.request('/run-control',{action:'immediate',sessionId:h.root.id},'POST',headers);
+    await Promise.race([cancelled.promise,response.then(r=>assert.fail(JSON.stringify(r)))]);
+    const stop=JSON.parse(readFileSync(mark,'utf8'));
+    assert.ok(stop.at>0);
+    assert.deepEqual(stop,{root:h.root.id,taskId,reason:'user',workers:[],at:stop.at});
+    rmSync(mark);
+    t.mock.timers.tick(3000);
+    assert.equal((await response).failed,0);
+    assert.throws(()=>readFileSync(mark),{code:'ENOENT'});
+    assert.deepEqual(JSON.parse(readFileSync(workflow,'utf8')),task);
+  }
 });
 
 test('run-control confirmation is scoped to the waiting session and current DSH page', async () => {

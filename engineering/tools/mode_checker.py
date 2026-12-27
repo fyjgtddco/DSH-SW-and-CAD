@@ -16,12 +16,45 @@ MODE_MAP = {name: key for key, name in MODE_NAMES.items()}
 MODE_MAP.update(direct_drawing='1', complex_assembly='2', direct_modeling='3')
 
 
-def tool_plan(mode, simulation_enabled=None):
+def uses_rooms(state):
+    mode = state.get("task_mode", state.get("mode"))
+    return mode == "2" or (mode == "3" and state.get("requires_subagent") is True)
+
+
+def task_owner_guard(state, *, force=False):
+    """避免另一个会话（含子代理）清空尚在使用的共享工作流。"""
+    current = os.environ.get("DSH_SESSION_ID", "").strip()
+    root = os.environ.get("DSH_ROOT_SESSION_ID") or current
+    if force:
+        if not current or root != current or os.environ.get("DSH_PARENT_SESSION_ID"):
+            return {"ok": False, "gate": "ROOT_SESSION_REQUIRED",
+                    "error": "强制重开或重置需要在 DSH 主会话明确执行。"}
+        return None
+    owner = state.get("seven_stage_root_session_id")
+    if not owner or state.get("step") in (None, "idle", "finished"):
+        return None
+    if root != owner or os.environ.get("DSH_SESSION_ID", root) != owner:
+        return {"ok": False, "gate": "TASK_OWNED_BY_OTHER_SESSION", "task_id": state.get("task_id"),
+                "step": state.get("step"), "owner": owner,
+                "deliverables": state.get("deliverables") or [],
+                "error": "当前工程属于其他主会话。请用 workflow_gate.py gate-summary 核对运行状态。"
+                         "确认放弃旧任务后，主会话可执行 workflow_gate.py reset --force 或 "
+                         'workflow_gate.py init "<新任务>" --force，会归档并清空共享进度，保留原交付目录。'}
+
+
+def tool_plan(mode, simulation_enabled=None, *, legacy_direct=False):
     if simulation_enabled is None:
         simulation_enabled = simulation_by_mode()[mode]
     plan = {'simulation_enabled': simulation_enabled}
     if mode == '2':
         plan.update(skills=['assembly-orchestration'], tools=['engineering_analysis_step'])
+    elif mode == '3' and not legacy_direct:
+        plan.update(skills=['assembly-orchestration', 'sw-design', 'solidworks-bridge'],
+                    tools=['workflow_gate.py plan-direct', 'workflow_gate.py select',
+                           'mode_gate.py room-start', 'subagent_fork', 'mode_gate.py subagent-assign'],
+                    message='主会话先按已有方案划分零件和依赖，执行 workflow_gate.py plan-direct <JSON文件>，'
+                            '再用 workflow_gate.py select 获取可派工房间。每个房间分派一个子代理，主会话不建模。'
+                            '建模子代理绑定房间后用 engineering_direct_part 提交本房间零件。')
     else:
         drawing = mode == '1'
         plan.update(
@@ -38,9 +71,14 @@ def tool_plan(mode, simulation_enabled=None):
         plan['simulation_instruction'] = (
             '建模后先用实际工况和真实零件做 FEA 与疲劳校核。只有本轮记录 webots_eligible=true 且仍需运动或碰撞验证时，'
             '才用 webots-simulation。缺少载荷、材料或模型时报告缺项。强度或寿命失败不能转为通过。')
+        if mode == '1' or legacy_direct:
+            plan['simulation_instruction'] += ('主会话用 finish-direct 检查仿真记录，无需 room-end。'
+                                               '确实缺少条件时用 finish-direct --simulation-unavailable "<原因>" 记录未验证项。')
+        elif mode == '3':
+            plan['simulation_instruction'] += '由子代理按 --room <房间> 分别校核并提交 room-end 所需凭据。'
     else:
         plan['simulation_instruction'] = '本任务不运行 FEA、疲劳或 Webots，保留材料、几何、配合、领域及出图检查。'
-        if mode == '2':
+        if mode == '2' or (mode == '3' and not legacy_direct):
             plan['tools'].append('physics_bridge.py validate-domain')
             plan['simulation_instruction'] += '领域校验用 physics_bridge.py validate-domain <域> --room <房间> --params-file <设计参数.json>。'
     return plan
@@ -61,7 +99,7 @@ def check_mode(mode: str) -> dict:
             'error': f'Invalid mode: {mode}. Must be 1, 2, or 3'
         }
     
-    requires_subagent = mode_id == '2'
+    requires_subagent = mode_id in ('2', '3')
     return {
         'success': True,
         'mode': mode_id,

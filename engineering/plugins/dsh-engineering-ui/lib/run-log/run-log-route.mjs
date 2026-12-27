@@ -25,7 +25,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildSnapshot, cardStatus, hasPendingQuestion, workflowStep } from './model.mjs';
-import { isDirectWorkflow, readSessionWorkflow, projectWorkflowExecution } from './workflow-execution.mjs';
+import { isDirectWorkflow, isSuppliedDesign, readSessionWorkflow, projectWorkflowExecution } from './workflow-execution.mjs';
 
 // 本文件所在目录（只有宿主侧会用到，浏览器那半走独立模块）。
 // 用 try 包住：万一某处把本文件当 CJS 文本求值，import.meta 会抛，
@@ -336,11 +336,15 @@ export function createRunLogHandler(deps) {
     if (q.get('view') === 'workflow') {
       const file = workflowFile?.();
       const wf = readSessionWorkflow(file, rootSessionId);
-      if (isDirectWorkflow(wf)) {
+      if (isDirectWorkflow(wf) || isSuppliedDesign(wf)) {
         if (q.get('recall') === '1') return send(res, 409, { ok: false, error: '任务已变化，请刷新流程。' });
+        const board = isSuppliedDesign(wf) && ['user_selected', 'finished'].includes(wf.step) && readMonitorBoard
+          ? await readMonitorBoard(wf.task_id).catch(() => null) : null;
+        const latest = readSessionWorkflow(file, rootSessionId);
+        if (latest?.task_id !== wf.task_id) return send(res, 409, { ok: false, error: '任务已变化，请刷新流程。' });
         res.setHeader?.('cache-control', 'no-store');
         return send(res, 200, { ...projectEngineeringWorkflow(null), taskId: wf.task_id,
-          execution: projectWorkflowExecution(file, wf) });
+          execution: projectWorkflowExecution(file, latest, null, board) });
       }
       let { state } = findState(rootSessionId, stateDirs(), wf?.task_id);
       if (wf && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(wf.task_id)) {
@@ -519,14 +523,17 @@ export function createRunLogHandler(deps) {
         else warnings.push('已忽略不属于该根会话的子会话日志：' + sid);
       }
 
+      const file = workflowFile?.();
+      const wf = readSessionWorkflow(file, rootSessionId);
+      const roomRun = isSuppliedDesign(wf) ? projectWorkflowExecution(file, wf).roomRun : null;
       // ── 七阶段状态：schema + 根会话归属都要对得上 ─────────────────────
       let found = { state: null, file: null, dir: null, mtime: 0, stale: [] };
       try {
-        found = findState(rootSessionId, stateDirs());
+        if (!roomRun) found = findState(rootSessionId, stateDirs());
       } catch (e) {
         found = { state: null, file: null, dir: null, mtime: 0, stale: [] };
       }
-      if (!found.state) {
+      if (!roomRun && !found.state) {
         warnings.push(found.stale.length
           ? '状态目录里的任务不属于当前根会话（' + found.stale.slice(0, 3).join('、') + '），已忽略。'
           : '未找到该根会话的七阶段状态文件，阶段信息改取工具回执。');
@@ -545,6 +552,7 @@ export function createRunLogHandler(deps) {
       return buildSnapshot({
         rootSessionId,
         sessions: kept,
+        roomRun,
         state: found.state,
         steps: null,
         mode,

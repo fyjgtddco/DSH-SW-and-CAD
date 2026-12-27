@@ -40,11 +40,12 @@ export function downstream(cards,ids) {
   return affected;
 }
 
-// Only a recorded Design return may widen a support request. A planner's
-// patch, its prose and the synthetic CAD handoff confer no such permission.
+// Only the archived repair scope and Design findings can widen a support
+// request. Never infer permission from a planner's proposed dependencies.
 export function reviewedRepairIds(cards,request,results) {
   if(!request?.target||!request.designFeedback?.gaps?.length)return [];
   const cited=new Set(request.designFeedback.gaps.join(' ').split(/[^A-Za-z0-9_-]+/));
+  for(const id of request.priorRepairIds??[])cited.add(id);
   return cards.filter(c=>c.id!=='dsh-cad-handoff'&&cited.has(c.id)&&!results[c.id]).map(c=>c.id);
 }
 
@@ -80,8 +81,8 @@ export function revisionScope(before,after,targets,named=[]) {
     const outside=changed.filter(id=>!allowed.has(id));
     for(const id of removed)if(!allowed.has(id)||targets.includes(id)||named.includes(id))outside.push(id);
     if(outside.length)reject('ROUTE_REPAIR_SCOPE',
-      '本次只修正 '+targets.join('、')+' 及受影响下游'+(named.length?'，另可修正审核点名的 '+named.join('、'):'')+
-      '。新增前置需接入上述题目。请恢复范围外改动：'+outside.join('、'));
+      '本次只修正 '+targets.join('、')+' 及受影响下游'+(named.length?'，另可修正审核涉及的 '+named.join('、'):'')+
+      '。新增前置需接入上述题目。请从增量补丁中移除越界改动，已有题保留原定义，不要删题：'+outside.join('、'));
   }
   return {changed,removed,affected:[...affected]};
 }

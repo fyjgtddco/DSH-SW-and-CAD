@@ -141,7 +141,10 @@ class Scenario(unittest.TestCase):
         def write(path, data):
             path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
-        write(tools / "workflow_state.json", {"task_id": "T", "work_dir": str(work)})
+        write(tools / "workflow_state.json", {"task_id": "T", "work_dir": str(work),
+                                              "task_mode": "2", "simulation_enabled": True})
+        (tools / "mode_checker.py").write_text(
+            "def uses_rooms(state): return state['task_mode'] == '2'\n", encoding="utf-8")
         # 合成验签替身：仅覆盖外部程序的传参和证据绑定，不能证明 DSH 签名。
         (tools / "defense_gate.py").write_text(
             "def attestation_path(part): return part + '.material.json'\n"

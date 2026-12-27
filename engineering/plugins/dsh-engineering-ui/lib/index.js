@@ -642,8 +642,8 @@ const GUARD_TEXT = [
   '     本会话仍有未 settle 的后台 job；一条都对不上就打回。',
   '     [WAITING] 只表示"我在等"，不等于任务完成，也不写任何房间状态。',
   '',
-  '若任务尚未完成，请继续调用工具推进下一步（room-start / sw_bridge 建模 /',
-  '  room-report 上报等），而不是仅用文字描述进展。',
+  '若任务尚未完成，请按职责推进下一步。模式 3 主会话先用 plan-direct 登记分工并执行 select，',
+  '再按依赖启动房间、派发和绑定子代理。由子代理建模并提交 room-report。',
   '',
   '等房间/等锁请优先用阻塞原语（mode_gate.py wait-rooms / sw-wait），一次调用拿到',
   '  结论；用 sleep 循环轮询是本守卫要消除的行为，不是允许的姿势。',
@@ -684,6 +684,7 @@ const GUARD_TEXT_SUBAGENT = [
   '',
   '请检查你自己这一轮：',
   '  · 如果本房间的零件/验证还没做完 → 直接调用工具继续做',
+  '    模式 3 已绑定的建模子代理可用 engineering_direct_part 创建所属零件，执行 job_output 核实保存。',
   '    （sw_bridge.py run / visual_check.py gate / room-report / room-artifact），',
   '    不要只写"我接下来要做X"却没有工具调用。',
   '  · 如果你确实已经做完本轮该做的 → 直接结束即可，无需任何标记，',
@@ -843,6 +844,27 @@ export function apply(ctx) {
   };
   const runControl = createRunControl(ctx, {
     isEngineering: isGuardSession,
+    taskOf(root) {
+      const wf = readSessionWorkflow(engineeringWorkflowFile(), root);
+      if (wf && !['idle', 'finished'].includes(wf.step)) return wf.task_id;
+    },
+    markStopped(root, taskId, workers) {
+      const file = engineeringWorkflowFile();
+      const explicit = String(process.env.DSH_SEVEN_STAGE_STATE_DIR || '').trim();
+      const dir = path.isAbsolute(explicit) ? explicit : path.join(path.dirname(file), 'seven_stage');
+      const target = path.join(dir, taskId + '.stopped.json');
+      const prior = readJsonSafe(target);
+      if (prior?.root === root && prior.taskId === taskId && Array.isArray(prior.workers)) workers.push(...prior.workers);
+      const stop = { taskId, root, at: Date.now(), reason: 'user', workers: [...new Set(workers)] };
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = target + '.' + crypto.randomUUID() + '.tmp';
+      try {
+        fs.writeFileSync(tmp, JSON.stringify(stop), { flag: 'wx' });
+        if (readSessionWorkflow(file, root)?.task_id === taskId) fs.renameSync(tmp, target);
+      } finally {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      }
+    },
     makeMessage: text => createUserMessage({
       content: [{ type: 'text', text }],
       source: { kind: 'plugin:dsh-engineering-ui' },
@@ -2843,7 +2865,7 @@ export function apply(ctx) {
   //
   // 请求：{room, command, part?, wait_s?, session?}
   // 响应：{ok, command, state:'running'} 或 {ok:false, code, error, position?, owner?}
-  const monitorPermits = new Map();   // command id -> {room, session, startedAt}
+  const monitorPermits = new Map();   // command id -> {room, binding, startedAt}，租约只留在宿主内存中
   const monitorWaits = new Map();     // room -> jobId（同一房间只挂一个等待 job）
 
   disposers.push(_registerRoute(guardRoute({
@@ -2910,8 +2932,9 @@ export function apply(ctx) {
         // ③ 记账：begin 必须在启动 CAD worker 之前完成。
         //    lease 已经在 acquire() 里领到，且只留在宿主内存里 ——
         //    教程 3.1 要求许可与真实会话/工具调用绑定，不能交给调用方保管。
-        await swMonitorBridge.call('begin', { room, command, part });
-        monitorPermits.set(command, { room, session: scope.session, startedAt: Date.now() });
+        const binding = got.binding ?? { room };
+        await swMonitorBridge.call('begin', { ...binding, command, part });
+        monitorPermits.set(command, { room, binding, startedAt: Date.now() });
         try { monitorWaits.delete(room); } catch (e) {}
         return send(res, 200, {
           ok: true, state: 'running', command,
@@ -2953,7 +2976,7 @@ export function apply(ctx) {
         return send(res, 200, { ok: false, code: 'BAD_REQUEST', error: '需要 room 与 command' });
       }
       const known = monitorPermits.get(command);
-      if (!known) {
+      if (!known || known.room !== room) {
         // 未知 command 不能"帮忙 end 一下"：那等于给没取过许可的命令背书。
         return send(res, 200, {
           ok: false, code: 'UNKNOWN_COMMAND',
@@ -2961,11 +2984,11 @@ export function apply(ctx) {
         });
       }
       try {
-        await swMonitorBridge.call('end', { room, command });
+        await swMonitorBridge.call('end', { ...known.binding, command });
         monitorPermits.delete(command);
         let rel = null;
         if (release) {
-          rel = await swMonitorBridge.call('release', { room, drained: body.drained === true });
+          rel = await swMonitorBridge.call('release', { ...known.binding, drained: body.drained === true });
         }
         return send(res, 200, { ok: true, state: 'ended', released: !!rel });
       } catch (error) {
@@ -6119,6 +6142,7 @@ export function apply(ctx) {
         // runId / runStartedAt 供 mode_gate 判"整批失联"（G04）
         runId: j.runId || null,
         runStartedAt: j.runStartedAt || null,
+        pulse: j.pulse,
         agents,
       };
     } catch (e) {
@@ -6180,7 +6204,14 @@ export function apply(ctx) {
     }
   }
 
-  /** 读-改-写落盘（原子：先写 .tmp 再 rename；rename 失败退回直接写）。 */
+  function runningSessions() {
+    try {
+      const agents = Array.from(ctx.agents.list());
+      return { runningSessionIds: [...new Set(agents.filter(a => a.status === 'running')
+        .flatMap(a => [a.id, a.session?.id]).filter(Boolean))] };
+    } catch { return {}; } // 列表不可用时，不能把未知当成无人运行。
+  }
+
   function flushPlatformAgents() {
     _paTimer = null;
     try {
@@ -6214,6 +6245,8 @@ export function apply(ctx) {
         //   就能判定"上一轮 fork 的子代理全部失联"，而不是逐房间靠 id 去猜。
         runId: PLATFORM_RUN_ID,
         runStartedAt: PLATFORM_RUN_STARTED_AT,
+        ...(cur.runId === PLATFORM_RUN_ID && cur.pulse ? {pulse:cur.pulse} : {}),
+        ...runningSessions(),
         agents,
       };
       const text = JSON.stringify(payload, null, 2);
@@ -6347,6 +6380,7 @@ export function apply(ctx) {
         source: "dsh-engineering-ui",
         runId: PLATFORM_RUN_ID,
         runStartedAt: PLATFORM_RUN_STARTED_AT,
+        ...runningSessions(),
         // ── 心跳脉冲：证明"写这份文件的进程还活着且在跳" ──
         pulse: {
           seq: _pulseSeq,
@@ -6383,6 +6417,7 @@ export function apply(ctx) {
   }
 
   pulseStart();
+  disposers.push(ctx.on('agent/status', schedulePlatformAgentsFlush, { global: true }));
   disposers.push(() => {
     try { if (_pulseTimer) clearInterval(_pulseTimer); } catch (e) {}
     _pulseTimer = null;

@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {registerHooks} from 'node:module';
 import {createParallelState} from '../lib/parallel-runtime.js';
+import {createStepMemory} from '../../dsh-engineering-context-isolation/lib/step-memory.js';
 
 // Only the standards vocabulary needs the separately downloaded card pack.
 const stub=registerHooks({load(url,context,next){
@@ -19,20 +20,22 @@ stub.deregister();
 
 // The desktop host delivers caller-owned children through session/event and handle.result.
 // Its wait_agent only observes the caller's own next-step inbox.
-async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=false}={}) {
+async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=false,journal=false}={}) {
   const dir=mkdtempSync(join(tmpdir(),'dsh-terminal-')), taskId='terminal-fixture';
   const workflowFile=join(dir,'workflow.json'), stateFile=join(dir,taskId+'.expert.json');
   const read=()=>JSON.parse(readFileSync(stateFile,'utf8'));
   const save=s=>writeFileSync(stateFile,JSON.stringify(s));
   writeFileSync(workflowFile,JSON.stringify({task_id:taskId,seven_stage_root_session_id:'root',analysis_engine:'seven_v03'}));
-  const agents=new Map(), hooks=new Map(), spawned=[], notifications=[], prompts=[],closed=[];
+  const agents=new Map(), hooks=new Map(), spawned=[], notifications=[], prompts=[],closed=[],interrupted=[];
   const make=(id,parentSession)=> {
-    const a={id,status:'running',session:{id,header:{id,parentSession},deriveMessages:()=>[]},
-      steer:m=>notifications.push([id,m.content[0].text]),followup:()=>prompts.push(id)};
+    const a={id,status:'running',session:{id,header:{id,parentSession},deriveMessages:()=>[],snapshotEvents:()=>[]},
+      steer:m=>notifications.push([id,m.content[0].text]),followup:()=>{a.status='running';prompts.push(id);}};
     agents.set(id,a);
     return a;
   };
   const root=make('root',null), planner=make('planner','root');
+  const memory=journal&&createStepMemory({sessions:{get:id=>agents.get(id)?.session},
+    sessionPersistence:{locate:h=>({path:join(dir,h.id,'session.jsonl')})}});
   const cards=['left','right'].map(id=>({id,role:'design',problem:id,method:'independent',
     inputs:[],outputs:[{key:'answer',unit:'text'}],dependencies:[],checks:[{id:'check',criterion:'verify'}]}));
   const batch=createParallelState({maxConcurrency:2}); batch.enabled=parallel;
@@ -47,12 +50,13 @@ async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=fa
   function boot(){
     dispose?.();hooks.clear();
     dispose=install({agents,dispatchBackoffMs:0,
-      engineeringStepMemory:{enroll(){},activate(){},close(agent){
+      engineeringStepMemory:memory||{enroll(){},activate(agent,envelope){agent.envelope=envelope;},close(agent){
         if(busyOnce){const code=busyOnce===true?'STEP_TOOLS_PENDING':busyOnce;busyOnce=false;throw Error(code);}
         closed.push(agent.session.id);
       },isActive:()=>true},
       tools:{register:def=>{tool=def;}},on:(event,fn)=>hooks.set(event,fn),
       subagents:{
+        interrupt:id=>interrupted.push(id),
         startActivation(spec){
           assert.equal(spec.parent,spec.label==='工程总控'?root:agents.get(read().workers.planner));
           assert.equal(spec.delivery,'caller');
@@ -64,6 +68,7 @@ async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=fa
         },
         prompt:async req=>{
           prompts.push(req.childSessionId);
+          if(journal&&!agents.has(req.childSessionId))hook('agent/created',{agent:make(req.childSessionId,'planner')});
           if(refuse&&req.childSessionId==='planner')throw Object.assign(Error('unavailable'),{code:'subagent/not-resumable'});
         },listDescendants:async()=>[]
       }},{stateDir:dir,workflowFile},x=>x);
@@ -77,10 +82,208 @@ async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=fa
   assert.ok(start.ok,JSON.stringify(start));
   assert.equal(spawned.length,parallel?2:1,JSON.stringify(start));
   const act=async(agent,identity)=>JSON.parse((await tool.execute({...identity,action:'submit',data:{}},{agent})).text);
-  return {hook,spawned,notifications,prompts,closed,call,read,save,event,drop,boot,agents,root,act,dir};
+  return {hook,spawned,notifications,prompts,closed,call,read,save,event,drop,boot,agents,root,act,dir,interrupted,memory};
 }
 
+function signedFile(h,name,record){
+  const path=join(h.dir,name+'.json'),bytes=JSON.stringify(record);
+  writeFileSync(path,bytes);
+  return {path,sha256:createHash('sha256').update(bytes).digest('hex')};
+}
+
+test('第二波同岗复用已关闭的在线及冷会话，派工排他，未归档或错父不得复用',async t=>{
+  for(const clean of [true,false]){
+    const h=await fixture(t,{parallel:true,journal:true}),s=h.read();
+    for(const job of Object.values(s.parallel.tasks)){
+      const agent=h.agents.get(job.worker);
+      const proof=signedFile(h,job.id,{identity:job.identity});
+      if(clean||job.id==='right')h.memory.close(agent,job.identity,{result:proof,calculations:proof});
+      if(!clean&&job.id==='right')s.workerSessions[job.worker].parentSession='old-controller';
+      if(job.id==='right')h.drop(agent);else agent.status='idle';
+      job.status='committed';delete job.active;
+      delete s.parallel.workerToTask[job.worker];
+      s.results[job.id]={identity:job.identity,parameters:{}};
+    }
+    delete s.active;delete s.parallel.aliasTaskId;
+    s.cards.push(...s.cards.map(c=>({...c,id:c.id+'2'})));
+    s.route.parameters.problems=s.cards;
+    h.save(s);
+    await h.call('dispatch');
+    const after=h.read(),ids=Object.keys(after.parallel.workerToTask);
+    assert.equal(ids.length,2,JSON.stringify(after.lastError));
+    assert.equal(h.spawned.length,clean?2:4);
+    if(clean)assert.deepEqual(new Set(ids),new Set(h.spawned.map(a=>a.id)));
+    for(const id of ids){
+      const slot=after.parallel.tasks[after.parallel.workerToTask[id]];
+      assert.ok(h.memory.isActive(h.agents.get(id),slot.identity));
+      assert.ok(slot.id.endsWith('2'));
+    }
+  }
+});
+
+test('跨版本旧依赖按有效归档纠正，伪造值在建会话前阻断，查询不再派生空会话',async t=>{
+  for(const damaged of [false,true]){
+    const h=await fixture(t,{parallel:true,journal:true}),s=h.read();
+    const slot=s.parallel.tasks.left,old=slot.worker;
+    const identity={...slot.identity,cardId:'impact',baselineVersion:'2'},parameters={cycles:{value:100000,unit:'次'}};
+    const result=signedFile(h,'impact',{identity,parameters});
+    s.results.impact={identity,parameters,receipt:{result}};
+    s.phase='dispatch_failed';s.baselineVersion='5';
+    slot.identity.baselineVersion='5';slot.active.identity=slot.identity;slot.runtime.rounds.identity=slot.identity;
+    delete s.workerProviders[old];
+    slot.active.packet.dependencyArchives=[{cardId:'impact',field:'cycles',computedAtVersion:'2'}];
+    slot.active.dependencies=[{name:'impact.cycles',value:damaged?1:100000,unit:'次',status:'reviewed',source:{...identity,baselineVersion:'4'}}];
+    s.active=slot.active;h.drop(h.agents.get(old));h.save(s);
+    const first=await h.call();await h.call('dispatch');await h.call();
+    const after=h.read();
+    assert.equal(after.parallel.workerToTask[old],undefined);
+    assert.equal(h.spawned.length,damaged?2:3);
+    if(damaged){
+      assert.equal(first.nextAction,'stop');
+      assert.equal(after.lastDispatchFailure.attempts,1);
+      assert.equal(after.lastDispatchFailure.dependency.name,'impact.cycles');
+      assert.equal(after.parallel.tasks.left.status,'failed');
+    }else{
+      assert.equal(after.phase,'solving');
+      assert.deepEqual(after.parallel.tasks.left.active.dependencies[0].source,identity);
+    }
+  }
+});
+
 const failure={kind:'error',error:{code:'TOOL_ARGS_INVALID',message:'bad request'}};
+
+test('重排已升版但依赖异常时如实回报部分成功，不再派生子会话',async t=>{
+  const h=await fixture(t),s=h.read();
+  s.phase='returned';s.rounds.used=3;
+  s.stepLimit={...s.rounds,error:'TOOL_ARGS_INVALID'};
+  s.active.packet.dependencyArchives=[{cardId:'lost',field:'torque',computedAtVersion:'1'}];
+  s.active.dependencies=[{name:'lost.torque',value:1,unit:'Nm',status:'reviewed',source:{...s.active.identity,cardId:'lost'}}];
+  h.save(s);
+  const r=await h.call('replan',{reason:'根据已提交的校核修订参数格式'});
+  assert.equal(r.applied,true);
+  assert.equal(r.partial,true);
+  assert.equal(r.dispatched,false);
+  assert.equal(r.nextAction,'stop');
+  assert.equal(r.baselineVersion,'2');
+  assert.equal(h.spawned.length,1);
+});
+
+test('Coding 同岗归档后仅唤醒一次，不串用 Design 会话',async t=>{
+  const h=await fixture(t,{journal:true});
+  const dispatch=async stepId=>{
+    const s=h.read();
+    s.phase='dispatch_failed';
+    s.active={role:'coding',identity:{taskId:s.taskId,cardId:'dsh-coding',stepId,baselineVersion:'1'},
+      packet:{parts:[],sources:[]},dependencies:[]};
+    h.save(s);
+    const r=await h.call('dispatch');
+    assert.equal(r.phase,'solving',r.error??r.lastError);
+    return h.read().active;
+  };
+  const a=await dispatch('3.1'),agent=h.agents.get(a.worker);
+  assert.notEqual(agent.id,h.spawned[0].id);
+  const proof=signedFile(h,'scripts',{identity:a.identity});
+  h.memory.close(agent,a.identity,{result:proof,calculations:proof});
+  agent.status='idle';
+  const b=await dispatch('3.2');
+  assert.equal(b.worker,a.worker);
+  assert.deepEqual(h.prompts,[a.worker]);
+  assert.equal(h.memory.isActive(agent,b.identity),true);
+});
+
+test('截断后只精简岗位投影，保留原卡、完整审核范围、全部模型依赖及提交模板',async t=>{
+  const h=await fixture(t),s=h.read(),p=s.active.packet;
+  const deps=Array.from({length:178},(_,i)=>({cardId:'left',field:'length'+i,unit:'mm'}));
+  p.model={parts:[{id:'base',note:'a'.repeat(1000)}]};
+  p.problems.push({id:'dsh-cad-handoff',dependencies:deps,model:p.model});
+  p.selected=[{id:'left',title:'题一',review:{why:'b'.repeat(600)},why:'b'.repeat(600)}];
+  p.feedbackCards=[{id:'left',title:'题一',sha256:'read',body:'c'.repeat(5000)}];
+  s.active.cardReads={left:'read'};
+  s.auditReturns=1;
+  h.save(s);
+  for(const [i,mode] of ['compact','minimal'].entries()){
+    h.event(h.spawned[i],{kind:'max-tokens'});
+    await delay(60);
+    const e=h.spawned[i+1].envelope,projected=JSON.parse(e.packet),full=h.read().active.packet;
+    assert.equal(projected.recovery.mode,mode);
+    assert.equal(projected.feedbackCards[0].bodyOmitted,true);
+    assert.equal(full.feedbackCards[0].body,p.feedbackCards[0].body);
+    assert.deepEqual(projected.submission,full.submission);
+    assert.deepEqual(projected.reviewScope,p.reviewScope);
+    assert.equal(projected.selected[0].review.why,p.selected[0].why);
+    assert.equal(projected.selected[0].why,undefined);
+    assert.equal(e.dependencies.length,0);
+    assert.ok(e.packet.length<JSON.stringify(full).length*0.6);
+    const row=projected.problems.at(-1);
+    assert.equal(row.modelRef,'packet.model');
+    assert.deepEqual(projected.model,p.model);
+    assert.deepEqual(row.dependencies.map(cols=>Object.fromEntries(row.dependencyColumns.map((k,j)=>[k,cols[j]]))),deps);
+    assert.deepEqual(full.problems,p.problems);
+    assert.deepEqual((await h.call()).auditLoop,{returns:1,limit:2,remaining:1});
+  }
+});
+
+test('截断和非法工具 JSON 同步显示两类预算，总数和会话一致，只保留安全诊断',async t=>{
+  const h=await fixture(t);
+  h.event(h.spawned[0],{kind:'max-tokens'});
+  await delay(55);
+  const second=h.spawned[1];
+  h.hook('agent/error',{agent:second,error:{failure:{code:'TOOL_ARGS_INVALID',
+    message:'模型生成的工具参数不是合法 JSON（engineering_analysis_step，4402 字符），本次调用已丢弃。private-data'}}});
+  h.event(second,failure);
+  await delay(55);
+  const v=await h.call(),p=JSON.parse(h.spawned[2].envelope.packet);
+  assert.deepEqual(v.stepAttempts,{used:1,limit:3,runtimeFailures:1,runtimeLimit:3,total:2});
+  assert.deepEqual(v.lastRecovery.stepAttempts,v.stepAttempts);
+  assert.equal(v.lastRecovery.diagnostic.argumentChars,4402);
+  assert.equal(v.lastRecovery.diagnostic.toolName,'engineering_analysis_step');
+  assert.equal(v.lastRecovery.diagnostic.argsKeys,null);
+  assert.match(v.lastRecovery.diagnostic.validationError,/JSON/);
+  assert.deepEqual(p.previousTurnError.diagnostic,v.lastRecovery.diagnostic);
+  assert.doesNotMatch(JSON.stringify([v,p,h.notifications]),/private-data|bad request/);
+  assert.match(h.notifications.at(-1)[1],/本步计次 1\/3.*运行时中断 1\/3.*合计 2/);
+});
+
+test('closing 明示 status 会推进，结算后可查上次结束的身份',async t=>{
+  const h=await fixture(t,{busyOnce:'STEP_REQUEST_IN_FLIGHT'}),s=h.read();
+  const {identity,worker}=s.active;
+  s.pendingClose={identity,worker,receipt:{},submittedAt:Date.now()};
+  delete s.active;s.phase='closing';s.question={kind:'input',items:[{id:'choice'}]};
+  h.save(s);
+  const wait=await h.call();
+  assert.equal(wait.closing.state,'pending');
+  assert.deepEqual(wait.closing.identity,identity);
+  assert.match(wait.closing.hint,/status.*自动推进/);
+  const done=await h.call();
+  assert.equal(done.closing,undefined);
+  assert.deepEqual(done.lastClosed.identity,identity);
+  assert.equal(h.closed.length,1);
+});
+
+test('强停主会话会停下所有并行岗位，重启不自醒，仅本任务显式恢复才继续',async t=>{
+  const h=await fixture(t,{parallel:true}), old=h.read();
+  h.event(h.root,{kind:'completed'});
+  h.event({session:{id:'other'}},{kind:'aborted',reason:{kind:'user'}});
+  assert.deepEqual(h.interrupted,[]);
+  h.event(h.root,{kind:'aborted',reason:{kind:'user'}},2);
+  const stop=JSON.parse(readFileSync(join(h.dir,old.taskId+'.stopped.json'),'utf8'));
+  assert.equal(stop.root,h.root.id);
+  assert.equal(stop.taskId,old.taskId);
+  assert.deepEqual(new Set(h.interrupted),new Set(h.spawned.map(a=>a.id)));
+  for(const a of h.spawned)h.event(a,failure);
+  await delay(25);
+  h.boot();
+  assert.equal((await h.call()).stoppedByUser,true);
+  const late=await h.act(h.agents.get(old.active.worker),old.active.identity);
+  assert.equal(late.stopped,true);
+  assert.equal(late.error,'WORKER_STOPPED_BY_USER');
+  assert.deepEqual(h.read(),old);
+  assert.equal(h.spawned.length,2);
+  assert.deepEqual(h.prompts,[]);
+  const resumed=await h.call('dispatch');
+  assert.equal(resumed.ok,true,JSON.stringify(resumed));
+  assert.equal((await h.call()).stoppedByUser,undefined);
+});
 
 test('输出截断独立限次，接替后保留原内容额度并标出会话，第三次截断停派',async t=>{
   const h=await fixture(t);

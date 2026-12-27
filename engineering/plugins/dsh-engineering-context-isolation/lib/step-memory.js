@@ -80,7 +80,9 @@ function dependencies(values, key, declaredVersions = new Map()) {
     const sameBaseline = source.baselineVersion === key.baselineVersion;
     const declaredArchived = archivedVersion === source.baselineVersion;
     if (source.taskId !== key.taskId || (!sameBaseline && !declaredArchived)) {
-      throw new Error('STEP_DEPENDENCY_VERSION_MISMATCH');
+      throw Object.assign(new Error('STEP_DEPENDENCY_VERSION_MISMATCH'), {dependency:{
+        name:value.name,expectedBaseline:key.baselineVersion,sourceBaseline:source.baselineVersion,
+        archivedBaseline:archivedVersion,sourceTaskId:source.taskId}});
     }
     return { name: value.name, value: value.value, unit: value.unit, source, status: value.status };
   });
@@ -111,6 +113,15 @@ export function createStepMemory(ctx) {
     return entry(agent ?? { session });
   }
   const api = {
+    validateDependencies(key, packet, values) {
+      dependencies(values, identity(key), declaredDependencyVersions(packet));
+    },
+    canReuse(agent, key) {
+      const {state} = entry(agent);
+      const previous = state.stepMemory;
+      return !state.pending && previous?.phase === 'closed' && !previous.inFlight &&
+        previous.identity?.taskId === key.taskId && !equal(previous.identity, key);
+    },
     manages(agent) { return Boolean(entry(agent).state.stepMemory); },
     isActive(agent, key) {
       const step = entry(agent).state.stepMemory;

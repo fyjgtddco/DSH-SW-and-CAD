@@ -66,7 +66,7 @@ $RuntimeNames = @(
 )
 $RuntimeDirs = @('reports', 'heartbeats', 'load_cases', 'physics_runs', 'seven_stage',
                  'mode_logs', '.defense', '__pycache__', 'output', 'webots_runs',
-                 'trace', 'run-log-archive', 'dsh-sw-and-cad-card', '.ui-preview')
+                 'trace', 'run-log-archive', 'archive', 'sw_monitor_data', 'dsh-sw-and-cad-card', '.ui-preview')
 
 function Say($m, $c = 'Gray') { Write-Host $m -ForegroundColor $c }
 

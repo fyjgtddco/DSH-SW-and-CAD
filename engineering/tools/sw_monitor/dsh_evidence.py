@@ -78,7 +78,8 @@ class Review:
         need(file_stamp(model) == part["stamp"], "MODEL_CHANGED_AFTER_SAVE")
         sha = self.files[str(model)]
         self.require_dsh()
-        self.fea_optional = self.state.get("task_mode") == "2" and self.state.get("simulation_enabled") is False
+        from mode_checker import uses_rooms
+        self.fea_optional = uses_rooms(self.state) and self.state.get("simulation_enabled") is False
         self.check("登记", lambda: self.registry([(self.room, name, model)]) and {})
         self.check("材料", lambda: self.material(model))
         physics = {}

@@ -1,9 +1,9 @@
-import {fieldNeeds,refineScope} from './fields.js';
+import {fieldNeeds,refineScope,spaceEnvironment,modelSearchTerms,wheelRail,wholeTerm,serviceTool} from './fields.js';
 import {cardEligibility,cardInputGuide,planEngineeringCoverage} from './engineering-coverage.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { resolveCardIndexDir, readCardMarkdown, parseCardMarkdown } from './card-package.js';
+import { resolveCardIndexDir, cardReader, parseCardMarkdown } from './card-package.js';
 
 const json = name => JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const prompts = json('角色提示词.json');
@@ -117,7 +117,7 @@ export function catalog() {
   throw Error('CARD_INDEX_NOT_FOUND: 找不到可用的专家卡索引（全卡.jsonl/关系.jsonl/复核线索.json/验证报告.json）。已查找：'+(tried.join('；')||'（无）')+'。专家卡只读取首次启动弹窗第 2 步下载到插件目录的专家卡包 dsh-sw-and-cad-card；尚未下载或下载不完整时请重新打开弹窗下载。');
 }
 // 只有逐段定位且内容版本吻合的正文可以进入工作包。索引、勘误和相邻段落绝不拼接。
-export function fullCard(id,expanded=false) {
+export function fullCard(id,expanded=false,read=cardReader()) {
   const db=catalog(), row=db.cards.get(id);
   const digest=expanded && db.format==='reclassified' && canInspect(id) && bodies[id];
   const pin=pins[id] || (digest && {location:row?.locations.find(l=>l.includes('.md#L')&&!l.includes('速览')),
@@ -125,7 +125,7 @@ export function fullCard(id,expanded=false) {
   requireCard(row && !db.paused.has(id),'CARD_PAUSED_OR_UNKNOWN: '+id);
   requireCard(pin && row.locations.includes(pin.location),'CARD_BODY_UNREVIEWED: '+id);
   // 【2026-12-19】正文只从下载卡包的「逐卡/<层级>/第N卷/<卡号>.md」解析（不再读 Z:/可）。
-  const md=readCardMarkdown(id);
+  const md=read(id,row);
   requireCard(md,'CARD_BODY_NOT_IN_PACKAGE: '+id+'（专家卡包内缺少这张卡的逐卡 Markdown，请重新下载专家卡）');
   const parsed=parseCardMarkdown(md.raw);
   requireCard(parsed.hasBody && parsed.bodyLines.length>0,'CARD_BODY_NOT_IN_PACKAGE: '+id+'（逐卡 Markdown 没有原卡正文段）');
@@ -142,23 +142,43 @@ export function fullCard(id,expanded=false) {
 // 先找完整术语，再按标题和关键词命中度排序；保留完整卡号精确检索。
 const generic=/^(?:大型|小型|高速|低速|精密|高精度|自动|连续|液体|中心|生产|断面|工件|平台|主机|全套|整套|整机|机械|设计|任务|工况|要求|条件|选择|方案|设备|系统|工作|使用|需要|确认|功能|过程|问题|计算|用于|工具|是否|进行|结构|可以|标准|对象|不能|一种|项目|其他|方法|已有|没有|根据|以及|本次|产品|不同|给出|采用|判断|相关|必须|确定|模型|参数|中文|输出|测试|范围|实际|说明|现场|未知|一个|所有|同时|下来|修好|所以|文字|完成|改变|区域|局部|工艺|作业|参数|通用|情况|中文|交流|机器|运动|执行|自由|帮我|演示|md)$/;
 let dictionary;
+const termsByInitial=new Map();
+// A qualifier can refine a component match, but cannot identify that
+// component on its own. Explicit short searches still work.
+const qualifier=/^(?:子系统|分系统|综合|自动化|智能化|超临界|化学|工业|工程|工艺|机械式|生产线|成套|大型|超大型|机组|装置|机构|部件|构件|系统|单元|关键|多级|功能|加工|装备|精密|超精密|高压|低压|低温|高温|高速|超高速|高速精密|航空|船舶|船用|海上|海底|深海|空间|矿山|电力|铁路|港口|施工|车间)$/;
+const operatingCondition=/^(?:高压|低压|高温|低温)$/;
+function conditionFilter(source){
+  const words=['高速','低速','高温','低温','高压','低压','重载','轻载','冲击载荷','频繁启停'].filter(t=>source.includes(t));
+  const conflict=words.length&&new RegExp('(?:不宜用于|不适用于|不得用于|不推荐用于)(?:'+words.join('|')+')');
+  const outdoor=/室外|户外|野外|水下|深海|海底|月面|深空|高空/.test(source)&&!/室内|楼宇|医院/.test(source);
+  const mechanism=/起重机构|起升机构|卷扬机构|单一机构|单个机构/.test(source)&&!source.includes('整机');
+  const upper=/上肢|肘关节|假肢臂/.test(source),lower=/下肢|踝关节|膝关节/.test(source);
+  return card=>!!(conflict&&conflict.test(card.exclude)||outdoor&&/楼宇|室内|医院/.test(card.title)
+    ||mechanism&&/整机工作级别/.test(card.title)
+    ||upper!==lower&&(upper?/下肢|踝关节|膝关节/:/上肢|肘关节|假肢臂/).test(card.title));
+}
 const segmenter=new Intl.Segmenter('zh',{granularity:'word'});
+const weakCue=/^(?:自主|辅助|维护|维修|检修|保养|巡检|清洗|抢修|修复|状态|自动|智能|智能化|移动式|远程|模块|活动|作业|需要|操作|等级|级别|系列|移动|装置)$/;
+function triggerEvidence(card,term){
+  if(weakCue.test(term)||qualifier.test(term)||!card.trigger?.includes(term))return false;
+  // Lists of examples in the trigger do not define the card's scope.
+  return card.trigger.split(/[。；]/).some(line=>line.includes(term)&&!/^(?:例如|比如|如(?!果)|举例|示例)/.test(line.trim()));
+}
 const searchKey=s=>s.normalize('NFKC').toLowerCase().replace(/[\s·‐‑–—-]+/g,'');
-const titles=new Map(),initials=new Map(),postings=new Map();
+const titles=new Map(),initials=new Array(65536),postings=new Map();
+function indexInitial(code,card){
+  const group=initials[code]??=[];
+  if(group[group.length-1]!==card)group.push(card);
+}
 // Index possible starts of substring matches. Keep catalog order for ties.
 function indexCard(card){
   const title=searchKey(card.title);
   titles.set(card.id,title);
-  function add(char){
-    let group=initials.get(char);
-    if(!group)initials.set(char,group=[]);
-    if(group[group.length-1]!==card)group.push(card);
-  }
-  for(let i=0;i<title.length;i++)add(title[i]);
+  for(let i=0;i<title.length;i++)indexInitial(title.charCodeAt(i),card);
   const trigger=card.trigger??'';
-  for(let i=0;i<trigger.length;i++)add(trigger[i]);
-  for(const word of card.keywords)add(word[0]);
-  add(card.id[0]);
+  for(let i=0;i<trigger.length;i++)indexInitial(trigger.charCodeAt(i),card);
+  for(const word of card.keywords)indexInitial(word.charCodeAt(0),card);
+  indexInitial(card.id.charCodeAt(0),card);
 }
 function splitTitleMatch(title,key){
   if(key.length<4||key.length>16||!title.includes(key.slice(0,2)))return false;
@@ -178,7 +198,7 @@ function termMatches(db,word,expanded){
   const key=expanded?searchKey(word):word;
   const rows=[];
   // Raw IDs and keywords may start differently after normalization.
-  const candidates=expanded&&word[0]===key[0]?initials.get(key[0])??[]:db.cards.values();
+  const candidates=expanded&&word[0]===key[0]?initials[key.charCodeAt(0)]??[]:db.cards.values();
   for(const card of candidates){
     const title=expanded?titles.get(card.id):card.title;
     const weight=word===card.id?10000:
@@ -199,18 +219,35 @@ function expandTerms(terms,db){
     for(const c of db.cards.values()){
       indexCard(c);
       for(const word of [...c.keywords,c.topic,c.domain]){
-        if(typeof word==='string' && word.length>=2 && word.length<=24 && !generic.test(word))dictionary.add(word);
+        if(typeof word!=='string'||word.length<2||word.length>24||generic.test(word)||dictionary.has(word))continue;
+        dictionary.add(word);
+        if(!termsByInitial.has(word[0]))termsByInitial.set(word[0],[]);
+        termsByInitial.get(word[0]).push(word);
       }
     }
   }
   const corpus=terms.join(' ').slice(0,12000);
   const found=new Set(corpus.match(/[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+/g)?.map(x=>x.toUpperCase())??[]);
-  for(const word of dictionary) if(corpus.includes(word) && (!/^[A-Za-z]+$/.test(word)||terms.includes(word))) found.add(word);
-  for(const {segment,isWordLike} of segmenter.segment(corpus)){
+  const boundaries=new Set([corpus.length]);
+  for(const {index,segment,isWordLike} of segmenter.segment(corpus)){
+    boundaries.add(index);
     if(isWordLike && segment.length>=2 && !generic.test(segment) && !/^\d+$/.test(segment))found.add(segment);
   }
+  // A dictionary substring may run from the end of one noun into
+  // the next (齿轮 + 系统). Accept whole tokens and full compounds.
+  for(const char of new Set(corpus))for(const word of termsByInitial.get(char)??[]){
+    if(found.has(word)||/^[A-Za-z]+$/.test(word)&&!terms.includes(word))continue;
+    for(let i=corpus.indexOf(word);i>=0;i=corpus.indexOf(word,i+1)){
+      const end=i+word.length;
+      if(word.endsWith('系')&&corpus[end]==='统')continue;
+      // Segmenters may cut technical nouns (e.g. 密封/圈选/型).
+      if(word.length===2&&(!boundaries.has(i)||!boundaries.has(end)))continue;
+      found.add(word);
+      break;
+    }
+  }
   for(const term of terms) if(typeof term==='string' && term.length>=2 && term.length<=20 && !generic.test(term))found.add(term.trim());
-  const sorted=[...found].filter(x=>x.length>=2).sort((a,b)=>b.length-a.length);
+  const sorted=[...found].filter(x=>x.length>=2&&wholeTerm(corpus,x)&&(!qualifier.test(x)||operatingCondition.test(x)||terms.includes(x))).sort((a,b)=>b.length-a.length);
   return sorted.filter(x=>x.length>2 || !sorted.some(y=>y.length>2 && dictionary.has(y) && y.includes(x))).slice(0,64);
 }
 
@@ -219,19 +256,25 @@ export function recall(terms,limit=8,expanded=false,hints=[],plan) {
   if(expanded)terms=terms.map(t=>String(t).normalize('NFKC').trim());
   const words=expanded ? expandTerms(terms,db) : [...new Set(terms.flatMap(x=>String(x).split(/[，、。？！ ,;；\n]+/)).filter(w=>w.length>=2))];
   const source=expanded ? terms.join(' ') : '';
+  const conditionConflict=conditionFilter(source);
   const conflicts=[
     [/隧道|掘进|盾构|\bTBM\b/i,/隧道式|隧道效应|隧道电流|隧道结/],
     [/风电|风力发电/,/汽轮|燃气轮|水轮|柴油/],
+    [/水轮机|水轮发电|水力发电/,/风电|风力发电|汽轮|燃气轮|柴油/],
     [/泵组|涡轮泵|离心泵/,/变矩器|偶合器|双涡轮|分流式|外分流|内分流/],
     [/连铸|连续铸/,/铸钢件|铸钢.*选材|选材.*铸钢|铸钢.*回火|铸钢.*正火/],
     [/人形|仿人|足式|医疗|手术/,/喷砂|压铸|弧焊|冲压|喷涂|采摘|挤奶|插秧|剪羊毛/],
+    [/水下|潜水器|潜艇|海底|深海/,/插秧|挤奶|采摘|楼宇|室内|地面行驶/],
+    [/减速器|减速系统|减速箱|多级变速/,/无级变速器/],
     [/掘进|采煤|挖掘机|矿山/,/挖掘机器人|机器人化/],
     [/晶圆|半导体/,/耐火砖|冲压机|喷涂/],
     [/涡扇|航空发动机/,/雷达罩|柴油|汽油机/],
     [/轨道交通|动车组|转向架/,/工具钢|转向器|汽车转向/],
     [/加工中心|数控机床|车床/,/非圆齿轮|切屑卡刀/]
   ].filter(([when,other])=>when.test(source)&&!other.test(source)).map(([,other])=>other);
-  const primary=new Set(words);
+  const primary=new Set(expanded?words.filter(t=>!weakCue.test(t)||terms.includes(t)):words);
+  const offTopic=expanded?specificUses.filter(re=>!re.test(source)):[];
+  const subjectsInUse=expanded&&hints.length?fieldNeeds(source).map(f=>f.subject).filter(t=>!weakCue.test(t)):[];
   for(const w of hints)if(!words.includes(w))words.push(w);
   const eligible=cardEligibility(plan??{},db,canInspect);
   const hits=new Map(),scored=[];
@@ -248,17 +291,37 @@ export function recall(terms,limit=8,expanded=false,hints=[],plan) {
     const {matches}=hit;
     let {score}=hit;
     if(expanded && !matches.includes(card.id)){
-      if(plan&&!eligible(card.id))continue;
+      if(plan&&!eligible(card.id)||conditionConflict(card))continue;
+      // Application and object are separate evidence. Short environment
+      // words may confirm a trigger, but never start a trigger-only search.
+      if(subjectsInUse.length&&matches.some(w=>primary.has(w)&&!weakCue.test(w)&&card.keywords.includes(w))){
+        const scene=subjectsInUse.find(t=>!matches.includes(t)&&triggerEvidence(card,t)&&
+          matches.some(w=>primary.has(w)&&card.keywords.includes(w)&&!w.includes(t)&&!t.includes(w)));
+        if(scene){matches.push(scene);score+=20*scene.length;}
+      }
+      // Expansion can corroborate the query. A lone broad synonym is
+      // insufficient evidence to rank a different application highly.
+      if(hints.length&&matches.every(t=>!primary.has(t))){
+        if(matches.length===1&&(matches[0].length<=2||!card.title.includes(matches[0])))continue;
+        score*=0.4;
+      }
+      if(matches.length===1&&matches[0].length===2&&!terms.includes(matches[0])){
+        const word=matches[0];
+        if(!card.topic?.includes(word)&&!card.domain?.includes(word)&&!card.title.startsWith(word)&&
+          !(card.keywords.includes(word)&&card.trigger?.includes(word)))continue;
+      }
+      if(matches.every(t=>qualifier.test(t)&&!terms.includes(t)))continue;
       if(conflicts.some(p=>p.test(card.title)))continue;
+      if(card.topic==='信号处理'&&!/信号|算法|频谱|波形|时频|诊断|滤波|傅里叶|小波|EMD|HHT/i.test(source)&&
+        matches.length===1&&!terms.includes(matches[0]))continue;
       if(/掘进|盾构|隧道/.test(source)&&matches.every(w=>w==='隧道'))continue;
       if(/连续铸/.test(source)&&matches.every(w=>w==='铸钢'))continue;
       // 单个泛词或词内片段不足以把另一种设备当专业候选。
-      if(matches.every(w=>/^(航空|海上|矿山|推进|转向|液体|中心|联动|断面|回转|测量|动力|识别|控制|压力|稳定性|温度|振动)$/.test(w)) && !terms.some(t=>matches.includes(t)))continue;
-    }
-    if(expanded && !matches.includes(card.id)){
+      if(matches.every(w=>/^(航天|航空|海上|矿山|推进|转向|液体|中心|联动|断面|回转|测量|动力|识别|控制|压力|稳定性|温度|振动)$/.test(w)) && !terms.some(t=>matches.includes(t)))continue;
       if(db.paused.has(card.id) || card.use==='仅参考' || db.unresolved.has(card.id) || db.cycles.has(card.id)) score*=0.12;
       else if(!canInspect(card.id)&&!Object.hasOwn(pins,card.id))score*=0.5;
-      if(/实例|示例|算例|历史归档/.test(card.title))score*=0.4;
+      if(offTopic.some(re=>re.test(card.title)))score*=0.25;
+      else if(/历史归档/.test(card.title))score*=0.4;
       if(hints.length && matches.length===1 && !card.title.includes(matches[0]))score*=0.5;
     }
     const reason=db.paused.has(card.id) ? '暂停，禁止单独触发' :
@@ -341,7 +404,7 @@ export function baselineProfile(p,baseline,version) {
 const domains=[
   [/减速|增速|变速|传动|传扭/,'减速器 机械传动 传动比 轴系 转矩','传动装置要完成哪一段工作？',['整机动力传递','已有传动改型','仅选购现成部件']],
   [/热泵|温控|制冷|空调|冷却|加热|散热|换热/,'换热 传热 制冷 温度控制 热负荷 热源 散热','温度调节的对象是什么？',['房间或厂房空气','设备或工艺介质','移动设备舱内环境']],
-  [/物流|分拣|分选|输送|搬运|分流|包装|码垛|上下料/,'物料流 输送 搬运 识别 分流 节拍','现场要处理哪一段物料流？',['从入料到出料整线','单个工位机构','仅改既有产线接口']],
+  [/物流|分拣|分选|输送|搬运|分流|包装|码垛|上下料|废料|回收线/,'物料流 输送 搬运 识别 分流 节拍','现场要处理哪一段物料流？',['从入料到出料整线','单个工位机构','仅改既有产线接口']],
   [/车辆|汽车|行驶|移动平台|底盘/,'车辆 车轮 转向 行驶 制动 驱动','主要在哪种环境运行？',['道路行驶','厂内物流','非道路作业']],
   [/新能源|电动|混合动力|储能/,'电动机 储能 能量流 动力电池 电机驱动'],
   [/机床|精密加工|切削|加工中心|磨削/,'主轴 进给 导轨 机床 定位误差 精度设计','主要加工任务是哪类？',['车削或回转加工','铣削或多轴加工','磨削或精整']],
@@ -390,8 +453,9 @@ export function scopeDetails(baseline) {
   const raw=baseline.requirement.text, inputs=baseline.inputs;
   const arm=/机械臂|机械手|机器人手臂|robot(ic)? arm|manipulator/i.test([raw,inputs.scopePurpose?.value].join(' '))
     && !/单轴模组|不(?:用|涉及|设计)机械臂/.test(raw);
-  const field=baseline.expandCards && fieldNeeds(positiveFacts(raw))[0];
-  const spaceArm=arm && field && /深空|航天|在轨|航天器|月面|星载/.test(raw);
+  const fields=baseline.expandCards?fieldNeeds(positiveFacts(raw)):[];
+  const spaceArm=arm&&fields.find(f=>spaceEnvironment.test(f.subject));
+  const field=spaceArm||fields[0];
   const questions=[];
   const add=(key,question,options)=>{
     if (!inputs[key]?.source?.messageId && !questions.some(q=>q.key===key)) questions.push({key,question,unit:'text',group:'functions',options});
@@ -401,7 +465,7 @@ export function scopeDetails(baseline) {
       add('scopePurpose','机械臂主要完成什么任务？',['采样与抓取','展开与对接','观测或检修']);
     else if (!spaceArm && !/空载|空运行|抓取|搬运|焊接|喷涂|码垛|上下料|装配作业/.test(raw) && !inputs.primaryFunction)
       add('scopePurpose','机械臂主要完成哪类工作？这决定是否需要夹具、工具和带载分析。',['空载轨迹演示','抓取搬运工件','带工具完成工艺作业']);
-    if(spaceArm && !/在轨|表面作业|地面模拟/.test(raw))add('scopeSite',field.question,field.options);
+    if(spaceArm && !/在轨|空间站|表面作业|地面模拟/.test(raw))add('scopeSite',field.question,field.options);
     else if (!spaceArm && !/桌面|台式|工作台|工位|作业半径|工作范围|工作空间|跨区域/.test(raw) && !inputs.workspace_scale)
       add('scopeSite','需要覆盖什么范围？这决定工作空间和布置约束。',['桌面局部区域','单个生产工位','跨工位作业']);
     if (!/平面|空间轨迹|姿态|三维|垂直升降/.test(raw))
@@ -416,7 +480,7 @@ export function scopeDetails(baseline) {
       add('scopeConstraints','停电或停车时物料是否允许短时回退？这会影响逆止和制动方案。',['不允许回退','允许少量回退','按既有制动规范']);
     if(baseline.modelScope && /仿真|模拟程序/.test(raw) && !/仅仿真|只做仿真|纯仿真|无需建模|不需要建模/.test(raw))
       add('scopeDelivery','仿真之外需要交付实体建模规格吗？',['需要实体建模和仿真','仅仿真，无需建模']);
-    if(!arm && !Object.values(inputs).some(r=>r.source?.messageId) && raw.trim().length<=16 &&
+    if(!arm && !Object.values(inputs).some(r=>r.source?.messageId) && (raw.trim().length<=16||serviceTool.test(explicit)) &&
        !/仅|只做|已有|仿真|计算|校核|选型|齿轮|轴毂|怎么|如何|[0-9]|主从式|被动持镜|非接触搬运|行走与操作|完整液压系统|整机布局|固定支承|接触式测量/.test(raw)){
       if(field)add('scopePurpose',field.question,field.options);
       else {
@@ -435,7 +499,7 @@ export function scopeDetails(baseline) {
 
 function scopeRecall({arm,terms,groups},expanded,limit){
   if(expanded)return recall(terms.map(t=>positiveFacts(String(t))),limit,true,
-    [...groups.flatMap(g=>g.keywords),...scopeTerms(positiveFacts(terms.join('，'))),...(arm?['机器人','工作空间','自由度','关节','本体结构','机器人运动学','关节驱动','关节力矩','末端执行器']:[])]);
+    [...groups.flatMap(g=>g.keywords),...scopeTerms(positiveFacts(terms.join('，'))),...(arm?['机器人','工作空间','自由度','关节','本体结构','机器人运动学','关节驱动','关节力矩','末端执行器']:[])],{});
   return recall(arm?[...terms,'机器人','工作空间','自由度','关节','本体结构']:terms,limit);
 }
 
@@ -460,7 +524,9 @@ function recallContext(baseline,limit=8) {
     ...(layout?['齿轮怎么放','支点']:[]),...(hub?['轴毂连接','轮毂','传扭','花键','键连接','胀紧套']:[]),
     ...(shape?['圆柱齿轮','齿轮副','模数','齿廓','几何','承载能力']:[])];
   if(baseline.expandCards) terms.push(...(baseline.functions??[]),...(baseline.operatingConditions??[]),...(baseline.boundaries??[]));
-  return {raw,scope,text,hub,layout,shape,recall:scope?.arm ? scopeRecall(scope,baseline.expandCards,limit) : baseline.expandCards ? recall(terms.map(t=>positiveFacts(String(t))),limit,true,[...(scope?.groups??[]).flatMap(g=>g.keywords),...scopeTerms(positiveFacts(text))]) : recall(terms,limit)};
+  const hints=baseline.expandCards&&!scope?.arm?[...(scope?.groups??[]).flatMap(g=>g.keywords),...scopeTerms(positiveFacts(text))]:[];
+  return {raw,scope,text,hub,layout,shape,recall:scope?.arm ? scopeRecall(scope,baseline.expandCards,limit) :
+    baseline.expandCards ? recall(terms.map(t=>positiveFacts(String(t))),limit,true,hints,{}) : recall(terms,limit)};
 }
 
 // 详情按需复算。模型仍只收到每层的前 8 张示例，不扩大任务包。
@@ -470,9 +536,16 @@ export function recallForDisplay(baseline) {
 
 // Distinguish design work from maintenance, examples and drafting. Users
 // can still retrieve those references by searching explicitly.
-const specificUses=[/故障|检修|维修|诊断|失效分布/,/实例|算例|案例|示例/,/画法|制图|标注/,/订货|型号表|外形尺寸/];
+const specificUses=[/故障|检修|维修|诊断|失效分布|状态监测|状态维护|视情维护|预测性维护/,/实例|算例|案例|示例|[一二两三四五六七八九十\d]例/,
+  /画法|制图|标注|符号|读图|识图/,/外协|外包|委外|供方|供应商|服务能力/,/订货|型号表|外形尺寸/,
+  /样块|样板/,/弧焊|点焊|焊接/,/控制系统|闭环|反馈控制|伺服控制/,
+  /军用|军工|军事/,/家用|娱乐机器人/,/医院|楼宇|室内/,/喷砂|插秧|挤奶|采摘/];
+function reviewFit(c,text,conditionConflict){
+  if(conditionConflict(c)||specificUses.some(re=>re.test(c.title)&&!re.test(text)))return false;
+  const fixed=c.trigger?.match(/^(?:已定用|已选定|已确定采用|已指定|已选用)([\p{Script=Han}A-Za-z]{2,12})/u);
+  return !fixed||text.includes(fixed[1]);
+}
 function reviewRank(c,term,text){
-  if(specificUses.some(re=>re.test(c.title)&&!re.test(text)))return -1;
   const subject=c.topic===term||c.domain===term;
   if(term.length<3&&!subject)return -1;
   const key=searchKey(term),title=titles.get(c.id);
@@ -510,15 +583,50 @@ function commonMethod(rows,db,eligible){
 
 // Reuse title matches from the project query, independent of the display
 // page. A narrow component must still be discoverable behind a broad one.
-function reviewTopics(text,plan,db){
-  const eligible=cardEligibility(plan,db,canInspect);
+function reviewTopics(text,plan,db,terms){
+  const allowed=cardEligibility(plan,db,canInspect),conflict=conditionFilter(text);
+  const eligible=id=>allowed(id)&&reviewFit(db.cards.get(id),text,conflict);
   const known=new Set(plan.selected.map(c=>c.id));
-  const terms=expandTerms([text],db).filter(t=>dictionary.has(t)&&t.length<=16&&
-    !/^(?:校核|分析|选型|检查|安装|适用|工作|要求|一台|建造|测试|正常|范围|调整|位置|必要|转动|空载|选定|确定|合理|设计|考虑|包含|负责|整体|必须|生产|主要|控制|驱动|性能|安全|用途|精度|传动)$/.test(t));
   const topics=[];
+  // Two independent clues can identify an application even when neither
+  // short word names a catalog family. They warrant a read, never approval.
+  const pairs=new Map();
+  const fieldTerms=new Set((plan.specialtyChecks??[]).flatMap(f=>f.terms));
+  const methods=new Set((plan.specialtyChecks??[]).map(f=>f.terms[0]).filter(t=>t?.length>=3&&text.includes(t.slice(0,2))));
+  const subjects=new Set((plan.specialtyChecks??[]).map(f=>f.subject).filter(t=>!weakCue.test(t)));
+  const functions=text.match(/驱动|装配|支承|传动|安装|定位|转向|导向|夹持|锁止|展开|供料|密封|散热/g)??[];
+  for(const group of plan.recall)for(const {id,matches} of group.examples.slice(0,8)){
+    const card=db.cards.get(id),title=titles.get(id);
+    if(known.has(id)||!eligible(id))continue;
+    if(methods.has(card.topic)&&title.includes(card.topic)&&/判定|选择总则|选用原则|分类/.test(title)){
+      if(!pairs.has(card.topic))pairs.set(card.topic,[id]);
+      continue;
+    }
+    const direct=matches.filter(t=>!weakCue.test(t)&&terms.includes(t)&&title.includes(searchKey(t)));
+    // A mechanism and the complete machine have different design inputs.
+    const mechanism=matches.find(t=>t.endsWith('机')&&fieldTerms.has(t)&&text.includes(t+'构')&&title.includes(t+'机构'));
+    const application=matches.find(t=>subjects.has(t)&&triggerEvidence(card,t));
+    const anchor=direct.find(t=>card.keywords.includes(t)||card.topic===t||card.domain===t)??
+      mechanism??matches.find(t=>/^[A-Z]{2,10}$/.test(t)&&text.includes(t)&&card.keywords.includes(t)&&card.trigger?.includes(t))??
+      (application&&matches.find(t=>t.length>=3&&terms.includes(t)&&card.keywords.includes(t)&&!t.includes(application)));
+    if(!anchor)continue;
+    const partner=direct.find(t=>!t.includes(anchor)&&!anchor.includes(t))??
+      (mechanism&&'机构')??
+      (application&&application!==anchor&&!anchor.includes(application)&&!application.includes(anchor)?application:undefined)??
+      (anchor.length===2&&title.startsWith(searchKey(anchor))?functions.find(t=>!anchor.includes(t)&&title.includes(t)):undefined)??
+      matches.find(t=>operatingCondition.test(t)&&text.includes(t)&&title.includes(t))??
+      matches.find(t=>fieldTerms.has(t)&&!qualifier.test(t)&&!generic.test(t)&&card.keywords.includes(t)&&
+        title.includes(t+anchor));
+    if(!partner)continue;
+    const goal=[anchor,partner].sort().join(' / ');
+    if(!pairs.has(goal))pairs.set(goal,[]);
+    const ids=pairs.get(goal);
+    if(ids.length<2)ids.push(id);
+  }
+  for(const [goal,candidateIds] of pairs)topics.push({goal,candidateIds,priority:1});
   for(const term of terms){
     if(topics.length>=10)break;
-    if(terms.some(t=>t!==term&&t.includes(term))||specificUses.some(re=>re.test(term)))continue;
+    if(weakCue.test(term)||terms.some(t=>t!==term&&t.includes(term))||specificUses.some(re=>re.test(term)))continue;
     const rows=termMatches(db,term,true).filter(([c,weight])=>weight===5&&eligible(c.id)).map(([c])=>c);
     if(!rows.length||rows.some(c=>known.has(c.id)))continue;
     const ranked=rows.map(c=>({id:c.id,score:reviewRank(c,term,text)}))
@@ -531,8 +639,18 @@ function reviewTopics(text,plan,db){
   return topics;
 }
 
+// Reuse only excerpts of the same verified body. Each plan filters its
+// own references and each read still has to pass fullCard's digest check.
+const guides=new Map();
+function verifiedGuide(card,source){
+  if(!guides.has(source.sha256))guides.set(source.sha256,cardInputGuide(card,source.body));
+  const guide=guides.get(source.sha256);
+  return guide&&{...guide,...(guide.references?{references:[...guide.references]}:{})};
+}
+
 export function decide(baseline,limit=8) {
   const db=catalog();
+  const read=cardReader();
   const {raw,scope,text,hub,layout,shape,recall}=recallContext(baseline,limit);
   const plan={recall,selected:[],excluded:[],pending:[],alternatives:[],questions:[],relations:[]};
   const expand=baseline.expandCards && db.format==='reclassified';
@@ -550,9 +668,9 @@ export function decide(baseline,limit=8) {
     const card=db.cards.get(id);
     requireCard(!db.paused.has(id) && !db.cycles.has(id) && !db.unresolved.has(id) &&
       card?.use!=='仅参考','CARD_SELECTION_REVIEW_REQUIRED: '+id);
-    const source=fullCard(id,expand);
+    const source=fullCard(id,expand,read);
     if(expand){
-      const guide=cardInputGuide(card,source.body);
+      const guide=verifiedGuide(card,source);
       if(guide)(plan.inputGuide??={})[id]=guide;
     }
     plan.selected.push({id,title:card.title,why,layer:card.layer,sha256:source.sha256,location:source.location,
@@ -655,7 +773,7 @@ export function decide(baseline,limit=8) {
         selected('F03-07','对任务失效场景做定性薄弱环节检查，定量结论另取证。');
         needs('F03-07','F03-01');
       }
-      if(/动载荷|载荷谱|冲击载荷|重载|疲劳寿命|反复启停|频繁换向|起重|起吊|吊运|掘进|盾构|采煤|挖掘|截割|风力发电|风力机|转向架|轮对|直升机|旋翼|挥舞|海上|推进器|足式|双足|人形/.test(positive))
+      if(wheelRail.test(positive)||/动载荷|载荷谱|冲击载荷|重载|疲劳寿命|反复启停|频繁换向|起重|起吊|吊运|掘进|盾构|采煤|挖掘|截割|风力发电|风力机|直升机|旋翼|挥舞|海上|推进器|足式|双足|人形/.test(positive))
         selected('V7-J02-R3-01-008','先辨识载荷随时间的变化及取证途径，再派发强度、疲劳或驱动题。');
       if(/反复启停|频繁换向|起重|吊运|挖掘|截割|掘进|采煤|回转推进|转向驱动|自动搬运|多轴调姿|平面定位|行走与操作|运动传递链/.test(positive))
         selected('V7-J02-R3-01-005','核对运动链、起停、换向和过载保护接口，不能直接决定传动参数。');
@@ -724,9 +842,9 @@ export function decide(baseline,limit=8) {
       selected('V3-N03-007','按转动工况与当量动载荷计算基本额定寿命，先核轴承类型。');
     if(!scope?.arm && precision && !/无精度要求/.test(facts))
       selected('D03-012','精度目标涉及误差源与测量基准，核对阿贝偏差，不能直接推定公差。');
-    if(assembly && /减速[机器箱]|增速[机器箱]|变速[机器箱]|动力传递|传动机构|机械传动|运动转换/.test(positive) && !/仅选购|传动型式已定|液力减速/.test(positive))
+    if(assembly && /减速[机器箱]|增速[机器箱]|变速[机器箱]|(?:传动|减速|变速|增速)系统|动力传递|传动机构|机械传动|运动转换/.test(positive) && !/仅选购|传动型式已定|液力减速/.test(positive))
       selected('V5-A04-001','按输入输出运动与转矩要求区分运动变换和动力变换，不预选传动型式。');
-    if((!hub && !layout && !shape || /整线|物料流|整机设计/.test(positive)) && /分拣|分选|输送|搬运|包装|入料|出料|上下料|码垛|送料|卷绕|连铸|连续铸|整机含出料/.test(positive) && !/仅选购|仅校核|仅更换|只更换|只做|仅做|单个机构/.test(positive))
+    if((!hub && !layout && !shape || /整线|物料流|整机设计/.test(positive)) && /分拣|分选|输送|搬运|包装|入料|出料|上下料|码垛|送料|卷绕|废料回收|回收生产线|回收线|连铸|连续铸|整机含出料/.test(positive) && !/仅选购|仅校核|仅更换|只更换|只做|仅做|单个机构/.test(positive))
       selected('V7-J02-R3-01-003','跟踪物料从入口到出口的去向与工位接口，不预设输送结构。');
     if(!/仅承载平台|仅基础|仅外围|仅安装|仅船体|仅后段输送|仅输送配套/.test(positive) && /能耗|能效|发热评审|驱动选型|更换驱动|新能源|混合动力|制冷|空调|热泵|换热|热管理|风力发电|涡轮泵|航空发动机|涡扇|推进器|液压挖掘|采煤|掘进|连续铸|连铸/.test(positive) && !/仅选购|仅更换外壳/.test(positive))
       selected('V7-J02-R3-01-007','核对输入、有效输出、储能与损耗路径，效率和热负荷须另算。');
@@ -875,7 +993,7 @@ export function decide(baseline,limit=8) {
       const id=connections[name];
       if (blocked) { excluded(id,blocked); return; }
       if (missing(needs)) {pending(id,'本分支仍缺 '+needs.filter(k=>fact(k)==='未知').join('、'));return;}
-      const card=fullCard(id);
+      const card=fullCard(id,false,read);
       options.push({id,name,trigger:db.cards.get(id).trigger,exclude:db.cards.get(id).exclude,sha256:card.sha256});
     }
     const slide=fact('axialSlide'), clean=fact('noKeyway'), detachable=fact('removable');
@@ -961,9 +1079,31 @@ export function decide(baseline,limit=8) {
         if(guide.references)guide.references=guide.references.filter(eligible);
       }
     }
-    plan.selectionOptimization=planEngineeringCoverage(baseline,plan,db,canInspect,reviewTopics(positive,plan,db));
+    const terms=expandTerms([positive],db).filter(t=>dictionary.has(t)&&t.length<=16&&!qualifier.test(t)&&
+      !/^(?:校核|分析|选型|检查|安装|适用|工作|要求|一台|建造|测试|正常|范围|调整|调节|工位|位置|必要|转动|空载|选定|确定|合理|设计|考虑|包含|负责|整体|必须|生产|主要|控制|驱动|性能|安全|用途|精度|传动)$/.test(t));
+    plan.selectionOptimization=planEngineeringCoverage(baseline,plan,db,canInspect,reviewTopics(positive,plan,db,terms));
+    // Preview the verified I/O of the first read batch only. These hints
+    // are not worker read receipts and cannot authorize a card.
+    const opt=plan.selectionOptimization;
+    for(const hint of opt.readingHints){
+      try{
+        const guide=verifiedGuide(db.cards.get(hint.id),fullCard(hint.id,true,read));
+        if(guide?.inputs)hint.inputs=guide.inputs.slice(0,120);
+        if(guide?.outputs)hint.outputs=guide.outputs;
+      }catch(error){
+        (opt.unavailable??=[]).push({id:hint.id,error:error.message});
+      }
+    }
+    if(opt.unavailable){
+      opt.readingHints=opt.readingHints.filter(h=>!opt.unavailable.some(r=>r.id===h.id));
+      opt.optionalRecommendations=opt.readingHints.map(h=>h.id);
+    }
     const special=plan.selected.filter(c=>c.layer==='按需设计');
     const gaps=plan.selectionOptimization.uncovered.length;
+    if(!opt.complete){
+      const keys=modelSearchTerms(positive,terms,plan.specialtyChecks??[]);
+      if(keys.length)opt.webSearch={terms:keys,action:'prepare',data:{web:true},referenceOnly:true};
+    }
     plan.coverage={status:!special.length?'尚无按需设计卡':plan.specialtySearchRequired?'仅部分覆盖，须专项复核':
       gaps?'初选存在未匹配的工程要求':'初选待复核',
       needsReview:!plan.selectionOptimization.complete||!special.length,designCards:special.length};

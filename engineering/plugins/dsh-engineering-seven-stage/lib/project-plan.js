@@ -101,7 +101,28 @@ function distinct(values) {
   return new Set(values).size === values.length;
 }
 
+// Only an explicit, complete upstream reference can replace an input. A plain
+// {key,unit} remains a baseline input even if another task uses the same key.
+export function normalizeDependencyInputs(row) {
+  if(!Array.isArray(row?.inputs)||!Array.isArray(row.dependencies))return row;
+  const ref=x=>key(x?.cardId)&&key(x.field)&&clean(x.unit)&&
+    Object.keys(x).every(k=>['cardId','field','unit'].includes(k));
+  const refs=row.inputs.filter(ref);
+  return refs.length?{...row,inputs:row.inputs.filter(x=>!ref(x)),dependencies:[...refs,...row.dependencies]}:row;
+}
+
+// Keep the actual operand keys. Only strip role markers and the declared
+// unit, never a component/axis identifier or a substring of another word.
+function metricName({field,unit}) {
+  let metric=field.replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase().replace(/-/g,'_');
+  const suffix=unit.toLowerCase().replace(/[·*]/g,'');
+  if(metric.endsWith('_'+suffix))metric=metric.slice(0,-suffix.length-1);
+  return metric.replace(/^(?:(?:max|min|actual|required|target|rated|allowable|working|nominal|available)_)+/,'')
+    .replace(/^torque_total$/,'torque');
+}
+
 export function problem(spec) {
+  spec=normalizeDependencyInputs(spec);
   const missing = [];
   if (!key(spec?.id)) missing.push('id（字母开头的英文标识）');
   else if (['baseline','route','route-options','route-screen','dsh-design-audit','dsh-math','dsh-coding','dsh-cad-handoff','final-review'].includes(spec.id)) missing.push(`id（${spec.id} 是插件保留名，请改用自定英文 id）`);
@@ -164,7 +185,7 @@ export function problem(spec) {
       (spec.rule==='sum' ? count>=2 : count===(spec.rule==='convert'?1:2)) &&
       [...inputs,...dependencies,...outputs].every(item=>!['text','yes-no'].includes(item.unit)),
       'PROJECT_CALCULATION_RULE_REQUIRED',
-      `programmer 题 ${spec.id} 校验失败：必须在题目对象上显式提交 rule 字段（"convert"|"sum"|"difference"；直齿中心距用 "spurDistance" 并依赖 V2-H01-003.module），当前 rule=${JSON.stringify(spec.rule)}，操作数 ${count} 个，输出 ${outputs.length} 个。规则：恰好 1 个输出；convert 取 1 个操作数，sum 取至少 2 个，difference 取 2 个（inputs 与 dependencies 合计）；操作数与输出都不能是 text/yes-no 单位。若这只是文本/设计结论题，请改用 role:"design"。`);
+      `题 ${spec.id} 当前 rule=${JSON.stringify(spec.rule)}，操作数 ${count} 个，输出 ${outputs.length} 个。仅限数值，输出 1 个。rule 选 convert（1 项）、sum（至少 2 项）、difference（2 项 A−B），直齿中心距用 spurDistance。设计结论用 role:"design"。`);
     task.rule = spec.rule;
     task.source = 'DSH arithmetic v1 / ' + spec.rule;
     for (const operand of [...inputs,...dependencies]) measured(1, operand.unit, {key:spec.id+'.'+outputs[0].key,unit:outputs[0].unit});
@@ -179,17 +200,26 @@ export function problem(spec) {
     if (outputs.length !== 1) why.push(`outputs 必须恰好 1 个，当前 ${outputs.length} 个`);
     if (dependencies.length >= 2) {
       const [a,b]=dependencies;
-      if (a.field !== b.field) why.push(`前两项指标字段名不同：${a.cardId}.${a.field} 与 ${b.cardId}.${b.field}；analyst 只能比较【同一字段名、同一数值单位】的两个结果（顺序 A、B），请让两个方案题输出同名字段同单位后再依赖它们（或把依赖改成同一字段名的输出）`);
+      if (a.field !== b.field) {
+        const metric=metricName(a);
+        if(!metric||metric!==metricName(b)||spec.compareAs!=='difference')
+          why.push(`前两项指标字段名不同：${a.cardId}.${a.field} 与 ${b.cardId}.${b.field}。`+
+            (metric&&metric===metricName(b)?'同量异名请在本题加 compareAs:"difference"，按 B−A 排列（如需求、能力）':'指标不一致，请核对物理量与轴号，不能只按单位相同进行比较'));
+      }
+      if(spec.compareAs!==undefined){
+        if(spec.compareAs!=='difference')why.push('compareAs 仅支持 difference（B−A）');
+        else task.compareAs=spec.compareAs;
+      }
       if (a.unit !== b.unit) why.push(`前两项单位不同：${a.field}:${a.unit} 与 ${b.field}:${b.unit}，必须同单位`);
-      if (a.unit === 'text') why.push('comparison 指标单位不能是 text');
+      if (['text','yes-no'].includes(a.unit)) why.push('comparison 指标单位不能是 text 或 yes-no');
       if (outputs.length === 1 && a.unit !== 'text' && outputs[0].unit !== a.unit) why.push(`输出 ${outputs[0].key}:${outputs[0].unit} 的单位必须与依赖指标单位 ${a.unit} 相同`);
     }
     need(!why.length, 'PROJECT_COMPARABLE_RESULTS_REQUIRED',
-      `analyst 题 ${spec.id} 校验失败，实际原因：${why.join('；')}。当前 inputs=${inputs.length}，dependencies=${dependencies.length}（${dependencies.map(d => d.cardId + '.' + d.field + ':' + d.unit).join('、') || '空'}），outputs=${outputs.map(o => o.key + ':' + o.unit).join('、') || '空'}。规则：inputs 必须为空 []；dependencies 必须为 2 项或 4 项，前两项是同一指标字段名、同一数值单位（不能是 text）的两个可比结果（顺序 A、B）；outputs 恰好 1 个且单位与依赖相同。另外 analyst 只能比较上游已声明输出的指标：若所需指标尚未由上游计算题产出（例如缺少 reachRadius），请先增补或调整计算题产出该同名字段同单位的数值结果，再让 analyst 依赖它；没有两个同字段同单位的可比结果就不要派 analyst。`);
+      `analyst 题 ${spec.id} 校验失败，实际原因：${why.join('；')}。`);
     if (dependencies.length === 4) {
       const [first,second,left,right] = dependencies;
-      need(left.field === right.field && left.unit === right.unit && left.unit !== 'text' &&
-        first.cardId === left.cardId && second.cardId === right.cardId && first.field !== left.field,
+      need(left.field === right.field && left.unit === right.unit && !['text','yes-no'].includes(left.unit) &&
+        first.cardId === left.cardId && second.cardId === right.cardId && first.field !== left.field && second.field !== right.field,
         'PROJECT_SENSITIVITY_PAIR_REQUIRED',
         `analyst 题 ${spec.id} 带 4 个依赖时：第 3、4 项必须是同一自变量字段同单位（顺序为变化前、变化后），且分别属于第 1、2 项的两个方案题，自变量字段名不能与指标字段名相同。`);
     }
@@ -222,7 +252,7 @@ export function requirements(parameters) {
 export const ROUTE_BUDGET=40;
 // Read usable edges even when another field on the same row is invalid.
 // Only back edges on the active DFS path are cycles, never their consumers.
-export function dependencyCycleHint(rows) {
+export function dependencyCycleHint(rows,requiredOnly=false) {
   const graph=new Map(rows.filter(c=>key(c?.id)).map(c=>[c.id,new Set()]));
   for(const c of rows)if(graph.has(c?.id)&&Array.isArray(c.dependencies))
     for(const d of c.dependencies)graph.get(d?.cardId)?.add(c.id);
@@ -238,14 +268,16 @@ export function dependencyCycleHint(rows) {
   for(const id of graph.keys())if(!visited.has(id))visit(id);
   if(!rings.size)return;
   return [...rings.values()].map(ring=>'环路径：'+ring.join(' → ')+'。').join('')+
-    '箭头表示后者依赖前者。每个环至少断开一条依赖边，改用独立上游初值，再在下游校核终值。';
+    '箭头表示后者依赖前者。'+(requiredOnly?'必选卡本身成环，请复核选卡及卡库前置关系，不可删去必选依赖。':
+    '每个环至少断开一条非必选依赖边，改用独立上游初值，再在下游校核终值。');
 }
 
-export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_BUDGET) {
+export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_BUDGET, required=[]) {
   need(Array.isArray(problems) && problems.length, 'PROJECT_ROUTE_REQUIRED',
     'route/2.1 的 parameters 必须是 {problems:[...]}，problems 为非空数组。');
   need(problems.length<=limit,'ROUTE_CAPACITY_EXCEEDED',
     '合并后共 '+problems.length+' 题，上限 '+limit+' 题，至少合并 '+(problems.length-limit)+' 题。');
+  problems=problems.map(normalizeDependencyInputs);
   // ══ 【2026-12-25 第二轮 · BUG-11 修复】per-problem 校验聚合：先把每道题的 problem() 校验全部跑完，
   //   收集所有不合格题目的错误，而不是第一题出错就抛，让总控一轮看到所有坏题。
   const plan = [];
@@ -262,6 +294,25 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
     error:'PROJECT_DESIGN_REQUIRED',hint:'problems 里至少要有 1 个 role:"design" 的设计取舍题。'});
   const invalidIds=new Set(perProblem.map(e=>e.problemId));
   const index = new Map(plan.map(p => [p.id, p]));
+  const length=f=>['mm','cm','m','in'].includes(f.unit);
+  const produces=d=>index.get(d.cardId)?.outputs.some(o=>o.key===d.field&&o.unit===d.unit);
+  const graph=new Map(problems.filter(p=>key(p?.id)).map(p=>[p.id,new Set(
+    Array.isArray(p.dependencies)?p.dependencies.filter(d=>key(d?.cardId)).map(d=>d.cardId):[])]));
+  for(const {owner,target} of required)graph.get(owner)?.add(target);
+  const ancestors=new Map();
+  function upstreamOf(id){
+    if(ancestors.has(id))return ancestors.get(id);
+    const upstream=new Set([id]);
+    for(const next of upstream)for(const parent of graph.get(next)??[])upstream.add(parent);
+    ancestors.set(id,upstream);
+    return upstream;
+  }
+  // Candidate producers must be actual outputs and cannot consume the task,
+  // even indirectly. A missing card is different from a misspelled field.
+  function candidates(owner,accept){
+    return plan.filter(t=>!upstreamOf(t.id).has(owner)).flatMap(t=>t.outputs.filter(o=>accept(o,t))
+      .map(o=>t.id+'.'+o.key+':'+o.unit));
+  }
   const inputUnits = new Map(Object.entries(confirmed).map(([name, row]) => [name, row.unit]));
   // ══ 【2026-12-26 · 机械臂任务 20261226_175022_BAEE38D7 · BUG-009 修复】一次报全 ═══════════
   //   旧实现每个阶段都「先抛先停」：字段/依赖 → 未登记依赖 → 未消费结果，前一类不通过后一类根本不跑。
@@ -283,21 +334,25 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
     }
     for (const [i,d] of p.dependencies.entries()) {
       if(invalidIds.has(d.cardId))continue;
-      const outputs=index.get(d.cardId)?.outputs;
-      if(outputs?.some(out=>out.key===d.field&&out.unit===d.unit))continue;
-      const allowedValues=outputs?outputs.map(o=>d.cardId+'.'+o.key+':'+o.unit):[...index.keys()].filter(id=>id!==p.id);
+      if(produces(d))continue;
+      const known=index.has(d.cardId);
+      const allowedValues=candidates(p.id,(o,t)=>known?t.id===d.cardId:o.unit===d.unit);
       fieldErrors.push({error:'PROJECT_DEPENDENCY_INVALID: '+p.id+' / '+d.cardId+'.'+d.field,category:'field',
         problemId:p.id,missingPath:`parameters.problems[id=${p.id}].dependencies[${i}]`,received:d,allowedValues,
-        hint:`依赖 ${d.cardId}.${d.field}（${d.unit}）须按 {cardId,field,unit} 引用本批其他题的 outputs。已确认输入由插件注入。可用${outputs?'输出':'题号'}：${allowedValues.join('、')||'无'}。`});
+        hint:(known?'字段或单位错误。':d.cardId+' 不在当前题目中。')+
+          (allowedValues.length?'按 {cardId,field,unit} 选实际使用的上游输出，见 allowedValues。':'无可接入的输出。')+
+          '若缺来源，先给独立上游题补相应输出，勿从下游反取。'});
     }
   }
   // V5-C01-008 数值边界必须有几何输入，题序排列正确也无法从关节数推出长度。
   const workspace=index.get('V5-C01-008');
-  const length=f=>['mm','cm','m','in'].includes(f.unit);
   if(workspace?.outputs.some(f=>length(f)&&/radius|reach|workspace|range|span/i.test(f.key))&&
-    ![...workspace.inputs,...workspace.dependencies].some(length)){
-    fieldErrors.push({error:'PROJECT_WORKSPACE_GEOMETRY_REQUIRED: '+workspace.id,category:'field',
-      hint:'在工作空间题之前给出初选连杆几何、工具偏距和轴限位，用 dependencies 绑定长度来源。带载另接载荷及后续力矩刚度复核。勿反向引用依赖工作空间的定稿件。'});
+    !workspace.inputs.some(length)&&!workspace.dependencies.some(d=>length(d)&&produces(d))){
+    const allowedValues=candidates(workspace.id,length);
+    fieldErrors.push({error:'PROJECT_WORKSPACE_GEOMETRY_REQUIRED: '+workspace.id,category:'field',problemId:workspace.id,
+      missingPath:'parameters.problems[id='+workspace.id+'].dependencies',allowedValues,
+      hint:(allowedValues.length?'从 allowedValues 核对长度来源。':'当前没有可用的上游长度。')+
+        '若缺几何，先在独立上游设计题声明初选连杆长度、工具偏距等实际尺寸，再用 dependencies 绑定。终值与载荷在下游复核。'});
   }
   pushErrors(fieldErrors);
   // ══ 【2026-12-20 · BUG-002 修复】编排文本声明了前置、dependencies 却没有登记 ══════
@@ -380,9 +435,7 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
       if (!m) return {error:x, category:'dependency'};
       const [, owner, otherId, field] = m;
       const other = index.get(otherId);
-      const upstream=new Set([otherId]);
-      for(const id of upstream)for(const d of index.get(id)?.dependencies??[])upstream.add(d.cardId);
-      if(upstream.has(owner)){
+      if(upstreamOf(otherId).has(owner)){
         const fix=owner+' 反向读取 '+otherId+' 会成环。先用独立初值，终值对照放到下游。若只说明供下游使用，请明确流向并去掉反向取数表述。';
         return {error:x.split('；')[0],problemId:owner,category:'dependency',fix,hint:fix};
       }
@@ -392,7 +445,7 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
         const out = other?.outputs.find(o => o.key === k);
         return `{cardId:"${otherId}",field:"${k}",unit:"${out?.unit ?? '<单位>'}"}`;
       });
-      return {error:x, category:'dependency',
+      return {error:x, category:'dependency',problemId:owner,
         fix: `请在 ${owner}.dependencies 补登记：${shapes.join('、')}`,
         patch: {id: owner, dependencies: outs.map(k => {
           const out = other?.outputs.find(o => o.key === k);
@@ -404,7 +457,10 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
   }
   // 无下游的结果题：聚合全部未被依赖的计算/比较题，而不是只报第一道。
   // 只有紧接着执行 modelPlan 完整校验的建模路线才可提供直接消费的输出。
-  const unused = plan.filter(task=>task.role !== 'design' && !plan.some(item=>item.dependencies.some(dep=>dep.cardId===task.id))
+  // A malformed comparison can still name its operands correctly. Avoid
+  // suggesting deletion of a real producer while that consumer is repaired.
+  const unused = plan.filter(task=>task.role !== 'design' && !problems.some(item=>item?.id!==task.id&&
+    Array.isArray(item?.dependencies)&&item.dependencies.some(dep=>dep?.cardId===task.id&&produces(dep)))
     && !task.outputs.some(out=>modelUses.has(task.id+'.'+out.key)));
   if (unused.length) {
     // ══ 【2026-12-26 · BUG-09 修复】不再只说“没人用”，给出未消费输出、可挂靠的候选下游题与补法 ══
@@ -414,8 +470,7 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
     const candidatesFor=t=>{
       const mine=tokens(t);
       // 上游题再消费本题会成环，不能建议为下游。
-      const upstream=new Set([t.id]);
-      for(const id of upstream)for(const d of index.get(id)?.dependencies??[])upstream.add(d.cardId);
+      const upstream=upstreamOf(t.id);
       return plan.filter(o=>!upstream.has(o.id) && (!unused.includes(o)||plan.indexOf(o)>plan.indexOf(t))).map(o=>{
         const theirs=tokens(o); let shared=0;
         for(const x of mine) if(theirs.has(x)) shared++;
@@ -435,7 +490,7 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
     });
     const unusedHint=`${unused.length===1?'题目 '+unused[0].id:`本次共有 ${unused.length} 道计算/比较题`}的结果没有任何下游题依赖：\n`+
       lines.join('\n')+
-      (unused.length>1?`\n以上 ${unused.length} 道请一次全部改完：为每道补下游 dependencies（或在 modelChecks 里引用其输出），或删掉多余题。`:'');
+      (unused.length>1?'\n可按题增量修正，使用 validate_route 核对。':'');
     pushErrors(unused.map(t => ({error:'PROJECT_UNUSED_RESULT: '+t.id,category:'unused',problemId:t.id,
       missingPath:'parameters.problems[].dependencies',hint:'将真实使用该结果的下游依赖按 {cardId,field,unit} 登记，或在 modelChecks.basis、零件尺寸引用该输出。无实际用途时删题。',
       unusedOutputs:t.outputs.map(o=>({key:o.key,unit:o.unit})),candidateDownstream:candidatesFor(t)})));
@@ -452,7 +507,7 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
     e.missingPath=first.missingPath;
     e.allowedValues=first.allowedValues;
     const hints = [];
-    if(perProblem.length)hints.push((perProblem.length>1?'本次提交共 '+perProblem.length+' 道题校验不合格，请一次修正。':'')+
+    if(perProblem.length)hints.push((perProblem.length>1?'本次提交共 '+perProblem.length+' 道题校验不合格，可按题增量修正。':'')+
       perProblem.map(x=>x.hint||x.error).join('；'));
     if(cycle)hints.push(cycle);
     if (fieldErrors.length) hints.push('字段/依赖问题：' + fieldErrors.map(x => (x.error ?? '') + (x.hint ? ' → ' + x.hint : '')).join('；'));

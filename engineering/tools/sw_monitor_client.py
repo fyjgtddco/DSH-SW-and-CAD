@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 
 CONFIG_NAME = "sw_monitor.json"
@@ -111,9 +113,37 @@ def load_config():
         return None
     if not isinstance(cfg, dict) or cfg.get("enabled") is not True:
         return None
-    if not cfg.get("url") or not cfg.get("tokenFile"):
+    if not cfg.get("url"):
         return None
+    # 凭据跟随工程状态目录。保留已部署监控器的显式绝对路径。
+    token = cfg.get("tokenFile", os.path.join("sw_monitor_data", "host.token"))
+    if not isinstance(token, str) or not token.strip():
+        return None
+    cfg["tokenFile"] = os.path.abspath(os.path.join(_state_dir(), token))
     return cfg
+
+
+def describe_service(info):
+    """仅探测已配置的本机端口。服务在线时保留令牌、接管和任务错误原文。"""
+    result = {**info, "serviceDown": False}
+    if info.get("pulse_alive"):
+        return result
+    try:
+        url = (load_config() or {}).get("url")
+        endpoint = urllib.parse.urlsplit(url)
+        if endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1":
+            return result
+        with socket.socket() as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex(("127.0.0.1", endpoint.port or 80)) == 0:
+                return result
+    except (OSError, ValueError, TypeError):
+        return result
+    detail = {k: info[k] for k in ("error", "code") if k in info}
+    hint = ("监控器服务未启动或端口不可达（%s）。执行 python mode_gate.py sw-monitor start，"
+            "确认旧命令和 COM 操作排空后再执行 python mode_gate.py sw-monitor attach --drained。" % url)
+    result.update(serviceDown=True, serviceHint=hint, error=hint, code="MONITOR_SERVICE_DOWN", detail=detail)
+    return result
 
 
 def enabled():
@@ -259,6 +289,16 @@ def call(op, payload=None, timeout=CALL_TIMEOUT_S):
     这里【不】重试：取锁/释放都不是幂等语义（重放会多占一次队列），
     重试策略归调用方（sw_bridge 的单命令调用 vs mode_gate 的阻塞等待）。
     """
+    if op == "plan" and isinstance(payload, dict) and isinstance(payload.get("rooms"), list):
+        # 业务计划保留设计域，监控器只接收其协议中的房间类型。未知值留给服务拒绝。
+        from mode2_flow import CANONICAL_ROOM_TYPES
+        rooms = []
+        for row in payload["rooms"]:
+            if isinstance(row, dict) and row.get("type") in CANONICAL_ROOM_TYPES:
+                kind = "other" if row["type"] in ("assembly", "drafting") else "model"
+                row = {**row, "type": kind}
+            rooms.append(row)
+        payload = {**payload, "rooms": rooms}
     body = json.dumps({"op": op, "payload": payload or {}}, ensure_ascii=False).encode("utf-8")
     url = _origin()[0] + BRIDGE_PATH
     req = urllib.request.Request(url, data=body, method="POST",

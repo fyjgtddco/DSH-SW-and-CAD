@@ -3,7 +3,7 @@
 import json, os, sys, time
 import math
 from pathlib import Path
-from mode_checker import MODE_NAMES, simulation_path, tool_plan
+from mode_checker import MODE_NAMES, simulation_path, task_owner_guard, tool_plan, uses_rooms
 from settings import simulation_by_mode
 
 if sys.stdout.encoding != 'utf-8':
@@ -197,7 +197,7 @@ def state_engine():
         return None
 
 
-def _seven_stage_state():
+def _seven_stage_state(*, raw=False):
     """只读：当前任务的工程分析状态（宿主写的状态文件）。读不到返回 {}。
 
     用于把"分析到哪一步 / 还有没有待办 / 是否已结束"如实转给门禁，
@@ -237,9 +237,13 @@ def _seven_stage_state():
                     _s = json.load(_f)
                 if (_s.get("schema") == "dsh-expert-cards@1" and _s.get("taskId") == _tid
                         and _s.get("root") == _wf.get(SEVEN_STAGE_ROOT_KEY)):
+                    if raw:
+                        return _s
                     from expert_stage_gate import progress_snapshot
                     return {"engine": "expert-cards", "phase": "ready" if _s["phase"] == "approved" else _s["phase"],
                             "revision": int(_s["baselineVersion"]), **progress_snapshot(_s), "failures": []}
+                if raw:
+                    return {"read_error": "分析状态与当前任务或主会话不符"}
         # 【2026-12-10 · 七阶段下线】这里不再回退读 <taskId>.json。
         #   那份文件是七阶段引擎的状态，引擎已删除；继续读它会让门禁把
         #   "上一轮七阶段任务跑到一半"误当成"本任务分析有进度"。
@@ -273,6 +277,8 @@ def _current_session_id():
 def _subagent_identity():
     """当前进程若运行在子代理会话里，返回身份信息；否则 None。"""
     cur = _current_session_id()
+    if os.environ.get("DSH_PARENT_SESSION_ID") or (cur and cur != _trusted_root_session_id()):
+        return {"session_id": cur, "source": "DSH"}
     if not cur:
         return None
     try:
@@ -1156,19 +1162,141 @@ def _sync_mode_gate(choice, parallel_mode):
         except Exception:
             pass
 
-def _reset_mode_rooms():
+def _reset_mode_rooms(*, force=False):
     """【bug5修复】新任务开始时清空上一任务的房间残留。
 
     否则 mode_state.json 里旧任务的 ended_at 会让 _get_done_rooms() 把旧房间
     误判为已完成，select 直接返回 finished=true 但实际一个房间都没创建。
     """
     try:
-        import subprocess as _sp
-        _sp.run([sys.executable, MODE_GATE_PATH, "rooms-reset"],
-                capture_output=True, text=True, encoding="utf-8", timeout=15,
-                creationflags=0x08000000 if sys.platform == "win32" else 0)
-    except Exception:
-        pass
+        import mode_gate
+        return mode_gate.cmd_rooms_reset(force=force)
+    except Exception as exc:
+        return {"ok": False, "gate": "ROOMS_RESET_FAILED", "error": str(exc)}
+
+
+def _assigned_analysis_workers(old):
+    parallel = old.get("parallel") or {}
+    rows = [old.get("active"), old.get("pendingClose"), *(parallel.get("closing") or {}).values()]
+    for slot in (parallel.get("tasks") or {}).values():
+        if isinstance(slot, dict) and slot.get("status") in ("running", "closing"):
+            rows.extend((slot, slot.get("active")))
+    return {row["worker"] for row in rows if isinstance(row, dict) and isinstance(row.get("worker"), str)
+            and row["worker"] and row["worker"] != old.get("root")}
+
+
+def _retiring_task(state):
+    """工作流变更通知宿主停止旧任务。只向原主会话列出待停止的分析岗位。"""
+    result = {"previous_task_id": state.get("task_id")}
+    owner = state.get(SEVEN_STAGE_ROOT_KEY)
+    if not state.get("task_id") or not owner or owner != _current_session_id():
+        return result
+    old = _seven_stage_state(raw=True)
+    if old.get("taskId") == state["task_id"] and old.get("root") == owner:
+        result["analysis_workers_to_stop"] = sorted(_assigned_analysis_workers(old))
+    return result
+
+
+def _user_stop_at(state):
+    """只认宿主为本任务及主会话写入的用户停止回执。"""
+    import re
+    from expert_stage_gate import state_dir_for
+    task = state.get("task_id")
+    owner = state.get(SEVEN_STAGE_ROOT_KEY)
+    if (not owner or state.get("step") in (None, "idle", "finished") or not isinstance(task, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", task)):
+        return None
+    try:
+        path = Path(state_dir_for(task)[0], task + ".stopped.json")
+        stop = json.loads(path.read_text(encoding="utf-8-sig"))
+        if (isinstance(stop, dict) and stop.get("taskId") == task and stop.get("root") == owner
+                and stop.get("reason") == "user" and isinstance(stop.get("workers"), list)
+                and type(stop.get("at")) is int and stop["at"] > 0
+                and stop["at"] >= int(float(state.get("session_started_ts") or 0) * 1000)):
+            return stop["at"]
+    except (OSError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _startup_check(state, residue):
+    """init 与 gate-summary 共用。旧主会话、分析、房间、SW 全部空闲才允许自动归档。"""
+    import mode_gate
+    owner = state.get(SEVEN_STAGE_ROOT_KEY)
+    if not state.get("task_id") or not owner or state.get("step") in (None, "idle", "finished"):
+        return {}
+    registry = mode_gate._load_plugin_registry()
+    running = mode_gate.running_session_ids(registry, state.get("session_started_ts"))
+    stopped_at = _user_stop_at(state)
+    info = {"owner_alive": owner in running if running is not None else None, "stopped_at": stopped_at}
+    # 本次发起 init 的主会话本来就在运行；同一任务的重试另走续跑分支。
+    if running is None and not stopped_at:
+        info["blocker"] = "宿主未提供有效的运行会话快照或本任务的停止回执，已保留旧任务。"
+        return info
+    if info["owner_alive"] and owner != _current_session_id():
+        info["blocker"] = "原主会话仍在运行，已保留旧任务。"
+        return info
+    if running is not None:
+        old = _seven_stage_state(raw=True)
+        try:
+            if old.get("read_error") or (old and (old["taskId"] != state["task_id"] or old["root"] != owner)):
+                raise ValueError("analysis identity")
+            workers = _assigned_analysis_workers(old)
+            workers.update((old.get("workers") or {}).values())
+            workers.update((old.get("workerSessions") or {}).keys())
+            workers.update(a["id"] for a in registry["agents"] if a.get("parentId") == owner)
+            workers.discard(owner)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            info["blocker"] = "无法确认旧任务的分析岗位，已保留旧任务。"
+            return info
+        info["workers_alive"] = len(running & workers)
+        if info["workers_alive"]:
+            info["blocker"] = "旧任务仍有子代理在运行，请等待退出。"
+            return info
+    info["blocker"] = _stopped_task_blocker(state, residue, running=running)
+    info["auto_archive"] = not info["blocker"]
+    return info
+
+
+def _stopped_task_blocker(state, residue, *, running=None):
+    """停止分析不代表 SolidWorks 已排空。看不到可信状态时不自动换任务。"""
+    if not residue or not residue.get("ok") or residue.get("alive") or residue.get("unbound"):
+        return "建模房间尚未确认停止，请用 mode_gate.py room-status 核对。"
+    try:
+        import mode_gate
+        import sw_monitor_client
+        ms = json.loads(Path(STATE_DIR, "mode_state.json").read_text(encoding="utf-8-sig"))
+        if ms.get("task_id") not in (None, state["task_id"]):
+            return "房间状态与当前任务不一致，暂不能自动换任务。"
+        if running and any(row.get("id") in running for row in (ms.get("subagents") or {}).values()):
+            return "旧任务仍有建模子代理在运行，请等待退出。"
+        active = [name for name, row in (ms.get("rooms") or {}).items() if row.get("active")]
+        if active:
+            disposed = {a["id"] for a in mode_gate._plugin_agents() if a.get("status") == "disposed"}
+            if any((ms.get("subagents") or {}).get(name, {}).get("id") not in disposed for name in active):
+                return "尚有建模房间未确认已退出，请用 mode_gate.py room-status 核对。"
+        lock = ms.get("sw_lock") or {}
+        plan = state.get("monitor_plan") or {}
+        planned = plan.get("ok") and not plan.get("skipped")
+        if planned and not sw_monitor_client.enabled():
+            return "已派工任务的 SolidWorks 监控器不可用，暂不能自动换任务。"
+        if planned or (state.get("step") == "direct_modeling" and sw_monitor_client.enabled()):
+            try:
+                board = sw_monitor_client.board()
+            except sw_monitor_client.MonitorError as exc:
+                # 直接建模首次提交零件前，监控器尚未登记这个任务。
+                if planned or exc.code != "TASK_UNKNOWN":
+                    raise
+            else:
+                if board.get("task") != state["task_id"] or board.get("quarantined"):
+                    return "监控器未确认本任务状态，请用 mode_gate.py sw-monitor status 核对。"
+                lock = board["sw"]
+        if lock.get("owner") or lock.get("queue"):
+            return "SolidWorks 仍有锁或排队中的操作，请用 mode_gate.py sw-status 核对。"
+        files = _scan_sw_lock_files(state.get(WORKDIR_STATE_KEY))
+        if not files["ok"] or files["count"]:
+            return "旧任务的 SolidWorks 文件锁尚未排除，请核对打开的文档。"
+    except (OSError, KeyError, AttributeError, ValueError, TypeError, RuntimeError):
+        return "无法确认建模房间或 SolidWorks 锁的状态，已保留旧任务。"
 
 
 # ══ 【残留检测】子对话残留体检（开始前 / 结束前各跑一次）═══════════════════
@@ -3162,10 +3290,22 @@ def cmd_clean_sw_locks(apply=False):
 def _direct_entry(state):
     mode = state["task_mode"]
     wd = state["work_dir"]
-    return {"ok": True, "step": "direct_modeling", "task_mode": mode, "mode_name": MODE_NAMES[mode],
+    grouped = uses_rooms(state)
+    plan = tool_plan(mode, state.get("simulation_enabled"), legacy_direct=not grouped)
+    if grouped:
+        planned = bool(state.get("direct_rooms"))
+        plan["next_command"] = "workflow_gate.py select" if planned else "workflow_gate.py plan-direct <JSON文件>"
+        if planned:
+            plan["message"] = "已登记完备方案分工，主会话执行 workflow_gate.py select，按波次派发子代理。"
+        else:
+            plan["plan_template"] = {"task_id": state["task_id"], "parts": ["零件文件名不含扩展名"],
+                "rooms": [{"name": "房间名", "type": "structural", "parts": ["零件文件名不含扩展名"],
+                           "why": "按方案说明职责", "depends_on": []}]}
+            plan["message"] += "建模房间须恰好分完零件。按需列出 assembly、drafting 房间，parts 填其输出名。"
+    return {"ok": True, "step": state["step"], "task_mode": mode, "mode_name": MODE_NAMES[mode],
             "task": state["task"], "task_id": state["task_id"], "work_dir": wd,
             "parts_dir": os.path.join(wd, "parts"), "drawings_dir": os.path.join(wd, "drawings"),
-            "requires_subagent": False, "ready": True, **tool_plan(mode, state.get("simulation_enabled"))}
+            "requires_subagent": grouped, "ready": not grouped or state["step"] == "user_selected", **plan}
 
 
 def _direct_owner(state):
@@ -3173,7 +3313,27 @@ def _direct_owner(state):
     return bool(root and root == _trusted_root_session_id() and root == (_current_session_id() or root))
 
 
-def cmd_init(task_desc, mode="2"):
+def cmd_plan_direct(path):
+    state = load_state()
+    if state.get("task_mode") != "3" or not uses_rooms(state) or state.get("step") != "direct_planning":
+        return {"ok": False, "gate": "NOT_DIRECT_PLANNING", "error": "仅模式 3 首次派工前可登记分工。"}
+    if not _direct_owner(state) or _require_root_session("plan-direct"):
+        return {"ok": False, "gate": "ROOT_SESSION_REQUIRED"}
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "gate": "INVALID_DIRECT_PLAN", "error": str(exc)}
+    import mode2_flow
+    result = mode2_flow.register_direct_plan(data, state)
+    if result.get("ok"):
+        state["direct_rooms"] = result["rooms"]
+        save_state(state)
+        result["next_command"] = "workflow_gate.py select"
+    return result
+
+
+def cmd_init(task_desc, mode="2", *, force=False):
     """主会话按输入选择工具。旧调用默认保留模式 2 的 1.1 入口。"""
     _root_guard = _require_root_session("init")
     if _root_guard:
@@ -3186,15 +3346,33 @@ def cmd_init(task_desc, mode="2"):
         return {"ok": False, "gate": "ROOT_SESSION_REQUIRED", "error": "请从工程预设的主会话登记直接建模任务。"}
     state = load_state()
     _step_now = str(state.get("step") or "")
-    if _step_now == "direct_modeling" and "--force" not in sys.argv:
+    same_request = (state.get(SEVEN_STAGE_ROOT_KEY) == _trusted_root_session_id()
+                    and state.get("task") == task_desc and state.get("task_mode") == mode)
+    # 先只读体检。旧 owner 不能挡在体检前，同主会话同任务也不能被清理。
+    preflight = _residue_check(auto_clean=False)
+    startup = {} if force or same_request else _startup_check(state, preflight)
+    stopped_at = startup.get("stopped_at")
+    auto_archive = startup.get("auto_archive", False)
+    if stopped_at and not auto_archive:
+        return {"ok": False, "gate": "STOPPED_TASK_NOT_DRAINED", "error": startup["blocker"], **startup}
+    # 仅在通过体检后复用严格备份与主会话身份校验，跳过旧的就地清理分支。
+    force = force or auto_archive
+    guard = task_owner_guard(state, force=force)
+    if guard:
+        return {**guard, **startup}
+    if startup.get("blocker"):
+        return {"ok": False, "gate": "INIT_BLOCKED_IN_PROGRESS", "task_id": state.get("task_id"),
+                "step": _step_now, "error": startup["blocker"], **startup}
+    if (_step_now in ("direct_modeling", "direct_planning") or
+            (_step_now == "user_selected" and state.get("task_mode") == "3")) and not force:
         if _direct_owner(state) and state.get("task_mode") == mode and state.get("task") == task_desc:
             return {**_direct_entry(state), "resumed": True}
         return {"ok": False, "gate": "INIT_BLOCKED_IN_PROGRESS", "task_id": state.get("task_id"),
-                "message": "直接建模任务仍在进行。用 status 续跑，核对交付后用 finish-direct 收尾。"}
+                "message": "直接建模任务仍在进行，请用 gate-summary 查看下一步。"}
     # 同一主会话重复 init 不得清除已收到的答复、批准或并行进度。
     if (state.get("analysis_entry") == "direct" and state.get("task_id")
             and state.get(SEVEN_STAGE_ROOT_KEY) and (direct or state[SEVEN_STAGE_ROOT_KEY] == _trusted_root_session_id())
-            and "--force" not in sys.argv):
+            and not force):
         if not direct and _step_now == "context_asked" and state.get("task") == task_desc:
             entry = _analysis_start(state)
             if entry["ok"] and _seven_stage_state():
@@ -3264,9 +3442,8 @@ def cmd_init(task_desc, mode="2"):
     #   否则"先被 residue 清掉"时 zombies_cleaned 会引用未定义变量。
     _auto_cleaned_zombies = []
     _alive_live = []          # 【残留检测】当前确实活着的子对话（任何情况下都不得无视）
-    _force_now = ("--force" in sys.argv)
     try:
-        _pre = _residue_check(auto_clean=False)
+        _pre = preflight
         _alive_pre = _pre.get("alive") or []
         _alive_live = _alive_pre
         # ══ 【2026-12-25 第二轮 · BUG-01 修复】旧代码只在「有残留要清理 / 有活房间 / 检测失败」
@@ -3277,7 +3454,7 @@ def cmd_init(task_desc, mode="2"):
         _needs_clean = bool(_pre.get("has_residue")) or bool(
             _pre.get("gate_residue"))
         # 只在"无活房间"时自动清 —— 有活房间说明真在进行中，不能动
-        if _needs_clean and not _alive_pre and not _force_now:
+        if _needs_clean and not _alive_pre and not force:
             # 【2026-10-29 G01 补强】把"这次清掉了哪些房间"记下来，
             #   否则这条更早的清理路径会把 G01 的僵尸分支抢先走完，
             #   返回里 zombies_cleaned 恒为空 → 调用方不知道发生过清理。
@@ -3358,7 +3535,7 @@ def cmd_init(task_desc, mode="2"):
     _alive_real = [x for x in _alive_live if _room_maybe_working(x)]
     _zombies = [x for x in _alive_live if x not in _alive_real]
 
-    if _zombies and not _force_now:
+    if _zombies and not force:
         # 全是僵尸 → 自动清理后放行；混合 → 只清僵尸、保留真活的
         try:
             _residue_check(auto_clean=True)
@@ -3369,7 +3546,7 @@ def cmd_init(task_desc, mode="2"):
             pass
         _alive_live = _alive_real
 
-    if _alive_live and not _force_now:
+    if _alive_live and not force:
         return {
             "ok": False,
             "gate": "INIT_BLOCKED_ALIVE_SUBAGENTS",
@@ -3401,7 +3578,7 @@ def cmd_init(task_desc, mode="2"):
     #   并在返回里透明告知"已自动归档上一轮"。这样用户无需知道 reset 的存在。
     _prev_finished = (_step_now == "finished")
     _auto_new_task = False
-    if _prev_finished and not _alive_live and not _force_now:
+    if _prev_finished and not _alive_live and not force:
         _auto_new_task = True
         # 归档上一轮的可审计信息（清理前快照）
         _prev_archive = {
@@ -3449,7 +3626,6 @@ def cmd_init(task_desc, mode="2"):
     # 只有"推进态 + 有真实进度痕迹"才算进行中；纯僵尸不算
     _in_progress = (_step_advanced and (_has_choice or _has_asm or bool(_ms_rooms)
                                         or state.get("analysis_entry") == "direct")) and not _zombie
-    _force = _force_now
 
     # ── 【2026-10-29 G01 修复】僵尸房间自动清理，不再拒绝 init ──────────
     # 实测：新任务第一次 init 就返回 gate=ZOMBIE_DETECTED（active_rooms=[结构件]，
@@ -3458,7 +3634,7 @@ def cmd_init(task_desc, mode="2"):
     #   留着只会有害（挡住新任务、让看板显示幽灵房间）。
     # 现在：僵尸一律【自动清理后继续 init】，并把清理结果回传（zombies_cleaned
     #   + auto_cleaned=true），让调用方知道发生了什么。
-    if _zombie and not _force:
+    if _zombie and not force:
         _auto_cleaned_zombies = sorted(_active_rooms)
         try:
             _rc = _residue_check(auto_clean=True) or {}
@@ -3481,7 +3657,7 @@ def cmd_init(task_desc, mode="2"):
         _step_advanced = _step_now in _ADVANCED
         _in_progress = False
 
-    if (_in_progress or _zombie) and not _force:
+    if (_in_progress or _zombie) and not force:
         if _zombie:
             # 走到这里说明上面自动清理没生效（例如 _residue_check 抛异常）
             return {
@@ -3559,14 +3735,33 @@ def cmd_init(task_desc, mode="2"):
                            or _lk_now.get("owner") or (_lk_now.get("queue") or []))
     except Exception:
         _need_reset = False
-    # ── 僵尸态 + --force：也纳入统一清理（快照已在上面抓取）──────────────
-    if _zombie and _force:
-        _need_reset = True
+    # 新任务目录不可用时，保留原任务的状态与凭据。
+    _wd_info = prepare_task_workdir(task_desc, state)
+    if not _wd_info.get("ok") or not _wd_info.get("task_id"):
+        return {"ok": False, "gate": "TASK_DIRECTORY_REQUIRED",
+                "error": _wd_info.get("error") or "本轮任务目录创建失败。"}
+    retired = {}
+    if force:
+        previous = state
+        retired = _retiring_task(state)
+        _need_reset = _need_reset or bool(state.get("task_id") or state.get(SEVEN_STAGE_ROOT_KEY))
+        if state.get(SEVEN_STAGE_ROOT_KEY) != _current_session_id():
+            _pre_reset_snapshot = {}
+        state = _fresh_state()
     if _need_reset:
-        try:
-            _reset_mode_rooms()
-        except Exception:
-            pass
+        if auto_archive:
+            current = load_state()
+            checked = _startup_check(current, _residue_check(auto_clean=False))
+            if current != previous or not checked.get("auto_archive") or checked.get("stopped_at") != stopped_at:
+                return {"ok": False, "gate": "TASK_CHANGED", "error": "任务已恢复或切换，请重新查看 gate-summary。"}
+            retired.update(previous_task_user_stopped=bool(stopped_at), previous_task_archived=True,
+                           auto_cleaned=True, residue_cleaned=True,
+                           residue_note="开始前已确认旧任务无活动占用，已归档并清空流程状态。原交付目录保留。")
+        reset = _reset_mode_rooms(force=force)
+        if not reset["ok"]:
+            return reset
+        if force:
+            retired["archived_to"] = reset["archived_to"]
     # ── 【旧局残留清理】新任务开始时，把"上一局的全局凭据"归档，
     #    避免新对话被旧产物误导（用户反馈：删了旧对话，新对话仍显示旧产物）。
     #    注意：只动【全局老路径】，不动 reports/<task_id>/ 下任何东西
@@ -3672,7 +3867,9 @@ def cmd_init(task_desc, mode="2"):
         state["load_case_stale_archived"] = {"ok": False, "error": repr(_e)}
 
     state.update(task_mode=mode, mode_name=MODE_NAMES[mode], simulation_enabled=simulation_by_mode()[mode],
-                 step="direct_modeling" if direct else "context_asked")
+                 requires_subagent=mode != "1",
+                 step={"1": "direct_modeling", "2": "context_asked", "3": "direct_planning"}[mode])
+    state.pop("direct_rooms", None)
     for key in ("mode_confirmed_at", "mode_confirm_answer", "mode2_confirmed", "depth_answer",
                 "seven_stage_blocked", "mode2_flow", "subagent_config", "question_budget_warning",
                 "design_domain_override", "monitor_plan", "deliverables", "simulation_result", "max_subagents",
@@ -3733,17 +3930,11 @@ def cmd_init(task_desc, mode="2"):
     state["context"] = None
     state["user_choice"] = None
     state["choice_detail"] = None
-    state["parallel_mode"] = None if direct else "parallel"
+    state["parallel_mode"] = None if mode == "1" else "parallel"
     if not direct and _m2 is not None:
         state["max_subagents"] = _m2.parallel_room_limit()
     state.pop("prefill_parallel", None)
     state.pop("prefill_choice", None)
-    # ── 【观察点1/5 修复】为新任务创建隔离的交付目录 ─────────────────────
-    # 原缺陷：新旧任务共用同一交付目录 → 同名零件直接覆盖上一轮成果且无提示。
-    _wd_info = prepare_task_workdir(task_desc, state)
-    if not _wd_info.get("ok") or not _wd_info.get("task_id"):
-        return {"ok": False, "gate": "TASK_DIRECTORY_REQUIRED",
-                "error": _wd_info.get("error") or "本轮任务目录创建失败。"}
     state["task_id"] = _wd_info["task_id"]
     state[WORKDIR_STATE_KEY] = _wd_info.get("work_dir")
     state["assembly_confirmed"] = False
@@ -3778,7 +3969,7 @@ def cmd_init(task_desc, mode="2"):
                 _v["archived_reason"] = "属于上一轮任务 %s，新任务开始自动归档" % _rt
                 _archived.append(_n)
         if _tid_new:
-            _ms.update(task_id=_tid_new, mode=mode, mode_name=MODE_NAMES[mode],
+            _ms.update(task_id=_tid_new, mode=mode, mode_name=MODE_NAMES[mode], requires_subagent=state["requires_subagent"],
                        declared_at=state["session_started_ts"], parallel_mode=state["parallel_mode"])
         _mg_init.save_state(_ms)
         if _archived:
@@ -3795,14 +3986,14 @@ def cmd_init(task_desc, mode="2"):
     except Exception:
         pass
     if direct:
-        return {**_direct_entry(state), "scripts_dir": _wd_info["scripts_dir"],
+        return {**_direct_entry(state), **retired, "scripts_dir": _wd_info["scripts_dir"],
                 **_init_sw_lock_report(_wd_info["delivery_root"], state["work_dir"])}
-    return {**_analysis_start(state), "task": task_desc,
+    return {**_analysis_start(state), **retired, "task": task_desc,
             # ── 【残留检测】把"开始前清掉了什么"透明地报给用户 ──────────
             # ★ 新任务开始前【强制清空】旧凭证的结果（用户要求：每局凭证必须干净）
             "legacy_state_purged": state.get("legacy_state_purged"),
             # ── 【2026-10-29 G01 修复】僵尸房间已自动清理（不再拒绝 init）────
-            "auto_cleaned": bool(_auto_cleaned_zombies),
+            "auto_cleaned": bool(_auto_cleaned_zombies or auto_archive),
             "zombies_cleaned": list(_auto_cleaned_zombies),
             "auto_clean_note": (
                 ("【G01 修复】上一轮僵尸房间已自动清理（%s）——房间标记 active 但从未"
@@ -3851,14 +4042,15 @@ def cmd_init(task_desc, mode="2"):
             #   门禁的职责是把这件事【显式摆到台面上】。
             "image_missing_hint": _image_ref_hint(task_desc, state),
             # ── 【Bug-02 修复】上一轮 finished 后自动开新任务（无需手动 reset）──
-            "previous_task_archived": bool(_auto_new_task),
+            "previous_task_archived": bool(_auto_new_task or auto_archive),
             "previous_task_snapshot": (_prev_archive if _auto_new_task else None),
             "auto_new_task_note": (
                 "上一轮任务已处于 finished 终态，已【自动归档】其任务级状态"
                 "（房间/子代理/锁/心跳/报告 + TASK_FINISHED 标记），本次 init "
                 "直接作为新任务开始 —— 无需手动 reset（Bug-02）。"
-                if _auto_new_task else None),
+                if _auto_new_task else retired.get("residue_note")),
             "mode_state_note": (
+                "已清理旧会话的房间和锁。" if _need_reset and not _pre_reset_snapshot else
                 ("已清理上一轮残留：房间 %s / 子代理 %s / 锁持有者 %s"
                  % (_pre_reset_snapshot.get("rooms"),
                     _pre_reset_snapshot.get("subagents"),
@@ -3874,7 +4066,7 @@ def cmd_init(task_desc, mode="2"):
             #   只提示、不删除（锁文件可能属于仍存活的 SW 实例）。旧残留检测只查
             #   房间/子代理，导致残留 14 个 ~$*.SLDPRT 时仍报“未检出残留”。
             **_init_sw_lock_report(_wd_info.get("delivery_root") or _default_delivery_root(), _wd_info.get("work_dir")),
-            "residue_note": (
+            "residue_note": retired.get("residue_note") or (
                 ("⚠️ 开始前残留检测失败（%s）—— 未能确认是否存在上一轮残留，"
                  "请检查 mode_gate.py residue-check 是否可用。"
                  % ((_residue or {}).get("error") or "未知错误"))
@@ -3927,7 +4119,7 @@ def cmd_provide_context(context_text):
         return denied
     state = load_state()
     step = state.get("step")
-    if step == "direct_modeling":
+    if step in ("direct_modeling", "direct_planning") or state.get("task_mode") == "3":
         return {**_direct_entry(state), "ok": False, "gate": "DIRECT_MODELING"}
     nl = chr(10)
     if step in ("mode_confirm_asked", "depth_asked"):
@@ -4508,6 +4700,20 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
                 "message": ("任务已于 %s 收尾归档。禁止再次调用 select、禁止重复交代结果——"
                             "这是防循环铁闸。若确要开始新任务，先调 workflow_gate.py reset 再走门禁。"
                             % state.get("finished_at", "未知时间"))}
+    if state.get("task_mode") == "3" and uses_rooms(state):
+        if not _direct_owner(state):
+            return {"ok": False, "gate": "ROOT_SESSION_REQUIRED"}
+        if choice or parallel:
+            return {"ok": False, "gate": "INVALID_SELECT_ARGS", "error": "完备方案直接执行无参 select。"}
+        if not state.get("direct_rooms") or state.get("step") not in ("direct_planning", "user_selected"):
+            return {"ok": False, "gate": "DIRECT_PLAN_REQUIRED", "error": "请先执行 workflow_gate.py plan-direct <JSON文件>。"}
+        import mode2_flow
+        sp = mode2_flow.get_subagent_plan(_m2_work_dir(state), with_status=False)
+        if not sp.get("ok") or not mode2_flow.check_direct_plan(sp, state):
+            return {"ok": False, "gate": "SUBAGENT_PLAN_STALE", "error": "登记分工与当前任务不一致。"}
+        return _dispatch_rooms(state, mode2_flow, sp, {"authority": sp["decided_by"],
+            "plan_file": mode2_flow.plan_path(_m2_work_dir(state)), "subagent_plan_ready": True},
+            None, "D", brief, first=state["step"] == "direct_planning")
     # 串行模式允许重复调用 select 获取下一个房间
     # ── 【P1 修复·parallel_mode 口径分裂导致 select 死锁】───────────────
     # 原缺陷：本行用 PARALLEL_CHOICES.get(值) 取 mode，而该表的【键是 D/E】。
@@ -4693,7 +4899,6 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
                            "(3) 要重来 -> python workflow_gate.py reset"
                            % (choice, parallel)),
             }
-    config = CHOICES.get(choice, {"label": "按已签核方案建模", "strategy": "parallel"})
     pconfig = PARALLEL_CHOICES[parallel]
     _m2mod, _m2err = _m2_require()
     if _m2mod is None:
@@ -4921,11 +5126,23 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
         return {"ok": False, "gate": "SUBAGENT_PLAN_STALE",
                 "error": "编制与已批准的工程分析结果不一致，请重新登记。"}
 
+    return _dispatch_rooms(state, _m2mod, _sp, _m2_block, choice, parallel, brief,
+                           first=_first_select, previous=_prev_pmode, design=_seven)
+
+
+def _dispatch_rooms(state, _m2mod, _sp, _m2_block, choice, parallel, brief, *, first, previous=None, design=None):
+    """两个入口分别核验来源后，共用监控器登记、依赖排程与房间交付。"""
+    supplied = state.get("task_mode") == "3"
+    _direct = supplied or state.get("analysis_entry") == "direct"
+    _wd3 = _m2_work_dir(state)
+    config = CHOICES.get(choice, {"label": "按已有方案建模" if supplied else "按已签核方案建模", "strategy": "parallel"})
+    pconfig = PARALLEL_CHOICES[parallel]
+    _sim_delivery = _m2_block.get("simulation_only", False)
     _planned = _sp["rooms"]
     rooms = [(r["name"], r["type"]) for r in _planned]
     pmode = pconfig["mode"]
     cfg = generate_subagent_config(choice, pmode, rooms)
-    cfg.update(rooms_source="工程分析 read_design（roomProposal）",
+    cfg.update(rooms_source="supplied_design" if supplied else "工程分析 read_design（roomProposal）",
                rooms_rationale=_sp.get("rationale"),
                room_parts={r["name"]: r.get("parts") or [] for r in _planned})
     if not _sim_delivery:
@@ -4946,7 +5163,7 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
         state["step"] = "simulation_only"
         save_state(state)
         return {
-            "acceptance_template": {"task_id": state["task_id"], "ticket": _seven["ticket"],
+            "acceptance_template": {"task_id": state["task_id"], "ticket": design["ticket"],
                                     "entry": "scripts/main.py", "sha256": "", "passed": False, "summary": ""},
             "ok": True, "step": "simulation_only", "simulation_only": True,
             "delivery": "simulation-only", "skip_modeling": True,
@@ -4989,17 +5206,23 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
     if isinstance(_monitor_plan, dict) and not _monitor_plan.get("ok") and not _monitor_plan.get("skipped"):
         _mp_code = str(_monitor_plan.get("code") or "")
         _mp_msg = str(_monitor_plan.get("error") or "")
-        _down = ("ENOENT" in _mp_msg) or ("host.token" in _mp_msg) or (_mp_code == "MONITOR_NOT_CONFIGURED")
-        _monitor_plan["serviceDown"] = bool(_down)
-        _monitor_plan["hint"] = (
-            "监控器服务未启动或未配置（%s）。下一步：在工程模式根目录执行 "
-            "python tools/mode_gate.py sw-monitor start 自动拉起 monitor.py（按 sw_monitor.json 与 "
-            "connection_state.json 解析参数），再执行 python tools/mode_gate.py sw-monitor attach --drained 接管；"
-            "之后重新执行 select。" % (_mp_msg or _mp_code or "未知原因"))
+        if "ENOENT" in _mp_msg or "host.token" in _mp_msg or _mp_code == "MONITOR_NOT_ATTACHED":
+            _monitor_plan = _mc_sel.describe_service(_monitor_plan)
+        if _monitor_plan.get("serviceDown"):
+            _monitor_plan["hint"] = _monitor_plan["serviceHint"]
+        elif _mp_code == "MONITOR_NOT_ATTACHED":
+            _monitor_plan["hint"] = "监控器尚未接管。确认旧任务和 SW 命令已排空后执行 python tools/mode_gate.py sw-monitor attach --drained，再执行 select。"
+        elif _mp_code == "PATH_OUTSIDE_TASK":
+            import mode_gate
+            _monitor_plan["hint"] = mode_gate._MONITOR_HINTS["PATH_OUTSIDE_TASK"]
+        elif _mp_code == "MONITOR_NOT_CONFIGURED":
+            _monitor_plan["hint"] = "监控器未配置。请核对 sw_monitor.json 后执行 python tools/mode_gate.py sw-monitor start。"
+        else:
+            _monitor_plan["hint"] = "监控器未接受分工（%s）。请核对 sw-monitor status 和错误详情后重试 select。" % (_mp_msg or _mp_code)
         return {"ok": False, "gate": "MONITOR_NOT_READY", "ready_to_build": False,
                 "monitor_plan": _monitor_plan, "message": _monitor_plan["hint"]}
     state["monitor_plan"] = _monitor_plan
-    if _first_select:
+    if first:
         _reset_mode_rooms()
     # ── 【BUG-观察-1 修复】把【权威保存目录】注入 subagent_config ──────────
     # 这样生成小屋 prompt 时能拿到绝对路径，不必让模型自己猜"工作目录"。
@@ -5033,7 +5256,7 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
     except Exception as _e:
         state["subagent_config"]["save_dir_note"] = ("保存目录注入失败: %r" % (_e,))
     save_state(state)
-    if _first_select or _prev_pmode != parallel:
+    if not supplied and (first or previous != parallel):
         _sync_mode_gate(choice, parallel)
     nl = chr(10)
 
@@ -5152,7 +5375,9 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
                 "  🚫 禁止用 parts 目录有没有文件、或 tasklist 里 SW 是否在跑来判断小屋死活；",
                 "     唯一判据是 mode_gate.py room-board 的 state / safe_to_restart / next_action。",
 
-                "  ⚠️ 小屋内建模必须写单个脚本用 sw_bridge.py run 一次性执行多步操作（一次调用规划多步）",
+                ("  绑定后由建模子代理用 engineering_direct_part 提交本房间零件，job_output 核实保存。"
+                 "遇到不支持的特征须报告缺项，禁止简化或绕过 COM 门禁。" if supplied else
+                 "  ⚠️ 小屋内建模必须写单个脚本用 sw_bridge.py run 一次性执行多步操作（一次调用规划多步）"),
                 "  步骤3: 每个小屋完成后调用 mode_gate.py room-end <房间名>（断开时自动归还 SW 使用权）",
                 "  步骤4: 有房间 room-end 就重新调用 select，补派依赖已满足的房间。",
             ])
@@ -5186,7 +5411,7 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
                 "",
                 "--- 执行步骤 ---",
                 '  步骤1: mode_gate.py room-start "%s"' % pending[0][0],
-                "  步骤2: subagent_fork 创建总装小屋",
+                "  步骤2: subagent_fork 创建总装小屋，并用 mode_gate.py subagent-assign 绑定",
                 "  步骤3: 总装 + 干涉检查 + 整体验证",
                 '  步骤4: mode_gate.py room-end "%s"' % pending[0][0], "",
                 "--- 报错回退规则 ---",
@@ -5197,13 +5422,12 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
         else:
             msg = nl.join([
                 "=== 门禁确认 | 部分小屋并行 · 第%d波【%s】===" % (wnum, wname), "",
-                "前置检查通过: 总装已完成（装配体已验证）",
+                "前置检查通过: 出图所需房间已完成",
                 "本波房间: [%s]（工程图输出）" % pending[0][0], "",
                 "  ⚠️ 出图小屋只做：三视图+标注+DWG/PDF 导出，禁止改动/重建装配体。", ""  ,
                 "--- 执行步骤 ---",
-                "--- 执行步骤 ---",
                 '  步骤1: mode_gate.py room-start "%s"' % pending[0][0],
-                "  步骤2: subagent_fork 创建出图小屋",
+                "  步骤2: subagent_fork 创建出图小屋，并用 mode_gate.py subagent-assign 绑定",
                 "  步骤3: 工程图 + GB/T 检查 + DWG/PDF 导出",
                 '  步骤4: mode_gate.py room-end "%s"' % pending[0][0],
                 "  步骤5: select 确认全部完成",
@@ -5236,9 +5460,10 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
                     if isinstance(r, (list, tuple)) and len(r) >= 1
                     and str(r[0]) not in _done_rooms]
     # 【F-03】先赋给变量，末尾统一做 brief 瘦身（默认全量不变）
-    plan = tool_plan("2", state.get("simulation_enabled"))
+    plan = tool_plan("3" if supplied else "2", state.get("simulation_enabled"))
     _sel_out = {
         "ok": True, "step": "user_selected", "choice": choice,
+        "task_mode": state.get("task_mode", "2"), "requires_subagent": True,
         "simulation_enabled": plan["simulation_enabled"], "simulation_instruction": plan["simulation_instruction"],
         "choice_label": config["label"], "parallel_mode": state["parallel_mode"],
         "parallel_label": pconfig["label"],
@@ -5331,7 +5556,7 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
             "review": ("验收 = 监控器 review-part（材料/物理/领域凭据逐件核验）；"
                        "房间收尾后调用 review-room / close-room。"),
             "task_verify": "全部房间收尾后由监控器 verify-task 做总核实（台账+邻接+冲突）。",
-            "final_docx": ("全部完成后导出 docx 交主对话"
+            "final_docx": None if supplied else ("全部完成后导出 docx 交主对话"
                            "（part_registry.py export-docx）。"),
         }) if (_m2_block and _m2mod is not None) else None,
         "ready_to_build": True
@@ -6024,9 +6249,10 @@ def cmd_restart(room):
 
 def cmd_status():
     state = load_state()
-    if state.get("step") == "direct_modeling":
+    if state.get("step") in ("direct_modeling", "direct_planning"):
         return _direct_entry(state)
     return {"ok": True, "step": state.get("step"), "task": state.get("task",""),
+            "requires_subagent": uses_rooms(state),
             "task_mode": state.get("task_mode"), "mode_name": state.get("mode_name"),
             "simulation_enabled": state.get("simulation_enabled"), "simulation_result": state.get("simulation_result"),
             "task_id": state.get("task_id"), "deliverables": state.get("deliverables", []),
@@ -6035,7 +6261,7 @@ def cmd_status():
             "finished_at": state.get("finished_at"),
             "ready": state.get("step") == "user_selected"}
 
-def cmd_reset():
+def cmd_reset(*, force=False):
     r"""清空本轮流程状态。
 
     ══ ★【实测缺陷修复 · 2026-10-13】reset 必须连 mode_state 的房间一起清 ══
@@ -6052,28 +6278,25 @@ def cmd_reset():
     _root_guard = _require_root_session("reset")
     if _root_guard:
         return _root_guard
-    state = _fresh_state()
-    save_state(state)
-    _rooms_cleared = None
-    try:
-        import subprocess as _sp
-        _p = _sp.run([sys.executable, MODE_GATE_PATH, "rooms-reset"],
-                     capture_output=True, text=True, encoding="utf-8",
-                     errors="replace", timeout=20,
-                     creationflags=0x08000000 if sys.platform == "win32" else 0)
-        try:
-            _rooms_cleared = json.loads(_p.stdout or "{}").get("cleared_before")
-        except Exception:
-            _rooms_cleared = None
-    except Exception as _e:
-        _rooms_cleared = {"error": repr(_e)}
-    return {"ok": True, "step": "idle",
-            "mode_state_cleared": _rooms_cleared,
-            "note": ("已同时清空 mode_state 的房间/子代理/锁（原先只清 workflow_state，"
-                     "导致 reset 后仍被僵尸房间挡住 init）。")}
+    state = load_state()
+    guard = task_owner_guard(state, force=force)
+    if guard:
+        return guard
+    retired = _retiring_task(state)
+    reset = _reset_mode_rooms(force=force)
+    if not reset["ok"]:
+        return reset
+    save_state(_fresh_state())
+    return {"ok": True, "step": "idle", **retired, "archived_to": reset["archived_to"],
+            "mode_state_cleared": (reset["cleared_before"] if state.get(SEVEN_STAGE_ROOT_KEY) == _current_session_id()
+                                   else True),
+            "note": "房间和锁已清空，旧任务已失效。分析子代理由宿主异步停止，名单不代表已终止。"}
 
 def cmd_check():
     state = load_state()
+    if state.get("task_mode") == "3" and uses_rooms(state):
+        import mode_gate
+        return mode_gate.direct_room_access(wf=state)
     if state.get("step") == "direct_modeling" and _direct_owner(state):
         return {"ok": True, "gate": "OPEN", "task_mode": state["task_mode"]}
     if state.get("step") != "user_selected":
@@ -6405,14 +6628,24 @@ def cmd_gate_summary():
 
     res = _residue_check(auto_clean=False)
     alive = res.get("alive") or []
+    startup = _startup_check(state, res)
+    stopped_at = startup.get("stopped_at")
+    blocker = startup.get("blocker")
+    auto_archive = startup.get("auto_archive", False)
 
     # 阶段判定（单一结论）
-    if step == "finished":
+    if auto_archive and not stopped_at:
+        phase = "inactive(旧任务已空闲，可自动归档)"
+    elif stopped_at:
+        phase = "stopped(用户已停止，等待建模排空)" if blocker else "stopped(用户已停止)"
+    elif step == "finished":
         phase = "finished(已完成)"
     elif active:
         phase = "running(有房间在跑)"
     elif step in ("idle", ""):
         phase = "idle(未开始)"
+    elif step == "direct_planning":
+        phase = "direct_planning(完备方案分工)"
     elif step == "direct_modeling":
         phase = "direct_modeling(" + state["mode_name"] + ")"
     elif step in ("context_asked", "mode_confirm_asked", "depth_asked"):
@@ -6427,8 +6660,14 @@ def cmd_gate_summary():
         phase = "ready_to_archive(可收尾)"
 
     # 能否开新任务：终态 + 无活子对话
-    can_new = (step in ("finished", "idle", "")) and not alive and not active
-    if step == "finished" and not alive:
+    can_new = (step in ("finished", "idle", "")) and not alive and not active and not res.get("unbound")
+    if stopped_at or auto_archive:
+        can_new = auto_archive
+        next_action = blocker or ('主会话可直接执行 workflow_gate.py init "<新任务>" --mode <1|2|3>，'
+                                  '自动归档旧任务。原主会话以相同需求和模式初始化时保留进度。')
+    elif blocker and task_owner_guard(state):
+        next_action = blocker
+    elif step == "finished" and not alive:
         next_action = ("可直接 workflow_gate.py init \"<新任务>\" —— "
                        "Bug-02 修复后 init 会自动归档上一轮，无需手动 reset")
     elif active or alive:
@@ -6436,7 +6675,7 @@ def cmd_gate_summary():
                        "room-end 或 room-fail；再 workflow_gate.py recover 复查")
     elif step in ("idle", ""):
         next_action = 'workflow_gate.py init "<任务描述>" --mode <1|2|3>'
-    elif step == "direct_modeling":
+    elif step in ("direct_modeling", "direct_planning"):
         entry = _direct_entry(state)
         next_action = entry["message"] + entry["simulation_instruction"]
     elif step in ("context_asked", "mode_confirm_asked", "depth_asked"):
@@ -6463,6 +6702,7 @@ def cmd_gate_summary():
                     "alive": [x.get("detail") or x.get("room") for x in alive],
                     "alive_count": len(alive)},
         "consistent": (not (not rooms and (state.get("subagent_config") or {}).get("rooms"))),
+        "startup_check": startup,
         "can_start_new_task": can_new,
         "next_action": next_action,
         "note": ("【Bug-06】本命令是判断「能否开新任务」的唯一权威入口："
@@ -6571,7 +6811,8 @@ def _main_body():
                                    "status|check|recover|restart|reset} [args]" % _me,
                           "commands": {
                               "init": 'python %s init "<任务描述>" [--mode 1|2|3]，默认 2' % _me,
-                              "finish-direct": '模式 1、3 核验交付物后收尾，可用 --simulation-unavailable "<原因>" 明示未验证项',
+                              "plan-direct": '模式 3 主会话按方案分工：python %s plan-direct <JSON文件>，随后 select 分派小屋' % _me,
+                              "finish-direct": '模式 1 及旧版主会话直接建模任务核验交付物后收尾',
                               "provide_context": "计算已确认工况的载荷，python %s provide_context \"<已确认工况>\"" % _me,
                               "select": "首次派工和后续波次均使用 python %s select" % _me,
                               "confirm-assembly": "Wave1 完成后确认总装（缺此步流程会卡死）："
@@ -6649,16 +6890,21 @@ def _main_body():
     except Exception:
         pass
     if cmd == "init":
+        force = "--force" in sys.argv[2:]
         args = [arg for arg in sys.argv[2:] if arg != "--force"]
         if len(args) == 1 and not args[0].startswith("--"):
-            result = cmd_init(args[0])
-        elif len(args) == 3 and args[1] == "--mode":
-            result = cmd_init(args[0], args[2])
-        elif len(args) == 3 and args[0] == "--mode":
-            result = cmd_init(args[2], args[1])
+            result = cmd_init(args[0], force=force)
+        elif len(args) == 3 and args[1] == "--mode" and not args[0].startswith("--"):
+            result = cmd_init(args[0], args[2], force=force)
+        elif len(args) == 3 and args[0] == "--mode" and not args[2].startswith("--"):
+            result = cmd_init(args[2], args[1], force=force)
         else:
             result = {"ok": False, "error": 'init "<任务>" [--mode 1|2|3] [--force]', "modes": MODE_NAMES}
         print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif cmd == "plan-direct":
+        result = cmd_plan_direct(sys.argv[2]) if len(sys.argv) == 3 else {"ok": False, "error": "plan-direct <JSON文件>"}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        sys.exit(0 if result["ok"] else 1)
     elif cmd == "finish-direct":
         if len(sys.argv) == 2:
             result = cmd_finish_direct()
@@ -6794,7 +7040,9 @@ def _main_body():
         print(json.dumps(_r2, ensure_ascii=False, indent=2))
         sys.exit(0 if _r2.get("ok") else 1)
     elif cmd == "reset":
-        print(json.dumps(cmd_reset(), ensure_ascii=False, indent=2))
+        result = (cmd_reset(force=len(sys.argv) == 3) if sys.argv[2:] in ([], ["--force"])
+                  else {"ok": False, "error": "reset [--force]"})
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     elif cmd == "recover":
         print(json.dumps(cmd_recover(), ensure_ascii=False, indent=2))
     elif cmd == "restart":

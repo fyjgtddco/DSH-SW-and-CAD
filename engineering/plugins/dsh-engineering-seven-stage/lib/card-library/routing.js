@@ -303,14 +303,17 @@ export function taskMaterial(card) {
   if (!card.expertCard) return {};
   const body=fullCard(card.id,true);
   check(body.sha256===card.expertCard.sha256,'CARD_RECEIPT_STALE: '+card.id);
-  return {expertMaterial:body,bindingHelp};
+  return {expertMaterial:body,bindingHelp,derivationRules};
 }
 
 // 【2026-12-22 · BUG-002 修复】bindParameters 的每个校验都给出可操作 hint：
 //   旧实现失败时只抛 CARD_DESIGN_DERIVATION_REQUIRED: 卡号.输出名，worker 无从知道是缺字段、
 //   混用了外部证据，还是 derivation 里命中了禁词，于是反复改写 payload 重试。
 //   error 文案（含卡号.输出名）保持原样兼容既有断言；hint 精确列出未满足的条件、命中的禁词与改法。
-const DERIVATION_BANNED=/(实测|真人确认|未复核|占位|待核|算例|假设|未知|仅参考|换算值|模拟数据|测试数据|TBD)/gi;
+const DERIVATION_WORDS=['实测','真人确认','未复核','占位','待核','算例','假设','未知','仅参考','换算值','模拟数据','测试数据','TBD'];
+const DERIVATION_BANNED=new RegExp(DERIVATION_WORDS.join('|'),'gi');
+const derivationRules='derivation 完整禁用词表（仅限用这些词作为依据）：'+DERIVATION_WORDS.join('、')+
+  '。明确否定如“非实测”允许。缺依据时用 support 指明缺口，不要改写成已确认事实。';
 // 【2026-12-22 · BUG-002 现场二次修复】禁词必须结合否定语境判断，不能裸子串匹配：
 //   现场（task 20261222_084907_2462AEBA，步骤 2.8 V5-C01-011.linkLengths）连续 5 次被拒的原文是
 //   「直接取…输入，未新增假设」「本项目新设计选定的杆系尺寸（非实测）」「选定值而非实测值」——
@@ -324,7 +327,7 @@ const DERIVATION_NEGATION=/(?:并?非|不是|而非|而不是|未曾|未经过|�
 const DERIVATION_BOUNDARY=/[。；;！!？?\n]/;
 // 否定线索与命中词之间只允许出现并列连接/标点、被否定的动词（把/将/按/以…），
 // 或同属列举的其它被否定词（如“不得把假设、算例或换算当验收”）。
-const DERIVATION_LIST=/^(?:[的\s、，,和及与或\/]|把|将|按|以|对|用|拿|视作|视为|当作|作为|实测|真人确认|未复核|占位|待核|算例|假设|未知|仅参考|换算值|模拟数据|测试数据|TBD)*$/i;
+const DERIVATION_LIST=new RegExp('^(?:[的\\s、，,和及与或/]|把|将|按|以|对|用|拿|视作|视为|当作|作为|'+DERIVATION_WORDS.join('|')+')*$','i');
 export function derivationViolations(value) {
   const textValue=String(value ?? '');
   const hits=[];
@@ -346,10 +349,9 @@ export function derivationViolations(value) {
 }
 const BINDING_FIELDS=['part','location','meaning','datum','condition'];
 export function bindParameters(task,active,baseline,data) {
-  const rows={};
-  for(const {key,unit} of task.outputs) {
+  const rows={},issues=[];
+  for(const {key} of task.outputs) {
     const b=data.bindings?.[key];
-    const where=task.id+'.'+key;
     if(text(b?.derivation)){
       const reasons=[];
       const missing=BINDING_FIELDS.filter(f=>!text(b[f]));
@@ -358,8 +360,16 @@ export function bindParameters(task,active,baseline,data) {
       if(external.length) reasons.push('derivation 与外部证据字段 '+external.join('、')+' 互斥：二选一，不要同时填写');
       const hits=derivationViolations(b.derivation);
       if(hits.length) reasons.push('derivation 含禁用词（非否定地采用）：'+hits.join('、'));
-      check(!reasons.length,'CARD_DESIGN_DERIVATION_REQUIRED: '+where,
-        `bindings.${key} 的 derivation 写法不合格（${where}）：${reasons.join('；')}。改法：part、location、meaning、datum、condition、derivation 六项都写非空文本；只用 derivation 时不要带 source/sourceVersion/evidenceKey；derivation 只写本项目的确定工程依据或推导，把禁词改为确定措辞（例如“按等长两段分配设计跨度”）；若只是声明该值并非实测或未新增假设，写成否定句（如“本项目设计选定值，非实测”）是允许的；数值代入与校核写在 calculations，不要写进 derivation。`);
+      if(reasons.length)issues.push({key,reasons});
+    }
+  }
+  if(issues.length)check(false,'CARD_DESIGN_DERIVATION_REQUIRED: '+task.id+'.'+issues[0].key,
+    issues.map(({key,reasons})=>'bindings.'+key+'：'+reasons.join('；')).join('。')+
+    '。推导只写本项目确定的工程依据，数值代入及校核写在 calculations。'+derivationRules);
+  for(const {key,unit} of task.outputs) {
+    const b=data.bindings?.[key];
+    const where=task.id+'.'+key;
+    if(text(b?.derivation)){
       rows[key]={part:b.part,location:b.location,meaning:b.meaning,datum:b.datum,condition:b.condition,
         source:b.derivation,sourceVersion:task.expertCard.sha256,receipt:{kind:'calculation'},identity:active.identity,
         value:data.parameters[key].value,unit,status:'AI设计值，待系统复核及真人签核'};

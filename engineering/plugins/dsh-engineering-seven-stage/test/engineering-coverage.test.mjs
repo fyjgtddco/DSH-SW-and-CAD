@@ -166,3 +166,50 @@ test('真人已确认全新接口时，分析文字中的安装孔位不产生�
   assert.ok(!result.requirements.some(r=>r.id==='interface'));
   assert.ok(assess({inputs:{scopeInterface:confirmed('沿用现有安装孔位')}}).requirements.some(r=>r.id==='interface'));
 });
+
+test('输入输出从原卡表头下读取，保留特征和上游，不把列名当参数',()=>{
+  const card={id:'V8-Y02-006',inputs:'来源/回执 | 单位、基准、范围/工况',outputs:'工作状态/公差 | SW 特征、I/O 或检验用途 | 接收方'};
+  const guide=cardInputGuide(card,[
+    '- **输入字段 | 来源/回执 | 单位、基准、范围/工况**',
+    '  跨距｜004 卡输出｜mm','  载荷｜用户｜N',
+    '- **操作顺序 | 模型与适用域 | 式、表、图或判断依据 | 输出与回算**',
+    '- **输出字段 | 工作状态/公差 | SW 特征、I/O 或检验用途 | 接收方**',
+    '  轴径和肩距｜装配态｜SW：台阶与轴肩｜装配岗','- **通过证据 | 失败/缺项 | 恢复点**'
+  ].join('\n'));
+  assert.deepEqual(guide.references,['V8-Y02-004']);
+  assert.match(guide.inputs,/跨距 mm.*载荷 N/);
+  assert.match(guide.outputs,/轴径和肩距.*台阶与轴肩/);
+  assert.doesNotMatch(guide.outputs,/通过证据|接收方/);
+  assert.equal(cardInputGuide(card,'无可核对的表格'),undefined);
+});
+test('专项检索有明确待核分支，未知设备不被当成覆盖完成',()=>{
+  const result=assess({requirement:{text:'张紧单元与导带机构'}},{specialtySearchRequired:true});
+  assert.ok(result.uncovered.some(s=>s.includes('张紧单元')));
+  assert.ok(result.uncovered.some(s=>s.includes('导带机构')));
+  assert.equal(result.complete,false);
+  assert.ok(assess({requirement:{text:'新设备'}},{specialtySearchRequired:true}).uncovered.length);
+});
+
+test('同行标题、项目符号与输出表分开读取，判据不当作接口',()=>{
+  const card={id:'ABC-001'};
+  const one=cardInputGuide(card,[
+    '- **输入字段 | 单位、基准 | 范围 | 来源**：轮距与行程，mm，测绘',
+    '- **输出字段 | 工作状态/公差 | SW 特征、I/O 或检验用途 | 接收方**：安装接口与包络',
+    '- **判据及原始依据 / 失败处理**：返回核查'
+  ].join('\n'));
+  assert.deepEqual(one,{inputs:'轮距与行程，mm，测绘',outputs:'安装接口与包络'});
+  const rows=cardInputGuide(card,[
+    '**输入字段 | 来源/回执 | 单位、基准、范围/工况**',
+    '- 行程 | 002 卡输出 | mm','- 工作载荷 | 实测 | N',
+    '**操作顺序 | 取数 | 回算**',
+    '**输出字段 | 单位 | 接收方 | 用途**：',
+    '| 字段 | 单位 | 接收方 | 用途 |','|---|---|---|---|','| 安装孔径 | mm | 结构 | 配钻 |',
+    '- **判据及原始依据 / 失败处理**','回到输入核对'
+  ].join('\n'));
+  assert.deepEqual(rows.references,['ABC-002']);
+  assert.match(rows.inputs,/行程 mm.*载荷 N/);
+  assert.equal(rows.outputs,'安装孔径 配钻');
+  assert.equal(cardInputGuide(card,'输出：字段 | 数值或状态 | 单位与基准 | 接收岗位 | SW 特征或检验用途：支承面尺寸').outputs,'支承面尺寸');
+  assert.equal(cardInputGuide(card,'**输出：候选、数字、模型接口、试验要求或验收结论**\n待实测的中心距').outputs,'待实测的中心距');
+  assert.equal(cardInputGuide(card,'**输入**：转速与力矩\n**通过证据 | 失败/缺项**\n校核合格').outputs,undefined);
+});

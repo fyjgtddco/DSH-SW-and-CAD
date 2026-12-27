@@ -38,7 +38,7 @@ function sessionTreeOf(agents, rootId) {
   const all = Array.isArray(agents) ? agents : [];
   const parentOf = agent => {
     const h = agent?.session?.header ?? {};
-    const p = h.parentSession ?? agent?.parentSession ?? agent?.parentId ?? null;
+    const p = h.parentSession ?? agent?.parentSessionId ?? agent?.parentSession ?? agent?.parentId ?? null;
     return p ? String(p) : null;
   };
   const tree = new Set([id]);
@@ -62,13 +62,12 @@ export function isReviewSignature(signature) {
   return name.length <= 80 && /^\p{L}[\p{L}\p{M}]*(?:[ .·'’-]+\p{L}[\p{L}\p{M}]*)*\.?$/u.test(name);
 }
 
-export function createRunControl(ctx, { isEngineering, makeMessage }) {
+export function createRunControl(ctx, { isEngineering, makeMessage, taskOf, markStopped }) {
   const pauses = new Map();
   const safeStops = new WeakSet();
   const signals = new WeakMap();
-  const externalRuns = new Set();
   const externalTargets = new Map();
-  let stopping;
+  const stopping = new Map();
 
   function openManual(agent) {
     const current = pauses.get(agent.id);
@@ -138,7 +137,7 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
     let failed = 0;
     let skipped = 0;
     const all = ctx.agents.list();
-    const tree = sessionTreeOf(all, rootId);
+    const tree = sessionTreeOf([...all, ...externalTargets.values()], rootId);
     if (!tree) return { sent, alreadySent, failed, skipped, scope: 'none', error: '缺少根会话 ID' };
     for (const agent of all) {
       const aid = String(agent?.id ?? agent?.session?.id ?? '');
@@ -160,7 +159,8 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
         failed++;
       }
     }
-    return { sent, alreadySent, failed, skipped, scope: 'session-tree', rootSessionId: String(rootId), external: externalRuns.size };
+    const external = [...externalTargets.values()].filter(info => tree.has(info.id)).length;
+    return { sent, alreadySent, failed, skipped, scope: 'session-tree', rootSessionId: String(rootId), external };
   }
 
   /**
@@ -177,42 +177,56 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
    *   子代理回合结束由宿主自行结算回收，外部 provider 的运行用 interrupt 停止。
    *   ★ 不调用 drainDescendants：它唯一多做的事就是把 root 永久关闸。
    */
-  async function stopAll(rootId) {
+  async function stopAll(rootId, taskId) {
     const all = ctx.agents.list();
-    const tree = sessionTreeOf(all, rootId);
+    const tree = sessionTreeOf([...all, ...externalTargets.values()], rootId);
     if (!tree) return { active: 0, failed: 0, scope: 'none', error: '缺少根会话 ID' };
     for (const id of [...pauses.keys()]) if (tree.has(String(id))) dismiss(id);
     const scoped = all.filter(agent => tree.has(String(agent?.id ?? agent?.session?.id ?? '')));
-    const roots = scoped.filter(agent => String(agent?.id) === String(rootId));
-    const rootIds = new Set(roots.map(agent => agent.id));
-    const active = scoped.filter(agent => agent.status === 'running').length + externalRuns.size;
+    const root = scoped.find(agent => agent.id === rootId);
+    const events = agent => agent.session?.snapshotEvents?.() ?? agent.session?.events ?? [];
+    const before = root ? events(root).at(-1)?.seq ?? 0 : 0;
+    const external = [...externalTargets.values()].filter(info => tree.has(info.id));
+    const active = scoped.filter(agent => agent.status === 'running').length + external.length;
+    const workers = [];
+    let failed = 0;
     // 外部 provider 的激活不在 agents.list() 里：按 childId 逐个 interrupt，只停这一个运行，
     // 不走 drainDescendants（后者会顺带把 root 记入 closingRoots）。
-    for (const [runId, childId] of [...externalTargets]) {
-      try { ctx.subagents?.interrupt?.(childId ?? runId, { kind: 'user' }); } catch { /* 已结束或已回收 */ }
+    for (const {id} of external) {
+      try {
+        ctx.subagents.interrupt(id, { kind: 'user' });
+        workers.push(id);
+      } catch { failed++; }
     }
-    let failed = 0;
     function cancel(agent) {
       try {
+        const running = agent.status === 'running';
         agent.cancel({ kind: 'user' });
+        if (running && agent.id !== rootId) workers.push(agent.id);
       } catch {
         failed++;
       }
     }
     // ★ 只取消本树的会话。
     for (const agent of scoped) cancel(agent);
+    // 闲置主会话不会产生 turn/end。同步取消后立即记录，不等二次检查再写旧任务。
+    if (!failed && root && taskId && taskOf(rootId) === taskId) markStopped(rootId, taskId, workers);
 
     // A child stop notification can start a new turn after the first cancellation.
     // Start the timer now so a slow descendant drain cannot delay this second pass.
     async function cancelReactivatedRoots() {
-      if (!rootIds.size) return;
+      if (!root) return;
       await new Promise(resolve => setTimeout(resolve, 3000));
-      const reactivated = ctx.agents.list().filter(agent =>
-        rootIds.has(agent.id) && agent.status === 'running'
-          && agent.session?.header?.origin !== 'subagent');
-      for (const agent of reactivated) cancel(agent);
-      const results = await Promise.allSettled(reactivated.map(async agent => agent.whenIdle()));
-      failed += results.filter(result => result.status === 'rejected').length;
+      if (taskOf?.(rootId) !== taskId) return;
+      const agent = ctx.agents.list().find(a => a.id === rootId && a.status === 'running');
+      if (!agent || agent.session?.header?.origin === 'subagent') return;
+      // 真人输入先进入 inbox，稍后才投影为 user/message。两处都要识别。
+      if (events(agent).some(e => e.seq > before && (
+        e.type === 'user/message' && (e.data?.source ?? e.data?.message?.source)?.kind === 'user' ||
+        e.type === 'agent/inbox/spliced' && e.data?.inserted?.some(m => m.source?.kind === 'user')
+      ))) return;
+      cancel(agent);
+      await agent.whenIdle();
     }
 
     const results = await Promise.allSettled([
@@ -238,10 +252,16 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
     confirm,
     // 只读：调用方用它决定"先判 409 还是先判签名"，不改变状态。
     canConfirm,
-    safeStop: rootId => stopping ? null : safeStop(rootId),
+    safeStop: rootId => stopping.has(rootId) ? null : safeStop(rootId),
     immediateStop(rootId) {
-      if (!stopping) stopping = stopAll(rootId).finally(() => { stopping = undefined; });
-      return stopping;
+      const taskId = taskOf?.(rootId);
+      const current = stopping.get(rootId);
+      if (current && current.taskId === taskId) return current.promise;
+      const promise = stopAll(rootId, taskId).finally(() => {
+        if (stopping.get(rootId)?.promise === promise) stopping.delete(rootId);
+      });
+      stopping.set(rootId, { taskId, promise });
+      return promise;
     },
     isSafeStopping: agent => safeStops.has(agent),
     recordStep: ({ agent, signal }) => { if (agent && signal) signals.set(agent, signal); },
@@ -254,17 +274,14 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
       }
     },
     recordExternalStart: info => {
-      if (info.local === false) {
-        externalRuns.add(info.runId);
-        if (info.id) externalTargets.set(info.runId, info.id);
-      }
+      if (info.local === false && info.id && info.parentSessionId) externalTargets.set(info.runId, info);
     },
-    recordExternalEnd: info => { externalRuns.delete(info.runId); externalTargets.delete(info.runId); },
+    recordExternalEnd: info => externalTargets.delete(info.runId),
     dispose() {
       // Release manual pauses on hot reload.
       for (const pause of pauses.values()) pause.resolve();
       pauses.clear();
-      externalRuns.clear();
+      stopping.clear();
       externalTargets.clear();
     },
   };
