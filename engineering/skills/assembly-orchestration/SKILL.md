@@ -1,12 +1,12 @@
 ---
 name: assembly-orchestration
 description: >-
-  大型复杂器械装配的多屋协作架构。
-  主对话（大屋）编排多个子代理（小屋）串行/并行工作，
+  AI自主设计机械任务的多屋协作架构。
+  主对话（大屋）按依赖编排多个子代理（小屋），独立任务分批并行，
   每个小屋有独立历史记录，结果压缩传递。
-  触发关键词：装配体、多零件、传动系统、大型器械、机构设计、总装。
+  按图复现和按完备方案直接建模不启用本技能。
 whenToUse: >-
-  当任务被识别为 ② 型（大型复杂器械/多零件装配体）时自动激活。
+  仅模式 2 需要 AI 设计方案或推导参数时启用。
   大屋（主对话）使用本流程编排各小屋完成设计。
 disable-model-invocation: false
 user-invocable: true
@@ -19,7 +19,7 @@ provider: filesystem
 **以下规则必须遵守，不可跳过：**
 
 1. **必须使用 subagent 创建小屋**
-   - 每个设计任务必须用 `subagent` 或 `subagent_fork` 启动独立子代理
+   - 模式 2 的建模房间必须用 `subagent` 或 `subagent_fork` 启动独立子代理
    - 禁止在主对话中直接完成小屋的设计工作
    - 每个小屋有独立历史，避免记忆堆积
    - 🚫【铁律】所有小屋创建完毕前，主对话禁止调用 sw_bridge.py 做任何建模操作
@@ -33,49 +33,18 @@ provider: filesystem
    - 新 prompt 必须包含失败原因和修正要求
    - 禁止在原子代理上 `send_message` 重试
 
-# ② 大型复杂器械 - 多屋协作架构
+# ② AI自主设计机械任务
 
-> 本技能定义了 DSH 工程模式下，**②型大型复杂器械任务**的执行架构。
+> 本技能定义了 DSH 工程模式下，**AI自主设计机械任务**的执行架构。
 > 核心思想：**大屋（主对话）总控 + 小屋（子代理）独立执行**。
 
-## ██ 【强制前置检查】模式验证 ██
+## 适用范围及开房条件
 
-**⚠️ 未通过模式验证，禁止执行本技能任何内容！**
-
-### 验证流程（必须按顺序执行）
-
-```
-步骤1: 查找对话开头的【模式选择】声明
-        │
-        ├─→ 未找到？ → 立即停止，询问用户选择模式
-        │
-        └─→ 找到？ → 检查声明内容
-                 │
-                 ├─→ 模式 = ① 或 ③？ → 立即退出，不执行本技能
-                 │
-                 └─→ 模式 = ②？ → 继续验证
-                          │
-                          ├─→ 已用 subagent 创建小屋？ → 继续执行
-                          │
-                          └─→ 未创建小屋？ → 立即创建小屋，再执行
-```
-
-**验证不通过 = 禁止执行**
-
-检查步骤：
-1. 查看对话开头的【模式选择】声明
-2. 如果模式是 ① 或 ③，**立即停止**，不执行本技能
-3. 如果未声明模式，**立即询问用户**选择模式
-
-```
-模式验证通过 → 继续执行多屋协作架构
-模式验证失败 → 退出，回到主对话流程
-```
-
-**违规后果**：在 ①/③ 模式下使用本架构，会导致：
-- 不必要的子代理创建
-- 执行流程混乱
-- 资源浪费
+1. 主对话按 `mode-selection` 判断还有哪些设计决策待完成。用户已提供三视图或完备方案且只要求复现时，由主对话直接绘制，即使有多个零件也不开小屋。
+2. 新任务执行 `workflow_gate.py init "<任务原文>"`，成功后立即用 `next_tool.taskId` 调 `engineering_analysis_step` 的 `action=start` 进入 1.1。已有任务先查看 `status`，按 `nextAction` 恢复。不要代填选择、深度或授权。
+3. 主对话展示需求基线，按 `status.question` 用 `ask_user_question` 收取真实答复，再用 `capture` 登记。2.5 签核后插件按依赖并行派发独立分析题，各子代理仅处理本步任务包。独立复核通过后，主对话展示规格和结论，取得人工批准。
+4. 批准后由主对话执行 `mode2_flow.py register-design`。登记成功后只执行一次 `workflow_gate.py provide_context "<已确认工况原文>"`。若 `load_is_estimate=true`，请用户复核并用 `workflow_gate.py confirm-load "<用户原话>"` 登记。
+5. 直接执行无参 `workflow_gate.py select`。仅在门禁放行后，按本次 `wave1` 编制并行启动建模小屋，不再询问建模选项。
 
 ## 一、架构总览
 
@@ -85,10 +54,10 @@ provider: filesystem
 大屋（主对话）
   |  用户交互 | 门禁 | fork 编排 | 结果汇总 | 最终交付
   |
-  +---> [工程分析] engineering_analysis_step + 主对话 register-design 登记编制
-  |        | 产出：编制（rooms.json）—— **房间数由它决定**
+  +---> [工程分析] 1.1 需求确认 → 选卡审核 → 并行求解 → 独立复核与人工批准
+  |        | register-design 登记编制 → provide_context 与载荷复核 → 无参 select
   |        v
-  +---> wave1（同一条回复一次性 fork 全部）：
+  +---> wave1（按依赖和并发上限分批并行）
   |       [建模房间1] [建模房间2] ... [建模房间N]   ← 数量来自编制，不是固定 3/5 个
   |       （零件验收由监控器逐件完成，没有额外的"监工"子代理）
   |         每个 fork 后立刻 mode_gate.py subagent-assign <房间> <id>
@@ -186,7 +155,7 @@ python "<工程模式根目录>\tools\mode_gate.py" room-board --json
 
 ## 二、三大功能运行区（黄线 & 蓝线）
 
-这三个功能是贯穿多屋协作流程的**验证层**，运行在每个小屋内部：
+每间小屋沿用主任务 `init` 保存的 `simulation_enabled`。模式 2 默认开启仿真，修改设置从下个新任务生效。关闭时跳过 FEA、疲劳校核与 Webots，材料、几何和领域检查照常执行。
 
 > 注：本节用「小屋1/2/3」指代编制里的前几个**建模房间**（示例叫法）。
 > 实际房间名与数量**以工程分析结论的编制为准**，不是固定三间。
@@ -202,32 +171,13 @@ python "<工程模式根目录>\tools\mode_gate.py" room-board --json
 | 小屋2 | 传动件 | transmission_rules.json | 轴/齿轮/轴承的接触疲劳与弯曲强度规则 |
 | 小屋3 | 壳体/机架 | housing_rules.json | 箱体的刚度、壁厚、铸造工艺规则 |
 
-扩展方式：在 `rules/<domain>_rules.json` 中定义规则，通过 `refine_rules.py` 自动加载。
-当前框架已就绪（refine_rules.py + design_state.py），规则文件待填充。
+仿真关闭时，按本房间真实设计参数独立做领域检查，使用 `python "$engRoot\tools\physics_bridge.py" validate-domain <domain> --room <room> --params-file <设计参数.json>`。缺失项如实标注。
 
-### ② 生成-仿真-优化的物理在环迭代架构（黄线）— 作用于小屋1/2/3
+### ② 开启仿真时的零件校核
 
-**触发时机**：每个小屋完成单个零件建模后，自动进入此循环
-**作用范围**：小屋1/2/3 各自内部的零件级 FEA 验证
-
-流程：
-```
-零件建模完成 -> 自动生成载荷工况 -> FEA求解 -> 结果判定 -> (FAIL时)自动优化迭代
-```
-
-- **Step 1**：自动推导载荷工况，生成 load_case.json
-  `python "<工程模式根目录>\tools\sw_bridge.py" physics-validate-case <case.json>`
-- **Step 2**：FEA 求解
-  - 优先使用解析解（Level 0，无需外部软件）
-  - 次优先纯Python FEA（Level 1，numpy CST三角形单元）
-  - 若有 Gmsh/CalculiX 则使用完整3D求解（Level 2+）
-- **Step 3**：结果判定
-  - **PASS**（安全系数在 2~5 之间）-> 通过，进入下一零件
-  - **WARNING**（安全系数 > 5，过度设计）-> 记录但允许通过
-  - **FAIL**（安全系数 < 2，强度不足）-> 进入 Step 4
-- **Step 4**：自动优化迭代（最多5轮）
-  `python "<工程模式根目录>\tools\sw_bridge.py" physics-optimize <case.json> --max-iter 5`
-  自动调整厚度/圆角/加强筋，重新求解
+1. 每个零件建好后，使用主任务已确认的 `gate_load_case.json`，先运行 `python "$engRoot\tools\sw_bridge.py" physics-validate-case <case>`。
+2. 用 `python "$engRoot\tools\sw_bridge.py" physics-optimize <case> --part <part> --room <room> --max-iter 5` 核验真实零件的强度和疲劳。强度或疲劳 `FAIL` 时保留失败，按审批范围修正并复核。
+3. 仅当 FEA 与疲劳校核未覆盖所需运动或碰撞目标，且本轮 `simulation_result.webots_eligible=true` 时，才按 `webots-simulation` 补充验证。使用当前任务分配的活跃小屋身份，在 `room-end` 前完成。Webots 不能覆盖强度或疲劳失败。
 
 ### ③ 设计规则检查与几何拓扑验证框架（黄线）— 作用于小屋4/5
 
@@ -350,45 +300,22 @@ assert_orientation(m, [(n, load_pr(n)) for n in planned], world_up=contract["wor
 
 ## 三、大屋（主对话）职责清单
 
-### 3.1 系统分解（进入②模式后立即执行）
+### 3.1 按已批准的工程分析结果核对系统分解
 1. 理解用户需求的整体功能目标
 2. 识别系统的**主要功能模块**（结构/传动/壳体等）
 3. 确定模块间的**接口关系**（哪些尺寸/位置需要耦合）
 4. 确定模块间的**依赖关系**（哪些必须串行，哪些可以并行）
 5. 用 todo_write 列出各小屋的任务清单
 
-### 3.2 小屋编排（串行模式必须严格逐项执行）
+### 3.2 按波次并行编排小屋
 
-⚠️ 【串行模式铁律】严禁一次性创建所有小屋！必须按以下顺序逐项执行：
+由主对话通过 `mode2_flow.py register-design` 登记已批准的房间草案。房间数量和职责以无参 `select` 返回的 `wave1` 为准，禁止追加固定房间。
 
-对每个小屋（串行）：
-1. **先**调 `mode_gate.py room-start <房间名>` 登记（在创建 subagent 之前！）
-2. 用 **subagent_fork** 启动小屋（继承主对话上下文）
-3. **等待**该小屋完成（list_agents 检查 status=completed/idle）
-4. 调 **interrupt_agent** 停止小屋
-5. 调 **mode_gate.py room-end <房间名>** 解锁串行锁
-6. 将结果压缩后，再处理下一个小屋
-
-并行模式（D）—— 三波式推进，**房间表由工程分析结论决定**：
-
-> 🔴 **【2026-10-28】旧版这里写死了「第1波 = 结构件+传动机构+壳体机架 三个房间」的固定表**，
-> 该表**已废弃（deprecated）**，连同它那个"爆发期"式叫法一起停用。
-> 房间表来自已批准的工程分析结果，由主对话通过 `mode2_flow.py register-design` 登记。
-> 登记的编制（已批准的工程分析 产出）；`select` 的 `wave1` 只是把它读出来，**不追加任何固定房间**。
-> **代码默认表不得作为兜底。**
-
-```
-wave1 = select.wave1 = 编制里的全部建模房间   ← 同时启动（同一条回复）
-wave2 = 总装与验证                                       ← wave1 全部 room-end 后
-wave3 = 工程图输出                                       ← wave2 room-end 后
-```
-
-**wave1 步骤（不可打乱）**：
-1. 对每个房间 `mode_gate.py room-start <房间名>`（登记，**在创建 subagent 之前**）
-2. **同一条回复里一次性 `subagent_fork` 全部房间** ——⚠️ 严禁只开一个
-3. **每个 fork 后立刻** `mode_gate.py subagent-assign <房间名> <fork 返回的 id>`
-   （漏了 → `room-board` 永远 `unbound`，上报与判定全部失真）
-4. 建模小屋 prompt：只做本房间零件 + 本房间 `part_ownership` keywords
+1. 核对房间依赖与 `part_ownership`。只将上游结果就绪、零件不重叠的房间放进同一批，遵守宿主对根会话的并发限制，默认最多 3 个子代理。
+2. 每个房间先 `mode_gate.py room-start <房间名>`，再 `subagent_fork`。每次启动后立即 `mode_gate.py subagent-assign <房间名> <返回的 id>`。同批独立房间并行执行，无须等待上一间完成。
+3. 任务包写清房间的零件归属、接口和基准。各小屋只做自己的零件，独立保存脚本和结果。SolidWorks 使用权由监控器排队分配。
+4. 本批收工后用 `interrupt_agent` 释放子代理，再逐间 `room-end`。收到 `SUBAGENT_LIMIT_REACHED` 时先查房间看板和驻留会话，确认可用名额后再开下一批。
+5. 全部建模房间 `room-end` 后才能进入总装与验证。总装 `room-end` 后再进入工程图输出。两波都用无参 `select` 获取任务，使用 `subagent` 下发所需的文件清单、命令及交付路径。
 
 报错回退：定位出错源房间（房间名以**编制为准**）→ `mode_gate.py room-fail <源房间>`
 → 重新 `select` → 重做该房间 → 再进 wave2。
@@ -426,7 +353,7 @@ SW 使用权 = 外部监控器统一发放（进程级 FIFO 票据，不再是"�
   - 小屋完成建模后必须 sw_bridge.py close-all 完全关闭 SW 再收工
   - room-end 兜底：发现本房间启动的残留 SW 进程，等 20 秒后强制关闭
   - 建模必须写单个脚本用 sw_bridge.py run 一次执行多步（一次调用规划多步操作）
-  - 开下一个子代理（同级或下一级）前必须先收尾 SW（close-all）
+  - 每波开始前用 `close-all` 确认 SW 已收尾。同批房间启动时，禁止关闭其他房间正在使用的 SW。
   - **🔴【Bug-23 修复 + 2026-10-28】存活判定只认 `room-board`**：
     用户明确要求"去掉心跳机制，直接采用 DSH 平台 running 状态判定子代理是否死亡"。
     实测：小屋心跳 age 涨到 1222~1777s，但平台侧 list_agents 始终 running、
@@ -461,8 +388,6 @@ SW 使用权 = 外部监控器统一发放（进程级 FIFO 票据，不再是"�
 
 这些命令**只写入 reports/ 与 heartbeats/ 文件**，不修改 mode_state.json 的
 房间状态、SW 使用权队列，因此不属于编排命令，小屋可安全调用。
-（【B2 修复】旧版铁律笼统写"禁止调用 mode_gate.py"，与 C 模式要求的
- "小屋进度旁路上报" 直接矛盾，导致 C 模式无法合规执行。现按命令语义区分。）
 
 > 🔴 **【2026-12-10】执行子代理是唯一例外**（它不是建模小屋，职责是求解本步问题）：
 > **允许**调工具 `engineering_analysis_step` 的 `read` / `request` / `submit`
@@ -605,6 +530,7 @@ python "<工程模式根目录>\tools\mode_gate.py" residue-check --clean  # 体
 - 材料: {指定材料或 TBD}
 - 接口尺寸: {来自上游的必须遵守的尺寸}
 - 载荷工况: {如有}
+- 仿真开关: {主任务的 simulation_enabled}
 - 其他约束: {如空间限制、重量限制等}
 
 【交付要求】
@@ -617,7 +543,7 @@ python "<工程模式根目录>\tools\mode_gate.py" residue-check --clean  # 体
 1. **设计**：根据输入进行三维建模（调用 DSH_SW）
 2. **验证**：
    - 几何门禁检查（geometry_gate.py）
-   - FEA 物理验证（physics_bridge.py）
+   - 仅开启仿真时做 FEA 和疲劳校核
    - 领域规则检查（refine_rules.py）
    - 三大功能运行区按上述规则自动触发
 3. **输出**：
@@ -655,7 +581,7 @@ python "<工程模式根目录>\tools\mode_gate.py" residue-check --clean  # 体
 ### 小屋1：结构件设计（示例）
 - **输入**：用户需求 -> 系统分解 -> 载荷推断
 - **工作**：设计承力结构零件（支架、梁、板等）
-- **验证**：FEA 强度校核（安全系数 >= 2）+ 领域规则检查（structural_rules）
+- **验证**：领域规则检查（structural_rules），开启仿真时做 FEA 和疲劳校核
 - **输出接口**：安装面位置、孔径、关键尺寸
 
 ### 小屋2：传动机构设计
@@ -675,9 +601,9 @@ python "<工程模式根目录>\tools\mode_gate.py" residue-check --clean  # 体
 - **工作**：
   1. 在 SolidWorks 中组装所有零件
   2. 全量干涉检查（几何拓扑验证）
-  3. 运动模拟（如有运动副）
+  3. 有运动副时检查运动间隙，补充仿真须满足第②节条件
   4. 设计规则检查（GB/T）
-  5. 物理在环验证（整体 FEA）
+  5. 开启仿真且支持整体求解时做装配验证
 - **输出**：最终装配体（.sldasm）+ 验证报告
 
 ### 小屋5：工程图输出
@@ -710,14 +636,14 @@ python "<工程模式根目录>\tools\mode_gate.py" residue-check --clean  # 体
 
 ## 七、并行优化策略（三波式，代码级强制）
 
-并行模式由 workflow_gate.py select 按波次放行，AI 无法跳波。
+主对话用无参 `workflow_gate.py select` 按波次获取房间，遵守各波次的前置条件。
 **房间表的唯一来源 = 已批准的 rooms**（主对话 `mode2_flow.py register-design` 落盘），
 **代码默认表不得作为兜底**。
 
 | 波次 | 名称 | 房间 | 启动方式 | 前置条件 |
 |------|------|------|---------|---------|
-| wave1 | 建模爆发期 | **select 返回的编制建模房间**（每批 ≤3，数量由编制决定） | **分批同时启动**（每批一条回复连续 fork 该批全部，≤3 个） | 无 |
-| wave2 | 收敛汇合期 | 总装与验证 | 单独创建 | wave1 全部 room-end |
+| wave1 | 零件建模 | `select` 返回的已登记房间 | 依赖就绪的房间分批并行，默认每批最多 3 个 | 人工批准、编制登记及载荷复核完成 |
+| wave2 | 总装 | 总装与验证 | 单独创建 | wave1 全部 room-end |
 | wave3 | 出图期 | 工程图输出 | 单独创建 | 总装 room-end |
 
 > 🔴 旧版「第1波 = 结构件+传动机构+壳体机架 三个房间」的固定表
@@ -745,9 +671,7 @@ python "<工程模式根目录>\tools\mode_gate.py" residue-check --clean  # 体
 - 收尾（`_archive_finished`）自动 `cleanup`，并写 `reports/cleanup_manifest.json`；
 - 手动：`workflow_gate.py workspace` / `tidy [--dry-run]` / `cleanup [--dry-run]`。
 
-> 🗑️ **删失败件前要不要问用户**：`mode2_flow.py delete-policy`
-> · 搭建方式 **A（完全自主）** → 直接删，不必问；
-> · **B / C / 读不到** → **必须先问用户**，得到答复后再删。绝不"先删了再说"。
+> 手动删除失败件前先查 `mode2_flow.py delete-policy`。仅在明确返回 `may_delete_silently=true` 时可直接删除，其余情况都由主对话用 `ask_user_question` 收取用户明确同意后再删。
 
 ## 六点六、零件进度表（2026-11-07）
 
@@ -802,17 +726,14 @@ SW 使用权（多屋并行时）：
 
 用户："帮我设计一个减速箱"
 
-大屋执行流程（房间示例：结构件 / 传动机构 / 壳体机架 —— **由编制决定，非固定**）：
-1. [进度: 10%] init → 问两问 → provide_context #1/#2（模式、强度）
-2. [进度: 15%] **主对话开启工程分析**。需求确认、求解、独立复核和人工批准后执行 `register-design`。
-   参数求解由总控按需派给执行子代理，主对话只负责提问与回填
-3. [进度: 20%] provide_context #3（力学估算）→ 问 A/B/C 与 D/E → select
-→ wave1 = 编制全部建模房间
-4. [进度: 25%] wave1：各房间 room-start → **一条回复一次性 fork 全部**
-   → 每个 fork 后立刻 `subagent-assign <房间> <id>`
-→ 每个小屋开工先读 `room-board --json` 确认 running（`waiting_sw` 不算死）
-5. [进度: 60%] wave1 各房间建模 → FEA → 领域规则 → 压缩摘要 → room-end
+大屋按已批准的房间编制执行。
+
+1. 运行 `workflow_gate.py init "帮我设计一个减速箱"`，取 `next_tool.taskId` 立即调用 `engineering_analysis_step` 的 `action=start` 进入 1.1。
+2. 问清实际工况并确认基线，2.5 签核后并行派发独立分析题。独立复核通过并获人工批准后执行 `mode2_flow.py register-design`。
+3. 一次性提交 `workflow_gate.py provide_context "<已确认工况原文>"`。若为估算载荷，取得真人答复并登记 `confirm-load`，随后直接 `workflow_gate.py select`。
+4. 按 `wave1` 分批并行启动就绪房间，各房间先 `room-start`，再 `subagent_fork`，立即 `subagent-assign <房间> <id>`。用 `room-board --json` 核实状态。
+5. [进度: 60%] wave1 各房间建模 → 按开关做 FEA 和疲劳校核 → 领域规则 → 压缩摘要 → room-end
    （SW 排队时 `waiting_sw`，正常等待，**禁止判死/reset**）
-6. [进度: 75%] wave2：总装与验证（等 wave1 全部 room-end）→ 干涉检查 + 整体 FEA
+6. [进度: 75%] wave2：总装与验证（等 wave1 全部 room-end）→ 干涉检查，按开关和求解能力做装配验证
 7. [进度: 92%] wave3：工程图输出 → GB/T 检查 → CADX 验证
 8. [进度: 100%] 汇总交付：监控器 `verify-task` 通过 → 导出 docx → 文件清单 + 验证报告

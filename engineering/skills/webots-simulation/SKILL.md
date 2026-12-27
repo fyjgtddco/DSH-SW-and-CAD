@@ -1,9 +1,11 @@
 ---
 name: webots-simulation
-description: Use when an engineering task requests Webots simulation, robot drive or sensor experiments, simulation reports, collision evidence, or tracing a simulation issue to a SolidWorks assembly. Not for strength, fatigue, FEA or arbitrary 2D-to-3D reconstruction.
+description: 查询 Webots 证据，或在工程任务开启仿真、FEA 与疲劳校核无法覆盖运动或碰撞目标且本轮 webots_eligible=true 时补充验证。
 ---
 
 # Webots simulation
+
+先检查 `init` 保存的 `simulation_enabled`。关闭时跳过 FEA、疲劳和 Webots 执行。开启时先按 `physics-in-loop` 校核真实零件。只有仍需补充运动或碰撞验证，且本次返回 `simulation_result.webots_eligible=true`，才可执行 Webots。强度或疲劳 `FAIL` 不可替代。只读查询、取消和安全停止仍需真实任务归属。
 
 This release supplies sol peripheral contracts, stored reports and bounded fixtures. Real execution, CAD conversion and safe return-to-SW cores A01–A04 are **not implemented**. Do not claim a completed engineering loop.
 
@@ -29,13 +31,11 @@ SW changes require current source revision and unique persistent instance identi
 | 只读证据 | `/dsh-engineering-ui/webots-context|-report|-evidence|-attribute` | 同上，复用 `guardRoute` |
 | 设置页状态 | 连接区「Webots连接」（只显示安装/进程可用） | `lib/client.js` |
 | 报告面板 | 组件 `EngWebotsPanel`（**已从设置页移除入口**，组件保留可复用） | `lib/client.js` |
-| 人设约束 | persona 的「## 仿真（Webots，可选）」段 | `preset-engineering.patch.yml` |
+| 人设约束 | 工程任务的仿真设置与工具顺序 | `preset-engineering.patch.yml` |
 | 模式入口 | mode-selection 的「🟦 Webots 仿真分支」 | `engineering/skills/mode-selection/SKILL.md` |
 
 ### 三个必须记住的耦合点
-1. **身份不是猜的**：`task_id` 来自 `workflow_state.json`，`room_id` 来自
-   `mode_state.json` 里 `active=true` 且 `subagents[房间].id == 当前 agent.id` 的**唯一**房间。
-   所以 —— 仿真必须发生在 `select` 之后、`room-end` 之前；房间已经收尾就没有合法身份了。
+1. **宿主绑定身份**。模式 1 和 3 在 `direct_modeling` 阶段，工程根会话与 `seven_stage_root_session_id` 匹配、两份状态的任务与模式一致时，宿主绑定「主会话建模」。模式 2 在 `select` 后、`room-end` 前由当前工程代理使用唯一绑定的同任务活跃小屋。两者都从上下文读取 `task_id` 和 `room_id`。宿主核对 `reports/<room_id>.simulation.json` 中本任务、本房间的执行资格。
 2. **不抢 SW 锁**：仿真链路不调 `sw_bridge`，因此不会进 `mode_gate` 的 FIFO 队列。
    但**生成输入的那一步**（SW 导出）照旧要走原来的 SW 锁，不能借仿真名义绕开。
 3. **失败要说失败**：`RUNTIME_NOT_READY` / `CALIBRATION_REQUIRED` / `CONTEXT_UNAVAILABLE`

@@ -2,6 +2,9 @@
 # -*- coding: utf-8 -*-
 import json, os, sys, time
 import math
+from pathlib import Path
+from mode_checker import MODE_NAMES, simulation_path, tool_plan
+from settings import simulation_by_mode
 
 if sys.stdout.encoding != 'utf-8':
     sys.stdout.reconfigure(encoding='utf-8')
@@ -10,6 +13,7 @@ if sys.stderr.encoding != 'utf-8':
 
 STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workflow_state.json")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_GATE_CMD = 'python "' + os.path.abspath(__file__) + '"'
 
 # ── 【P0-3 写侧修复】状态目录必须来自【单一事实源】────────────────────────
 # 原实现把 workflow_state.json 写到本脚本所在目录。但工程模式有两份副本
@@ -53,15 +57,6 @@ if STATE_DIR and os.path.isdir(STATE_DIR) and STATE_DIR != BASE_DIR:
             pass
     sys.path.insert(1, STATE_DIR)
 MODE_GATE_PATH = os.path.join(BASE_DIR, "mode_gate.py")
-# ── 【固定两问】搭建方式(A/B/C) 与 并行策略(D/E) 的代码级强制 ──────────
-# 这两问是【两个独立问题】：本模块只核对"各自是否被系统问题问过"，
-#   不再使用旧的"分批/单次题数"规则 —— 那种规则把
-#   "连着问两次"或"一次问两题"误判成违规，已按用户要求移除。
-try:
-    import choice_contract as _cc
-except Exception:  # 模块缺失时降级为"不强制"，绝不锁死流程
-    _cc = None
-
 # ══════════════════════════════════════════════════════════════════════════
 # 【2026-12-10 · 只保留专家卡】分析引擎固定为 seven_v03（版本标记，不是七阶段引擎）
 # ══════════════════════════════════════════════════════════════════════════
@@ -75,7 +70,7 @@ except Exception:  # 模块缺失时降级为"不强制"，绝不锁死流程
 #   · set-subagent-plan 这个"由模型自己登记编制"的入口
 #
 # 取而代之（代码级，不靠提示词）：
-#   · 每个新任务在 init 时【由服务端配置】固定 analysis_engine=seven_v03；
+#   · 模式 2 在 init 时【由服务端配置】固定 analysis_engine=seven_v03；
 #   · 同时记录 seven_stage_root_session_id（真实根会话 ID）——
 #     专家卡插件只认它作为 start / capture / review 的调用者；
 #   · 房间草案只能来自 expert_stage_gate.read_design()（宿主写的凭证文件），
@@ -101,9 +96,7 @@ except Exception as _e:  # pragma: no cover
 def _m2_require():
     """取 mode2_flow 模块；不可用时返回 (None, 错误说明)。
 
-    为什么不像 _cc 那样降级：choice_contract 只提供题面，缺了还能走；
-    而 mode2_flow 是用户要求的【下游强制约束本体】（工程分析凭证复核 /
-    房间编制 / 交付总闸），缺了必须显式暴露。
+    mode2_flow 负责复核工程分析凭证和建模编制，缺少模块时不得继续。
     """
     if _m2 is None:
         return None, ("模式二强制契约模块 mode2_flow 不可用（%s）—— "
@@ -191,7 +184,7 @@ def _engine_gate():
                           "分析流程无法启动。请重新 init（宿主须注入 DSH_SESSION_ID）。"
                           % SEVEN_STAGE_ROOT_KEY),
                 "how": ["确认宿主注入了 DSH_SESSION_ID / DSH_ROOT_SESSION_ID；",
-                        "在【根会话】里重新执行 init，再走两段 provide_context。"]}
+                        "在工程预设的真实主会话执行 init，直接进入工程分析 1.1。"]}
     return {"ok": True, "engine": eng, "task_id": st.get("task_id"),
             "root_session_id": st.get(SEVEN_STAGE_ROOT_KEY)}
 
@@ -242,12 +235,11 @@ def _seven_stage_state():
             if os.path.isfile(_expert):
                 with open(_expert, encoding="utf-8") as _f:
                     _s = json.load(_f)
-                if _s.get("schema") == "dsh-expert-cards@1" and _s.get("root") == _wf.get(SEVEN_STAGE_ROOT_KEY):
-                    _q = (_s.get("question") or {}).get("items") or []
+                if (_s.get("schema") == "dsh-expert-cards@1" and _s.get("taskId") == _tid
+                        and _s.get("root") == _wf.get(SEVEN_STAGE_ROOT_KEY)):
+                    from expert_stage_gate import progress_snapshot
                     return {"engine": "expert-cards", "phase": "ready" if _s["phase"] == "approved" else _s["phase"],
-                            "revision": int(_s["baselineVersion"]), "steps_done": len(_s["results"]),
-                            "steps_total": len(_s["cards"]), "open_question": _q[0]["id"] if _q else None,
-                            "current": (_s.get("active") or {}).get("identity"), "failures": []}
+                            "revision": int(_s["baselineVersion"]), **progress_snapshot(_s), "failures": []}
         # 【2026-12-10 · 七阶段下线】这里不再回退读 <taskId>.json。
         #   那份文件是七阶段引擎的状态，引擎已删除；继续读它会让门禁把
         #   "上一轮七阶段任务跑到一半"误当成"本任务分析有进度"。
@@ -424,10 +416,10 @@ CONFIRMATION_PROTOCOL_C = [
     "  ⚠️ 小屋开工第一件事：调 mode_gate.py whoami <房间名> 拿到自己的 subagent_id。",
     "     【问题3 修复】该命令支持自报身份 + 回写登记，彻底消除时序竞态。",
     "     首选（最可靠 · 自报自己的 sessionId，命令会立即登记并返回）：",
-    "       python \"<工程模式根目录>\\tools\\mode_gate.py\" whoami \"<房间名>\" --session-id \"<你的sessionId>\"",
+    f"       python \"{BASE_DIR}{os.sep}mode_gate.py\" whoami \"<房间名>\" --session-id \"<你的sessionId>\"",
     "     次选（环境变量）：设 DSH_SUBAGENT_SESSION_ID=<你的sessionId> 后再调 whoami \"<房间名>\"",
     "     兜底（等待主对话登记，轮询最多 30 秒）：",
-    "       python \"<工程模式根目录>\\tools\\mode_gate.py\" whoami \"<房间名>\" --wait 30",
+    f"       python \"{BASE_DIR}{os.sep}mode_gate.py\" whoami \"<房间名>\" --wait 30",
     "     返回的 subagent_id 就是后面 ask_user.py 的 --child 参数。",
     "     ⚠️ 注意：你自己的 sessionId 通常由 DSH 平台在创建你时给出（见你的运行上下文 /",
     "        prompt 中的 session 标识）。若确实无从获取，用 --wait 30 等主对话写入",
@@ -459,7 +451,7 @@ CONFIRMATION_PROTOCOL_C = [
     "",
     "  ✅ 正确做法：用【ask_user.py】直接在子代理面板提问（阻塞等待，不结束回合）",
     "     命令（任意工作目录都可，用绝对路径）：",
-    "       python \"<工程模式根目录>\\tools\\ask_user.py\" --room \"<房间名>\" --child \"<本子代理sessionId>\" ",
+    f"       python \"{BASE_DIR}{os.sep}ask_user.py\" --room \"<房间名>\" --child \"<本子代理sessionId>\" ",
     "              --header \"零件确认\" --question \"以下参数将用于建模<零件名>，要用吗？\" ",
     "              --option \"确认，开始建模\" --option \"需要修改\"",
     "     （复杂问题建议写 questions.json 再传 --spec questions.json，避免转义问题）",
@@ -507,7 +499,7 @@ CONFIRMATION_PROTOCOL_C = [
     "  ⚠️【问题7 修复 · 第一次上报是硬性要求】",
     "     小屋开工后【第一件事】必须上报 registered，否则主对话侧永远看到",
     "     「report=null」，会误判小屋从未启动，进而触发无谓的 recover/重启。",
-    "     命令：python \"<工程模式根目录>\\tools\\mode_gate.py\" room-report \"<房间名>\" registered \"小屋已启动, 开始处理 <零件列表>\"",
+    f"     命令：python \"{BASE_DIR}{os.sep}mode_gate.py\" room-report \"<房间名>\" registered \"小屋已启动, 开始处理 <零件列表>\"",
     "     之后每个节点都必须上报，顺序如下：",
     "  - registered      ：小屋启动（必做，且必须最先做）",
     "  - params_shown    ：已展示参数表等用户确认",
@@ -539,8 +531,8 @@ def load_state():
         return _fresh_state()
 
 def save_state(state):
-    with open(STATE_PATH, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
+    from _store import atomic_write_json
+    atomic_write_json(STATE_PATH, state)
 
 def _extract_load_n(text):
     """【BUG-01 修复】从用户输入中提取【明确给出】的载荷数值（统一换算为 N）。
@@ -1042,40 +1034,6 @@ def task_template(task, context=None):
     return key, TASK_TYPE_TEMPLATES.get(key) or TASK_TYPE_TEMPLATES["generic"]
 
 
-def resolve_depth(context_text):
-    """从用户对第0题的回答里判断"参数需求强度"。
-
-    返回 "full"（强需求：题数区间 10~50）或 "lite"（弱需求：5~10）。
-    判定规则（从严到宽）：
-      1) 显式出现"强需求"字样 → full
-      2) 显式出现"不强/精简"字样 → lite
-      3) 其余（含未答/含糊）→ 默认 lite（宁可少问，可随时补问；
-         门禁给出的默认值都会在零件参数表中标注，供后续复核）
-    """
-    t = str(context_text or "")
-    if "强需求" in t or "严格校核" in t:
-        return "full"
-    if "不强" in t or "精简" in t:
-        return "lite"
-    return "lite"
-
-
-
-# ── 【题库已删除】问题不再由代码预先枚举 ──────────────────────────────────
-#
-# 历史：这里原本是一张 17 题的固定题库（QUESTION_SPEC），门禁按它的长度
-#   算出"要问几题"，于是模型照字面把整张表一股脑问完 —— 与"分析到哪
-#   问到哪"直接冲突。用户明确要求："把那个 17 题题库找出来，删了"。
-#
-# 现在：问题由【总计子代理】在十阶段分析中现场生成，门禁只做三件事：
-#   ① 校验题数落在区间内（强 10~50 / 弱 5~10）；
-#   ② 校验每题都挂在已推进的阶段上、且写了理由（mode2_flow.record_question）；
-#   ③ 校验真的用 ask_user_question 问了（而不是在正文里自问自答）。
-#
-# 没有任何"标准题面"可以照抄 —— 想提问就必须先分析。
-
-
-
 
 def _room_parts_scope(task, context=None):
     """根据任务给每个房间划分明确的零件范围（防止小屋越界做别的房间的活）。
@@ -1113,26 +1071,12 @@ def _default_rooms():
     return [("结构件","structural"),("传动机构","transmission"),
             ("壳体机架","housing"),("总装与验证","assembly"),("工程图输出","drafting")]
 
-def generate_subagent_config(choice, parallel_mode, task, context=None):
-    t = (task + " " + (context or "")).lower()
-    rooms = list(_default_rooms())
-    if any(k in t for k in ["轴承","支撑","bearing","support"]):
-        rooms.append(("支撑结构","support"))
-    if any(k in t for k in ["弹簧","spring","弹性"]):
-        rooms.append(("弹性元件","spring"))
-    if any(k in t for k in ["高温","heat"]):
-        rooms.append(("耐热部件","thermal"))
-    if any(k in t for k in ["腐蚀","corrosion","锈蚀"]):
-        rooms.append(("防腐处理","corrosion"))
-    # ══ 【Bug-08 修复】A 模式（完全自主）的确认协议必须显式声明 ═══════════
-    # 台账待观察项：A 模式 ask_user_at=[]，但没人说清"是否彻底跳过确认"，
-    #   以及 mode_gate 的 confirm-part 在 A 模式下是否仍被强制调用导致卡住。
-    # 明确规则（代码即契约）：
-    #   · A 模式【不要求】逐零件人工确认 —— 小屋可直接建模；
-    #   · confirm-part 授权令牌【仅 C 模式强制】，A/B 模式下 params_confirmed
-    #     不校验令牌（避免 A 模式被令牌机制卡死）；
-    #   · 但【参数表仍必须输出】并写入报告，供用户事后复核（自主 ≠ 无据）。
+def generate_subagent_config(choice, parallel_mode, rooms):
+    """只使用经批准并核对过的房间表。新任务没有预设的自主等级。"""
     strategies = {
+        None: {"parallel": True, "ask_user_at": [], "confirmation_required": False,
+               "confirm_part_token_required": False,
+               "note": "按已签核工程结果分房间建模，逐件保留参数依据，缺失条件交回主对话。"},
         "A": {"parallel": True, "ask_user_at": [], "detail_level": "full",
               "confirmation_required": False,
               "confirm_part_token_required": False,
@@ -1305,113 +1249,12 @@ def _image_ref_hint(task_desc, state=None):
         "keywords": _hit,
         "hint": ("任务描述引用了图片（命中：%s），但【无法从文本确认】对话里"
                  "是否真的带了图片附件。" % "、".join(_hit[:3])),
-        "advice": ("请在发【第 0 题】之前先向用户确认并索取图片："
+        "advice": ("在 1.1 核对任务需要的图片，缺失时按需向用户索取："
                    "若用户尚未上传，明确请他补发；"
                    "若只是口头引用而确实没有图，请让用户确认可以按默认/通用尺寸设计。"
                    "⚠️ 不要自行假设图片内容 —— 基于臆测的赛道/结构会让后续全部设计返工。"),
         "blocking": False,
     }
-
-
-def _mode_confirm_message(task_desc, state=None):
-    r"""【模式二新流程】第一步的题面：确认模式 + 并行策略 + 是否 AI 自主。
-
-    ══ 为什么必须有这一步（用户需求原文）════════════════════════════════════
-    用户要求：
-      「第一步是变成 AI 在收到用户指令的时候，流程大概变为确认模式
-        （模式二：大型机械组装），先问是并行还是单行，问是是否为 AI 自主设计
-        （即前期三大问题中的后俩个问题），然后确认之后，直接开一个子代理
-        去通过这个步骤（称为总计子代理）」
-
-    也就是说：**原流程的"第一步"（多子代理并行建零件）及其后面全部后移一位**，
-    新的第一步就是本函数返回的内容 —— 确认模式 + 固定两问。
-
-    ⚠️ 历史教训：本模块曾只把"题数校验"接进 provide_context，却**没有改 init**
-    —— 于是 init 仍返回"第 0 题参数需求强度"，用户看到的行为与改造前完全一样
-    （实测反馈："问需求也是和之前的一模一样"）。因此这里必须是 init 的返回内容。
-    """
-    nl = chr(10)
-    return nl.join([
-        "=== 设计任务确认（第 1 步 / 共 3 步：模式与策略）===",
-        "任务描述: %s" % (task_desc or ""),
-        "",
-        "【模式确认】",
-        "  本次按【模式二 · 大型复杂器械/多零件装配体】流程执行：",
-        "  主对话（大屋）编排多个子代理（小屋），每个小屋独立建模；",
-        "  先走工程分析（engineering_analysis_step），再按结论登记本轮子代理编制。",
-        "  （零件数量不再固定为 3 个 —— 由工程分析结论决定。）",
-        "",
-        "请依次用系统问题询问用户以下【两项固定问题】（题面由代码固定，不可改写）：",
-        "  ① 的 ask_user_question 问题 ID 必须为 engineering_startup_parallel。先问 ①，再问 ②。",
-        "  ① 并行策略（D / E）",
-        "       D = 部分小屋并行（按波次分批启动）",
-        "       E = 单小屋串联（一次一个房间，完成后开下一个）",
-        "  ② 搭建方式（A / B / C）—— 即『是否 AI 自主设计』",
-        "       A = 完全自主搭建（AI 自主决策，按门禁波次调度）",
-        "       B = 部分自主搭建（关键节点询问）",
-        "       C = 步步确认（每个零件参数表逐件确认后再建模）",
-        "",
-        "⚠️ 两问分别调用 ask_user_question，收到并行策略答案后再问搭建方式。",
-    ])
-
-
-def _extract_choice_parallel(text):
-    r"""从用户对第一步的自由回答里解析出 (搭建方式 A/B/C, 并行策略 D/E)。
-
-    宽松匹配（用户在自然语言里写了 A/D 等字母即可），解析不出就返回 None，
-    由调用方决定是"继续（后续 select 再兜底校验）"还是提示。
-    注意：**不在此处 fail-closed** —— 真正的强制点在 select 的参数校验，
-    这里只做"尽量预填"，避免把流程卡死。
-    """
-    import re as _re
-    t = str(text or "")
-    choice = None
-    parallel = None
-    # 搭建方式：A/B/C（避免误匹配英文单词里的字母，要求独立出现）
-    for m in _re.finditer(r"(?:^|[^A-Za-z0-9])([ABCabc])(?![A-Za-z0-9])", t):
-        c = m.group(1).upper()
-        if c in ("A", "B", "C"):
-            choice = c
-            break
-    # 并行策略：D/E
-    for m in _re.finditer(r"(?:^|[^A-Za-z0-9])([DEde])(?![A-Za-z0-9])", t):
-        c = m.group(1).upper()
-        if c in ("D", "E"):
-            parallel = c
-            break
-    # 中文兜底
-    if parallel is None:
-        if "并行" in t and "串" not in t:
-            parallel = "D"
-        elif "串行" in t or "单小屋" in t or "串联" in t:
-            parallel = "E"
-    if choice is None:
-        if "完全自主" in t:
-            choice = "A"
-        elif "部分自主" in t:
-            choice = "B"
-        elif "步步确认" in t or "逐件确认" in t:
-            choice = "C"
-    return choice, parallel
-
-
-def _ask_depth_question(task_desc):
-    r"""第 2 步：强需求 / 弱需求（原第 0 题，但在新流程里排到模式确认之后）。"""
-    nl = chr(10)
-    return nl.join([
-        "=== 设计任务确认（第 2 步 / 共 3 步：参数需求强度）===",
-        "任务描述: %s" % (task_desc or ""),
-        "",
-        "【参数需求强度】本次设计是否需要严格把关参数"
-        "（载荷/尺寸/公差/材料都要有据可依）？",
-        "  可选：",
-        "    · 强需求（详细范围）：需要严格校核，参数要有设计依据",
-        "    · 不强（精简范围）：先出大致结构即可，细节由你按经验定",
-        "",
-        "⚠️ 【2026-12-10 工程分析】本题只决定【设计范围】的详略，**不再决定题数**：",
-        "   旧引擎的「强 10~50 / 弱 5~10」题数硬约束已随十阶段引擎一起删除。",
-        "   现在的真人澄清由工程分析按【工程输入与审核节点】触发（question→capture）。",
-    ])
 
 
 
@@ -2027,14 +1870,11 @@ def write_load_case_file(state, mechanics, work_dir=None):
             "optimization": {"primary": "minimize_mass",
                              "secondary": ["minimize_max_displacement"]},
         }
-        out_dir = work_dir or os.path.join(BASE_DIR, "load_cases")
-        try:
-            os.makedirs(out_dir, exist_ok=True)
-        except Exception:
-            out_dir = BASE_DIR
+        out_dir = work_dir or os.path.join(STATE_DIR, "load_cases")
+        os.makedirs(out_dir, exist_ok=True)
         path = os.path.join(out_dir, "gate_load_case.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(case, f, ensure_ascii=False, indent=2)
+        from _store import atomic_write_json
+        atomic_write_json(path, case)
         return {"ok": True, "path": path, "load_case": case}
     except Exception as e:
         return {"ok": False, "error": "写入载荷工况失败: %r" % (e,)}
@@ -2262,8 +2102,8 @@ def cmd_confirm_assembly(parts_payload):
                         _lines.append("   ✗ " + _b)
                 _lines += [
                     "",
-                    "处理：让对应小屋补齐材料凭据 / 跑 physics-optimize / 跑",
-                    "physics-validate-domain 后，重新 room-end 该房间，再调 confirm-assembly。",
+                    "处理：补齐材料及领域凭据，仿真开启时运行 physics-optimize，",
+                    "关闭时用 physics_bridge.py validate-domain --params-file 指定设计参数。重新 room-end 再调 confirm-assembly。",
                     "（确需放行：设 DSH_DEFENSE_BYPASS=1，会留痕。）",
                 ]
                 return {
@@ -2344,8 +2184,8 @@ def cmd_confirm_assembly(parts_payload):
         return {"ok": False, "gate": "ASSEMBLY_CONFIRM_REJECTED",
                 "step": _step,
                 "error": "门禁流程未完成（先走完 init→provide_context→select），不能确认总装",
-                "hint": ("当前 step=%s，且未检测到已选搭建方式/房间记录。"
-                         "请先按顺序完成：init → provide_context → select。" % _step)}
+                "hint": ("当前 step=%s，未检测到已登记的房间。"
+                         "请核对工程分析状态、签核凭证和载荷后执行无参 select。" % _step)}
     # 若 step 明显不一致（例如被 init 打回），顺手校正回来，避免后续 select 再卡
     if _step != "user_selected":
         state["step"] = "user_selected"
@@ -3140,7 +2980,7 @@ def prepare_task_workdir(task, state=None):
     """
     out = {"ok": False}
     try:
-        _tid = _task_id(task)
+        _tid = _task_id(task, time.time_ns())
         root = _default_delivery_root()
         wd = os.path.join(root, _tid)
         _created = not os.path.isdir(wd)
@@ -3234,61 +3074,137 @@ def _scan_sw_lock_files(delivery_root):
     只提示、不删除：锁文件可能属于正在运行的 SolidWorks 实例，由用户/主对话确认后再清理。
     返回 {"ok": True, "count": N, "files": ["相对路径", ...]}（限制最多 200 条）。
     """
-    import fnmatch as _fnmatch
     found = []
     try:
         if not delivery_root or not os.path.isdir(delivery_root):
             return {"ok": True, "count": 0, "files": []}
-        base = os.path.abspath(delivery_root)
+        base = os.path.realpath(delivery_root)
         for dp, dns, fns in os.walk(base):
             dns[:] = [d for d in dns if d not in
-                      ("node_modules", ".git", "__pycache__", "venv", ".venv")]
+                      ("node_modules", ".git", "__pycache__", "venv", ".venv")
+                      and os.path.realpath(os.path.join(dp, d)) == os.path.join(dp, d)]
             for fn in fns:
-                if fn.startswith("~$") and _fnmatch.fnmatch(fn.lower(), "~$*"):
-                    found.append(os.path.relpath(os.path.join(dp, fn), base))
+                path = os.path.join(dp, fn)
+                if (fn.startswith("~$") and fn.lower().endswith((".sldprt", ".sldasm", ".slddrw"))
+                        and os.path.isfile(path) and os.path.realpath(path) == path):
+                    found.append(os.path.relpath(path, base))
                     if len(found) >= 200:
                         break
             if len(found) >= 200:
                 break
-        return {"ok": True, "count": len(found), "files": sorted(found)}
+        return {"ok": True, "count": len(found), "files": sorted(found), "limit_reached": len(found) >= 200}
     except Exception as e:
         return {"ok": False, "count": 0, "files": [], "error": repr(e)}
 
 
-def cmd_init(task_desc):
-    r"""【模式二新流程 · 第一步】确认模式 + 固定两问（并行策略 / 是否 AI 自主）。
+def _init_sw_lock_report(delivery_root, work_dir):
+    """保留交付根的盘点信息，只有本任务目录里的锁才触发本轮提示。"""
+    all_locks = _scan_sw_lock_files(delivery_root)
+    current = _scan_sw_lock_files(work_dir)
+    count = current["count"]
+    note = None
+    if not current["ok"]:
+        note = "本任务目录的 SolidWorks 锁文件检查失败，尚不能判断是否占用。"
+    elif count:
+        note = "本任务目录检出 %d 个 SolidWorks 临时锁文件，请核实相关文档是否打开。未移动或删除文件。" % count
+    elif all_locks["count"]:
+        note = "其他目录检出 %d 个 SolidWorks 临时锁文件，本任务目录未检出。可继续当前任务，引用旧文件时再核对占用。" % all_locks["count"]
+    elif not all_locks["ok"]:
+        note = "本任务目录未检出锁文件，其他目录检查未完成。"
+    # clean-sw-locks 的范围是整个交付根，混有其他任务时只提供预览。
+    same_scope = count and not all_locks.get("limit_reached") and (
+        {os.path.realpath(os.path.join(work_dir, name)) for name in current["files"]} ==
+        {os.path.realpath(os.path.join(delivery_root, name)) for name in all_locks["files"]})
+    return {"sw_lock_files": all_locks, "sw_task_lock_files": current, "sw_locks_note": note,
+            "sw_locks_preview": _GATE_CMD + " clean-sw-locks --dry-run" if all_locks["count"] else None,
+            "sw_locks_apply": _GATE_CMD + " clean-sw-locks --apply" if same_scope else None}
 
-    ══ 流程已重排（用户需求）════════════════════════════════════════════════
-    旧的「第一步」= 多子代理并行建零件 —— 现在**后移一位**成为第二步。
-    新的第一步 = 本函数返回的内容：
-        ① 确认模式（模式二 · 大型机械组装）
-        ② 问「并行还是串行」（D/E）
-        ③ 问「是否 AI 自主设计」（A/B/C）—— 即"前期三大问题"的后两个
 
-    随后：
-        第 2 步 → 强需求 / 弱需求（题数区间 10~50 / 5~10）
-        第 3 步 → 走工程分析（engineering_analysis_step），AI 按需提问
-        第二步（原第一步）→ 多子代理并行建零件（数量由总计子代理决定）
+def _sw_stopped():
+    # 仅在显式隔离前检查。探测异常或列表无法解析时不移动任何文件。
+    import subprocess
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "tasklist.exe")
+    try:
+        rows = subprocess.check_output([exe, "/FO", "CSV", "/NH"], timeout=8).lower().splitlines()
+        return any(row.startswith(b'"') for row in rows) and not any(b'sldworks.exe' in row for row in rows)
+    except (OSError, subprocess.SubprocessError):
+        return False
 
-    ⚠️ 实测教训：只把题数校验接进 provide_context、却没改 init，
-       用户看到的『第一步』仍是"参数需求强度"，反馈"和之前一模一样"。
-       所以**第一步必须在 init 的返回值里**，不能只写文档。
 
-    ── 【C4 修复】对"进行中的任务"加保护，防止误调 init 把流程打回起点 ──
-    测试反馈原文：误调一次 init 把 step 打回起点，
-      导致问题被重复问、且再也回不到总装确认态（因为 confirm-assembly
-      要求 step==user_selected，而 step 已被改成提问态）→ 流程卡死。
-    修复策略：
-      · 若当前任务已走过 select（step 属于 user_selected/mechanics_done 等
-        "已推进"状态），或已有房间记录 → 判定为"进行中"。
-      · 此时【拒绝】init，除非显式传 --force（或调用方明确要重来）。
-      · 拒绝时返回当前状态与正确的前进方式，让调用方知道该调什么。
-    """
+def cmd_clean_sw_locks(apply=False):
+    import uuid
+    if apply:
+        denied = _require_root_session("clean-sw-locks")
+        if denied:
+            return denied
+    root = _default_delivery_root()
+    result = _scan_sw_lock_files(root)
+    result.update(delivery_root=root, dry_run=not apply, moved=[], errors=[])
+    if not apply or not result["ok"] or not result["files"]:
+        return result
+    if not _sw_stopped():
+        return dict(result, ok=False, gate="SW_RUNNING_OR_UNKNOWN", error="请确认 SolidWorks 已退出且可读取进程列表后重试。")
+    base = os.path.realpath(root)
+    for name in result["files"]:
+        path = os.path.join(base, name)
+        target = path + ".dsh-quarantine-" + uuid.uuid4().hex
+        try:
+            if os.path.realpath(path) != path or not os.path.isfile(path) or os.path.lexists(target):
+                raise OSError("锁文件已变化或隔离路径被占用")
+            os.rename(path, target)
+            result["moved"].append({"from": name, "to": os.path.relpath(target, base)})
+        except OSError as exc:
+            result["errors"].append({"file": name, "error": str(exc)})
+    result["ok"] = not result["errors"]
+    return result
+
+
+def _direct_entry(state):
+    mode = state["task_mode"]
+    wd = state["work_dir"]
+    return {"ok": True, "step": "direct_modeling", "task_mode": mode, "mode_name": MODE_NAMES[mode],
+            "task": state["task"], "task_id": state["task_id"], "work_dir": wd,
+            "parts_dir": os.path.join(wd, "parts"), "drawings_dir": os.path.join(wd, "drawings"),
+            "requires_subagent": False, "ready": True, **tool_plan(mode, state.get("simulation_enabled"))}
+
+
+def _direct_owner(state):
+    root = state.get(SEVEN_STAGE_ROOT_KEY)
+    return bool(root and root == _trusted_root_session_id() and root == (_current_session_id() or root))
+
+
+def cmd_init(task_desc, mode="2"):
+    """主会话按输入选择工具。旧调用默认保留模式 2 的 1.1 入口。"""
     _root_guard = _require_root_session("init")
     if _root_guard:
         return _root_guard
+    mode = str(mode)
+    if mode not in MODE_NAMES or not str(task_desc or "").strip():
+        return {"ok": False, "gate": "INVALID_TASK", "error": 'init "<任务>" [--mode 1|2|3]'}
+    direct = mode != "2"
+    if direct and (not _trusted_root_session_id() or _current_session_id() not in (None, _trusted_root_session_id())):
+        return {"ok": False, "gate": "ROOT_SESSION_REQUIRED", "error": "请从工程预设的主会话登记直接建模任务。"}
     state = load_state()
     _step_now = str(state.get("step") or "")
+    if _step_now == "direct_modeling" and "--force" not in sys.argv:
+        if _direct_owner(state) and state.get("task_mode") == mode and state.get("task") == task_desc:
+            return {**_direct_entry(state), "resumed": True}
+        return {"ok": False, "gate": "INIT_BLOCKED_IN_PROGRESS", "task_id": state.get("task_id"),
+                "message": "直接建模任务仍在进行。用 status 续跑，核对交付后用 finish-direct 收尾。"}
+    # 同一主会话重复 init 不得清除已收到的答复、批准或并行进度。
+    if (state.get("analysis_entry") == "direct" and state.get("task_id")
+            and state.get(SEVEN_STAGE_ROOT_KEY) and (direct or state[SEVEN_STAGE_ROOT_KEY] == _trusted_root_session_id())
+            and "--force" not in sys.argv):
+        if not direct and _step_now == "context_asked" and state.get("task") == task_desc:
+            entry = _analysis_start(state)
+            if entry["ok"] and _seven_stage_state():
+                entry["next_tool"]["action"] = "status"
+                entry["next_command"] = f'engineering_analysis_step(taskId="{state["task_id"]}", action="status")'
+                entry["message"] = "沿用当前任务，查询工程分析进度和待答问题。"
+            return {**entry, "resumed": True, "task": task_desc, "work_dir": state.get(WORKDIR_STATE_KEY)}
+        if _step_now in ("context_asked", "mechanics_done", "user_selected", "simulation_only"):
+            return {"ok": False, "gate": "INIT_BLOCKED_IN_PROGRESS", "step": _step_now,
+                    "task_id": state["task_id"], "message": "任务正在进行，请用 workflow_gate.py gate-summary 查看下一步。"}
     # ── 【僵尸门禁修复】区分"真进行中"与"僵尸残留" ────────────────────────
     # 测试反馈：init 被 INIT_BLOCKED_IN_PROGRESS 挡住，但 rooms 为空、零产出，
     #   卡在"既不能续跑也不能重开"。
@@ -3531,8 +3447,8 @@ def cmd_init(task_desc):
         _prev_finished = False
 
     # 只有"推进态 + 有真实进度痕迹"才算进行中；纯僵尸不算
-    _in_progress = (_step_advanced and (_has_choice or _has_asm or bool(_ms_rooms))) \
-                   and not _zombie
+    _in_progress = (_step_advanced and (_has_choice or _has_asm or bool(_ms_rooms)
+                                        or state.get("analysis_entry") == "direct")) and not _zombie
     _force = _force_now
 
     # ── 【2026-10-29 G01 修复】僵尸房间自动清理，不再拒绝 init ──────────
@@ -3597,7 +3513,7 @@ def cmd_init(task_desc):
             "alive_subagents": _alive_detail,
             "error": ("检测到【进行中的任务】，已拒绝 init 以免把流程打回起点。"),
             "message": ("当前 step=%s，任务已在推进中（有活动房间与子代理）。"
-                        "init 会重置 step 为 depth_asked，导致重复提问且无法回到总装确认态。"
+                        "init 会重置当前工程进度，导致重复提问且无法回到总装确认态。"
                         % _step_now),
             "hint": ("· 想继续原任务 → 调 workflow_gate.py status 查看进度，"
                      "或 workflow_gate.py select 继续下一波；"
@@ -3755,14 +3671,17 @@ def cmd_init(task_desc):
     except Exception as _e:
         state["load_case_stale_archived"] = {"ok": False, "error": repr(_e)}
 
-    state["step"] = "mode_confirm_asked"
+    state.update(task_mode=mode, mode_name=MODE_NAMES[mode], simulation_enabled=simulation_by_mode()[mode],
+                 step="direct_modeling" if direct else "context_asked")
+    for key in ("mode_confirmed_at", "mode_confirm_answer", "mode2_confirmed", "depth_answer",
+                "seven_stage_blocked", "mode2_flow", "subagent_config", "question_budget_warning",
+                "design_domain_override", "monitor_plan", "deliverables", "simulation_result", "max_subagents",
+                "analysis_entry", "analysis_engine", "analysis_ready_ts"):
+        state.pop(key, None)
     state["task"] = task_desc
     state["created_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    # ══ 【2026-12-10 · 专家卡】新任务一律固定分析引擎 ══════════════════
-    # 用户要求：「给每个新任务固定分析引擎」。这里由**服务端配置**决定，
-    # 不是模型参数，也不接受命令行覆盖 —— 否则模型可以自己"退回旧引擎"。
-    # 旧任务（升级前建立）按它们已记录的引擎收尾，新任务一律 seven_v03。
-    state["analysis_engine"] = ANALYSIS_ENGINE
+    if not direct:
+        state.update(analysis_entry="direct", analysis_engine=ANALYSIS_ENGINE)
     state.pop("engine_override", None)
     _root_sid = _ensure_seven_stage_root(state)
     if not _root_sid:
@@ -3779,8 +3698,10 @@ def cmd_init(task_desc):
     #   select 校验"这些阶段时间戳都存在且不早于 session_started_ts"，
     #   从而拒绝"只靠残留状态推进"的调用。
     state["session_started_ts"] = time.time()
-    state["depth_asked_ts"] = None
-    state["context_asked_ts"] = None
+    if not direct:
+        state["analysis_ready_ts"] = state["session_started_ts"]
+    state.pop("depth_asked_ts", None)
+    state.pop("context_asked_ts", None)
     state["mechanics_done_ts"] = None
     # ══ 【BUG-12/五修复 · 现场 2026-11-29 / 2026-12-01】载荷字段必须整组清空 ══
     # 现场：分析全部跑完，但 gate_load_case.json 始终没有落盘，
@@ -3812,17 +3733,23 @@ def cmd_init(task_desc):
     state["context"] = None
     state["user_choice"] = None
     state["choice_detail"] = None
-    state["parallel_mode"] = None
+    state["parallel_mode"] = None if direct else "parallel"
+    if not direct and _m2 is not None:
+        state["max_subagents"] = _m2.parallel_room_limit()
+    state.pop("prefill_parallel", None)
+    state.pop("prefill_choice", None)
     # ── 【观察点1/5 修复】为新任务创建隔离的交付目录 ─────────────────────
     # 原缺陷：新旧任务共用同一交付目录 → 同名零件直接覆盖上一轮成果且无提示。
     _wd_info = prepare_task_workdir(task_desc, state)
-    if _wd_info.get("ok"):
-        state["task_id"] = _wd_info.get("task_id")
-        state[WORKDIR_STATE_KEY] = _wd_info.get("work_dir")
+    if not _wd_info.get("ok") or not _wd_info.get("task_id"):
+        return {"ok": False, "gate": "TASK_DIRECTORY_REQUIRED",
+                "error": _wd_info.get("error") or "本轮任务目录创建失败。"}
+    state["task_id"] = _wd_info["task_id"]
+    state[WORKDIR_STATE_KEY] = _wd_info.get("work_dir")
     state["assembly_confirmed"] = False
     state["assembly_inputs"] = None
     state["finished_at"] = None
-    state["param_depth"] = None
+    state.pop("param_depth", None)
     # ══ 【BUG-12 修复】上一局的房间草案 / 编制不得带进新任务 ═══════════════
     # 现场：新任务 init 后 roomProposal 仍是上一轮的 7 房间（总装验证/工程图
     #   因 parts 为空被 DUPLICATE_OR_EMPTY_ROOM_OWNERSHIP 拒）—— 说明草案
@@ -3851,7 +3778,8 @@ def cmd_init(task_desc):
                 _v["archived_reason"] = "属于上一轮任务 %s，新任务开始自动归档" % _rt
                 _archived.append(_n)
         if _tid_new:
-            _ms["task_id"] = _tid_new
+            _ms.update(task_id=_tid_new, mode=mode, mode_name=MODE_NAMES[mode],
+                       declared_at=state["session_started_ts"], parallel_mode=state["parallel_mode"])
         _mg_init.save_state(_ms)
         if _archived:
             state["mode_state_stale_rooms_archived"] = _archived
@@ -3866,26 +3794,10 @@ def cmd_init(task_desc):
             os.remove(_mk)
     except Exception:
         pass
-    return {"ok": True, "step": "mode_confirm_asked", "task": task_desc,
-            "analysis_engine": state.get("analysis_engine"),
-            "seven_stage_root_session_id": state.get(SEVEN_STAGE_ROOT_KEY),
-            "seven_stage_blocked": state.get("seven_stage_blocked"),
-            # ── 【模式二新流程 · 第一步】确认模式 + 并行策略 + 是否 AI 自主 ──
-            # 这是"流程重排"的落点：init 直接给出**新的第一步**，
-            # 而不是旧的"第 0 题参数需求强度"（那已后移到第 2 步）。
-            "first_step": "mode_confirm",
-            "message": _mode_confirm_message(task_desc, state),
-            "flow_order": [
-                "1. 确认模式（模式二）+ 并行策略 D/E + 是否 AI 自主 A/B/C  ← 本次",
-                # 【BUG-2 修复 · 2026-11-28】这里原先还写着「题数区间：强 10~50、弱 5~10」，
-                #   而题数配额早在分析引擎换代时就删掉了（见下面 provide_context 返回的
-                #   question_budget.note：「分析引擎不设题数配额」）。两处自相矛盾，
-                #   会让模型以为仍有 10~50 的硬约束，凭空凑题或不敢提问。
-                "2. 强需求/弱需求（决定设计范围详略；工程分析不设题数配额）",
-                "3. 按实际条件缺口提问",
-                "4. 多子代理并行建零件（数量由工程分析结论决定）",
-                "5. 总装与验证 → 出图",
-            ],
+    if direct:
+        return {**_direct_entry(state), "scripts_dir": _wd_info["scripts_dir"],
+                **_init_sw_lock_report(_wd_info["delivery_root"], state["work_dir"])}
+    return {**_analysis_start(state), "task": task_desc,
             # ── 【残留检测】把"开始前清掉了什么"透明地报给用户 ──────────
             # ★ 新任务开始前【强制清空】旧凭证的结果（用户要求：每局凭证必须干净）
             "legacy_state_purged": state.get("legacy_state_purged"),
@@ -3952,7 +3864,7 @@ def cmd_init(task_desc):
                     _pre_reset_snapshot.get("subagents"),
                     _pre_reset_snapshot.get("has_lock_owner")))
                 if _need_reset else
-                "无上一轮残留，未改动 mode_state（本次 init 零副作用）"),
+                "无上一轮残留，已启用并行调度。"),
             # ── 【BUG-观察-5 修复】init 也给出跨文件一致性结论 ────────────
             #   报告曾以为 init 返回里有 sync 字段，实际【没有】（只有
             #   mode_state_reset / mode_state_snapshot_before_reset）。
@@ -3961,16 +3873,7 @@ def cmd_init(task_desc):
             # ── 【2026-12-26 · BUG-05 修复】交付根下 SolidWorks 临时锁文件 ~$* 提示 ──
             #   只提示、不删除（锁文件可能属于仍存活的 SW 实例）。旧残留检测只查
             #   房间/子代理，导致残留 14 个 ~$*.SLDPRT 时仍报“未检出残留”。
-            "sw_lock_files": (_sw_locks := (
-                _scan_sw_lock_files(_wd_info.get("delivery_root") or _default_delivery_root())
-                if _wd_info.get("ok") else {"ok": True, "count": 0, "files": []})),
-            "sw_locks_note": (
-                ("⚠️ 交付根目录检出 %d 个 SolidWorks 临时锁文件（~$*），可能导致后续保存失败或"
-                 "误报“文件被占用”：%s（仅提示，未删除；请确认无 SolidWorks 占用后手动清理）"
-                 % (_sw_locks.get("count", 0),
-                    "、".join((_sw_locks.get("files") or [])[:8])
-                    + (" 等" if _sw_locks.get("count", 0) > 8 else "")))
-                if _sw_locks.get("count", 0) > 0 else None),
+            **_init_sw_lock_report(_wd_info.get("delivery_root") or _default_delivery_root(), _wd_info.get("work_dir")),
             "residue_note": (
                 ("⚠️ 开始前残留检测失败（%s）—— 未能确认是否存在上一轮残留，"
                  "请检查 mode_gate.py residue-check 是否可用。"
@@ -3985,292 +3888,64 @@ def cmd_init(task_desc):
                 ("开始前残留检测通过：未检出上一轮子对话/任务残留。"
                  if _residue is not None else
                  "开始前残留检测未执行（mode_gate 不可用，已跳过）。")),
-            # 【BUG-1 修复 · 2026-11-28】这里原先写的是「请先把第 0 题（参数需求强度）问给用户」，
-            #   与同一份返回里的 message「第 1 步 / 共 3 步：模式与策略」直接矛盾 ——
-            #   按 next_command 字面执行会跳过模式确认两问、先问参数强度，流程错乱。
-            #   参数需求强度是【第 2 步】（见 depth_asked），第 1 步就是把模式确认两问的
-            #   答案回填给 provide_context。
-            "next_command": ("请先把上面【模式确认】的两项固定问题（① 并行策略 D/E、"
-                             "② 搭建方式 A/B/C）问给用户；拿到答案后调用：\n"
-                             "  python \"<工程模式根目录>\\tools\\workflow_gate.py\" "
-                             "provide_context \"<两项答案原文>\"\n"
-                             "⚠️ 第一个 provide_context 回填的是【模式与策略】，"
-                             "不是参数需求强度（那是第 2 步）。\n"
-                             "⚠️ 本环境没有 workflow-gate-* 这类 DSH 工具，"
-                             "真实入口就是上面这条命令行（BUG-03）。")}
+            }
 
-def _choice_qs_fallback():
-    """choice_contract 不可用时的兜底题面（与固定两问保持一致）。"""
-    return [
-        {"id": "build_mode", "question": "请选择搭建方式（A/B/C）",
-         "options": [{"label": "A"}, {"label": "B"}, {"label": "C"}]},
-        {"id": "parallel_mode", "question": "请选择并行策略（D/E）",
-         "options": [{"label": "D"}, {"label": "E"}]},
-    ]
+
+def _analysis_start(state):
+    """初始化只登记分析入口。工程问题和真人答复由宿主管理。"""
+    state_dir = os.environ.get("DSH_SEVEN_STAGE_STATE_DIR")
+    task_id = state.get("task_id")
+    blocked = state.get("seven_stage_blocked")
+    if not task_id:
+        blocked = "TASK_ID_REQUIRED: 未能建立任务目录。"
+    elif not state.get(SEVEN_STAGE_ROOT_KEY):
+        blocked = "SEVEN_STAGE_ROOT_SESSION_MISSING: 请从工程预设的真实主会话启动。"
+    elif state_dir and not os.path.isabs(state_dir):
+        blocked = "DSH_SEVEN_STAGE_STATE_DIR 需要使用绝对路径。"
+    call = {"name": "engineering_analysis_step", "taskId": task_id, "action": "start"}
+    return {
+        "ok": not blocked, "task_id": task_id, "step": "context_asked",
+        "task_mode": "2", "mode_name": MODE_NAMES["2"], **tool_plan("2", state.get("simulation_enabled")),
+        "analysis_entry": "direct", "first_step": "1.1", "analysis_engine": ANALYSIS_ENGINE,
+        "seven_stage_root_session_id": state.get(SEVEN_STAGE_ROOT_KEY),
+        "seven_stage_blocked": blocked, "next_tool": None if blocked else call,
+        "next_command": blocked or f'engineering_analysis_step(taskId="{task_id}", action="start")',
+        "message": blocked or (
+            "直接进入工程分析 1.1，主对话立即调用 next_tool。按任务原文确认用途、工况、约束和验收。"
+            "仅在 status.question 出现时原样提问，用 capture 接收真人回执。"
+            "2.5 签核后并行执行独立题。人工批准后用 mode2_flow.py register-design 登记编制，"
+            "再用 workflow_gate.py provide_context 一次提交已确认工况，完成载荷复核后直接无参 select。"),
+        "flow_order": ["1.1 工程分析与需求基线", "2.1–2.5 选卡与审核", "3.x 并行求解",
+                       "4.1–4.2 独立复核与人工批准", "登记编制、载荷复核和并行建模"],
+    }
 
 
 def cmd_provide_context(context_text):
-    """【问题2 修复】两段式状态机。
-
-    第一段：step=depth_asked，收到的是对【第 0 题】的回答
-        → 判定 depth（full/lite）→ step=context_asked → 返回第二段问题
-    第二段：step=context_asked，收到的是对【第二段全部问题】的回答
-        → 力学估算 → step=mechanics_done → 返回 A/B/C + D/E 选项
-
-    ── 【观察点 5 修复】`context_text` 支持的【回答格式】────────────────
-    必须【原样透传】用户/主对话给出的回答原文（不要自己改写、概括或翻译），
-    因为解析依赖用户写下的数字与关键词。按题号识别，以下格式均受支持：
-
-      ✅ 逐题一行（推荐，最稳）：
-           1. 轴承支架
-           2. 你决定
-           3. 10kg
-      ✅ 自然语言分段 / 带编号的连续文本：
-           "不强：先出大致结构即可 1.轴承支架;2.你决定;3.10kg;4.静态保持;5.无"
-      ✅ Markdown 列表（`- 10kg`）或有序列表（`1. 10kg`）
-      ✅ JSON 对象（`{"3": "10kg"}`）—— 键为题号
-
-      ⚠️ 解析是"按题号/关键词"的宽松匹配，因此：
-        · Markdown 表格（`| 3 | 10kg |`）**不保证**正确解析；
-        · 多行自由文本若没有题号，可能被当成同一题的答案；
-        · 数字请与单位一起写（`10kg` / `100N`），否则会被当成无载荷信息。
-
-    载荷数值只认用户明确写出的量（`100N` / `10kg` / `0.1kN`）；
-      "冲击/动态"这类关键词**只决定动载系数**，不会放大用户给的额定值。
-    """
-    _root_guard = _require_root_session("provide_context")
-    if _root_guard:
-        return _root_guard
+    """接收已确认工况，计算载荷并写入本任务的工况文件。"""
+    denied = _require_root_session("provide_context")
+    if denied:
+        return denied
     state = load_state()
     step = state.get("step")
+    if step == "direct_modeling":
+        return {**_direct_entry(state), "ok": False, "gate": "DIRECT_MODELING"}
     nl = chr(10)
-
-    # ── 第 1 段（模式二新流程的第一步）：收模式确认 + 并行策略 + 是否 AI 自主 ──
-    # 用户要求的第一步：确认模式 → 问并行/串行 → 问是否 AI 自主。
-    # 收到回答后，再进入第 2 步（强/弱需求），因此这里只做"记录 + 追问"。
-    if step == "mode_confirm_asked":
-        _choice_pre, _parallel_pre = _extract_choice_parallel(context_text)
-        state["mode_confirmed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        state["mode_confirm_answer"] = context_text or ""
-        state["mode2_confirmed"] = True
-        if _choice_pre:
-            state["prefill_choice"] = _choice_pre
-        if _parallel_pre:
-            state["prefill_parallel"] = _parallel_pre
-        # 第 1 步的提问时刻 → 满足 select 的 FL-02 时序校验（depth_asked_ts）
-        state["depth_asked_ts"] = time.time()
-        state["step"] = "depth_asked"
+    if step in ("mode_confirm_asked", "depth_asked"):
+        # 升级前尚停在旧入口的会话直接交回 1.1，不把旧输入当作工况或用户授权。
+        for key in ("prefill_parallel", "prefill_choice", "param_depth", "depth_answer",
+                    "depth_asked_ts", "context_asked_ts", "mode_confirm_answer"):
+            state.pop(key, None)
+        state.update(step="context_asked", analysis_entry="direct", analysis_ready_ts=time.time(),
+                     parallel_mode="parallel", user_choice=None, choice_detail=None)
         save_state(state)
-        return {
-            "ok": True,
-            "step": "depth_asked",
-            "mode_confirmed": True,
-            "parsed": {"choice": _choice_pre, "parallel": _parallel_pre},
-            "message": _ask_depth_question(state.get("task")),
-            "next_command": ("请把上面的【参数需求强度】问给用户；用户回答后再次调用：\n"
-                             "  python \"<工程模式根目录>\\tools\\workflow_gate.py\" "
-                             "provide_context \"<强需求/弱需求的回答原文>\"\n"
-                             "⚠️ 是命令行脚本，不是 DSH 工具（BUG-03）。"),
-            "note": ("已确认模式二。解析到的预选项："
-                     "搭建方式=%s、并行策略=%s（若未解析出，select 时再显式给出即可）。"
-                     % (_choice_pre or "未识别", _parallel_pre or "未识别")),
-        }
-
-    # ── 第 2 段：判定参数需求深度，给出题数预算 + 按需提问指引 ──────────
-    if step == "depth_asked":
-        # ── 【问题1 修复】第0题由模型用系统问题问；此处据其回答定深度 ──
-        depth = resolve_depth(context_text)
-        state["param_depth"] = depth
-        state["depth_answer"] = context_text
-        # 用第0题答案一并参与力学估算的关键词匹配（"大型/重型"等可能写在这里）
-        state["context"] = context_text or ""
-        state["step"] = "context_asked"
-        # 【FL-02】记录"第二段提问已推进"的时刻（供 select 时序校验）
-        state["depth_asked_ts"] = time.time()
-        state["context_asked_ts"] = time.time()
-        save_state(state)
-        total = 0
-        # ── ★【已移除 · 流程重排】────────────────────────────────────────
-        # 原代码在此处产 `_fixed_qs`（A/B/C 搭建方式 + D/E 并行策略），
-        # 与 init 的 `_mode_confirm_message` **重复** → 用户被问了两遍
-        #   （实测反馈："A，B，C，D，E这俩个问题合集问了俩次，疑似是旧问题
-        #     没有删完"）。A/B/C + D/E 现在是【第 1 步 init 的职责】，
-        # 本段（第 3 步）不得再输出它们。故删除该行，保留说明以防回归。
-        #   _fixed_qs = _cc.questions_payload() if _cc is not None else _choice_qs_fallback()
-
-        # ══ 【模式二新流程】把"题数"从写死的份数改为【区间 + 按需提问】══════
-        # 用户口径：
-        #   「强需求的18题限制取消，但是最少不能少于10但是可以等于10，
-        #     不能超过50题；弱需求取消5题，但不能少于5题或者可以等于5题，
-        #     但不能超过10题。所有的问题都要交给AI自己分析。」
-        #
-        # 因此：
-        # ══ 【2026-12-10 · 专家卡】不再有题数配额 ══════════════════════
-        # 旧实现这里调 mode2_flow.set_depth 登记"强 10~50 / 弱 5~10"的题数区间，
-        # 并要求每题挂到某个阶段上。专家卡把真人澄清
-        # （question → capture → interpret）整体交给了宿主插件：
-        #   · 何时问，由插件登记的**明确决策缺口**决定，不看配额；
-        #   · 原话必须来自宿主消息（模型自己写的文本无法冒充真人原话）；
-        #   · 答完后由总计子代理 interpret 分类并回退到受影响的最早小步。
-        # 因此这里只保留"设计范围（详细/精简）"的选择，题数校验整段删除。
-        _m2mod, _m2err = _m2_require()
-        _budget = None
-        if _m2mod is not None:
-            _budget = {
-                "engine": ANALYSIS_ENGINE,
-                "label": ("详细设计范围（强需求）" if depth == "full"
-                          else "精简设计范围（弱需求）"),
-                "asked": None, "min": None, "max": None,
-                "note": ("工程分析不设题数配额：真人澄清由插件的 "
-                         "question → capture → interpret 三段接管，"
-                         "以插件登记的明确决策缺口为准。"),
-            }
-
-        # ══ 【BUG-8 修复】环境体检前置到"开工之前" ═════════════════════════════
-        # 现场：用户/模型一路顺畅走到 attach → launch → bind → frame，
-        #   才在 search 那一步撞墙，前面全部白做。
-        # 分析真正的硬性环境依赖现在只剩两条（联网 key 依赖已随 BUG-1 移除，
-        #   搜索改由插件发工单、真实主对话用宿主 web_search 执行）：
-        #     ① 分析状态目录（DSH_SEVEN_STAGE_STATE_DIR 或 <workflow 目录>/seven_stage）
-        #     ② 插件已加载（内嵌在 engineering preset 里，无需单独配置）
-        # 这里的体检是【只读探测 + 显式披露】，不阻断流程（避免误报把新用户卡死），
-        # 但只要有问题，就在 message 最前面打 ⚠️ 大标题并给出修法。
-        _env_checks = []
-        _sd_env = os.environ.get("DSH_SEVEN_STAGE_STATE_DIR") or ""
-        if _sd_env and not os.path.isabs(_sd_env):
-            _env_checks.append({
-                "id": "seven_stage_state_dir_not_absolute",
-                "level": "error",
-                "detail": "DSH_SEVEN_STAGE_STATE_DIR 不是绝对路径：%r" % _sd_env,
-                "fix": "改成绝对路径，例如 C:\\Users\\<你>\\.dsh\\.agent-presets\\engineering\\tools\\seven_stage",
-            })
-        else:
-            try:
-                # 直接复用 Python 闸门的解析函数 —— 保证体检读的和 attach 写的是同一口径，
-                # 不能另起一套推导（那正是"Node 写 A 目录、Python 读 B 目录"的老坑）。
-                # 延迟导入：workflow_gate 顶层不依赖 expert_stage_gate，避免循环引用。
-                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-                import expert_stage_gate as _ssg
-                _sd_probe, _sd_src = _ssg.state_dir_for(None)
-            except Exception as _e:
-                _sd_probe, _sd_src = None, "probe_failed:%r" % (_e,)
-            if _sd_probe and not os.path.isdir(os.path.dirname(_sd_probe)):
-                _env_checks.append({
-                    "id": "seven_stage_state_dir_missing",
-                    "level": "warn",
-                    "detail": "分析状态目录的父目录不存在（首次运行会自动创建）：%s"
-                              % os.path.dirname(_sd_probe),
-                    "fix": "正常可忽略；若 start 报 STATE_DIR 相关错误，检查 DSH_SEVEN_STAGE_STATE_DIR。",
-                })
-        # 载荷工况文件：分析角色要靠它拿额定载荷/材料/安全系数（插件会注入任务包）
-        _lc_probe = state.get("load_case_file")
-        if _lc_probe and not os.path.exists(_lc_probe):
-            _env_checks.append({
-                "id": "load_case_missing",
-                "level": "warn",
-                "detail": "载荷工况文件不存在：%s" % _lc_probe,
-                "fix": "力学估算那一步（provide_context 第 3 次）会重新落盘；若仍缺失，"
-                       "分析角色会拿到 loadCase=null，届时需人工补载荷。",
-            })
-        return {
-            "ok": True,
-            "step": "context_asked",
-            "env_check": {
-                "ok": not any(x["level"] == "error" for x in _env_checks),
-                "checked": ["seven_stage_state_dir", "plugin_loaded", "load_case_file"],
-                "issues": _env_checks,
-                "note": ("联网不再需要任何 key：分析阶段只读手册索引，"
-                         "需要外部事实时由主对话用宿主内置 web_search 执行。"),
-            },
-            "param_depth": depth,
-            "param_depth_label": "强需求(全量)" if depth == "full" else "不强(精简)",
-            "question_count": total,
-            # ── 【2026-12-10 · 专家卡】不再有题数配额 ───────────────────────
-            # 旧字段 question_budget / budget_enforced_by / budget_error 保留键名，
-            # 但内容改为专家卡语义（engine + 澄清链路），且**不再有 min/max**。
-            "question_budget": _budget,
-            "budget_enforced_by": None,     # 十阶段的题数校验已删除
-            "budget_error": _m2err,
-            "analysis_engine": ANALYSIS_ENGINE,
-            "mandatory_contract": {
-                "enforced": bool(_cc is not None),
-                "stage": "context",
-                "mode": "on_demand",
-                "required_questions": None,   # 工程分析没有固定题数
-                "clarify_contract": ("status.question → ask_user_question → capture"),
-                "must_use": "ask_user_question",
-                "rule": (
-                    "工程分析不设题数区间：真人澄清由插件按【工程输入与审核节点】触发。"
-                    "插件把问题写进 status.question，真实主对话用 ask_user_question "
-                    "原样问用户，再用 action=capture 回填【宿主答复的消息 ID】。"
-                    "禁止用正文文字代替提问，禁止模型自己编写「用户答复」。"
-                    "★ 现场输入变化时用 action=revise：受影响的任务及其下游结果、"
-                    "人工批准全部作废，已登记的建模编制也随之失效，必须重新 register-design。"),
-            },
-            # ── 【2026-12-10 · 只保留专家卡一条路径】────────────────────────
-            # 现场：这里原来按"有没有配卡库"分叉，同时给出七阶段与专家卡两条路径，
-            #   模型两边都试、用户看到两条互相矛盾的下一步。
-            # 现在只有一条：专家卡（engineering_analysis_step）。七阶段代码已删除。
-            "message": nl.join([
-                "已识别设计范围: 【%s】（分析不设题数配额，澄清按决策缺口触发）"
-                % ("详细" if depth == "full" else "精简"),
-                "",
-                "─" * 62,
-                "【模式二 · 第 3 步：工程分析与建模编制】",
-                "─" * 62,
-                "",
-                "★ 主对话通过宿主工具 engineering_analysis_step 接入工程分析。",
-                "",
-                "  1) action=start 开工。可传 requirementMessageId 和 depth；",
-                "     消息 ID 省略时采集最近一条真人原文。2.1 总控按需求召回专家卡，只澄清影响选卡的范围和工况。",
-                "  2) status.question 出现时，展示待确认的基线或本版复核结论，原样调用 ask_user_question，",
-                "     再用 action=capture 回填【宿主答复的消息 ID】；",
-                "  3) 总控按选定专家卡编排任务，AI 计算设计值，不向用户索要设计参数。设计完成后交系统工程师独立复核。",
-                "     复核退回时用 action=retry_cards，dataJson.cardIds 列出退回的问题编号。",
-                "  4) 真人批准之后，在【真实根会话】执行：",
-                "       python \"<工程模式根目录>\\tools\\mode2_flow.py\" register-design",
-                "",
-                "查看进度：python workflow_gate.py seven-status",
-                "查看凭证：python mode2_flow.py recheck-design",
-            ]),
-            "question_budget": _budget,
-            "next_command": (
-                "人工批准工程分析版本后，用 mode2_flow.py register-design 登记建模编制，"
-                "再用 workflow_gate.py provide_context 提交用户已确认的工况。"),
-            # ── 把下一步（力学估算 + select 前置）也一并交代清楚 ────────────
-            "next_after_mechanics": (
-                "力学估算通过后，**第一步改为确认模式 + 固定两问（并行/单行、是否AI自主）**；"
-                "在 select 之前必须已完成：工程分析 approved + 真实根会话执行过 "
-                "mode2_flow.py register-design（房间草案来自 roomProposal）。"),
-        }
-
-    # ── 第二段：收齐背景信息，做力学估算 ─────────────────────────────
+        return _analysis_start(state)
     if step != "context_asked":
-        return {"ok": False, "error": "请先调用 init 命令！（当前 step=%s）" % step}
-    # ══ 【BUG-7 修复】进入 mechanics_done 之前，必须确认"按需提问"真的走过 ═══
-    # 现场：用户照文档只调两次 provide_context，第三次就直接拿到了力学估算 +
-    #   A/B/C 选项 —— 而"按需提问"（强 10~50 / 弱 5~10）根本没发生：
-    #   题数在 FunctionalDecomposition 阶段被一次性登记后就算"已回答"，
-    #   于是"已回答"状态不真实，门禁也没拦住。
-    # 处理：这里做一次【软校验】——
-    #   · 若 mode2_flow 的题数不达标（低于区间下限），不阻断（否则首次用会卡死），
-    #     但把 warn 字段与"必须先按需提问"的说明一并回传，让主对话看见；
-    #   · 若已达到区间，正常放行。
-    # 这样既保留了"不因门禁细节卡死新用户"，又把"跳过按需提问"这件事显式化，
-    # 避免"以为问了 10 题、实际只问了 1 题"的错觉。
-    # ══ 【2026-12-10 · 专家卡】题数校验整体删除 ══════════════════════════
-    # 旧实现这里用 mode2_flow.question_report 比对"强 ≥10 / 弱 ≥5"的下界，
-    # 没达标就挂一条 question_budget_warning。专家卡没有题数概念
-    # （真人澄清按决策缺口触发），这条校验已不再有意义，改为只回传
-    # 插件的真实进展，供上游判断"分析到哪一步"。
+        return {"ok": False, "error": "请先初始化工程分析，当前 step=%s" % step}
     _budget_warn = None
     _seven_progress = _seven_stage_state() or None
     if _seven_progress and _seven_progress.get("read_error"):
-        _budget_warn = ("工程分析状态读取失败（%s）—— 无法确认分析进度，"
-                        "请检查 DSH_SEVEN_STAGE_STATE_DIR。"
-                        % _seven_progress.get("read_error"))
-    # 第0题答案 + 第二段答案拼在一起，保证力学估算能看到全部关键词
-    merged = ((state.get("depth_answer") or "") + " " + (context_text or "")).strip()
+        _budget_warn = "工程分析状态读取失败，无法确认分析进度。请检查 DSH_SEVEN_STAGE_STATE_DIR。"
+    merged = (context_text or "").strip()
     state["context"] = merged
     state["mechanics_result"] = estimate_mechanics(state["task"], merged)
     # ══ 【BUG-09 修复】设计域支持显式人工覆盖 ═══════════════════════════════
@@ -4303,9 +3978,8 @@ def cmd_provide_context(context_text):
         state["question_budget_warning"] = _budget_warn
     save_state(state)
     m = state["mechanics_result"]
-    depth = state.get("param_depth")
     msg = nl.join([
-        "力学估算完成（参数需求: %s）:" % ("强需求" if depth == "full" else "不强/精简"),
+        "力学估算完成",
         "  额定载荷: %s N   （来源: %s）"
         % (m.get("nominal_load_n"), m.get("load_source")),
         "  动载系数: ×%.1f（负载性质: %s） → 设计等效载荷: %s N"
@@ -4314,12 +3988,7 @@ def cmd_provide_context(context_text):
         "  安全系数: %.1f   材料: %s" % (m["safety_factor"], m["material_recommend"]),
         "  设计寿命: %.0f 年   动作频次: %.0f 次/年"
         % (m.get("design_life_years") or 0, m.get("cycles_per_year") or 0),
-        "",
-        "请选择搭建方式 A/B/C 和并行策略 D/E：",
-        "  A = 完全自主搭建    B = 部分自主（关键节点询问）    C = 步步确认（逐零件确认）",
-        "  D = 部分小屋并行（按波次分批启动）",
-        "  E = 单小屋串联（一次一个房间，完成后开下一个）",
-        "输入示例：C, D",
+        "登记编制并核对载荷后，运行 " + _GATE_CMD + " select 按依赖并行建模。",
     ])
     # ── 【BUG-07】口径一致性声明：让调用方明确知道"用哪个数" ────────────
     if _lc.get("ok"):
@@ -4336,15 +4005,8 @@ def cmd_provide_context(context_text):
     else:
         msg += nl + nl + "⚠️ 载荷工况落盘失败: %s（请手工确保 physics 使用额定载荷 %s N）" % (
             _lc.get("error"), m.get("nominal_load_n"))
-    # ── 【BUG-7】把"按需提问未达标"显式写进回传正文，不能只藏在 state 里 ──
     if _budget_warn:
-        msg += nl + nl + nl.join([
-            "⚠️【按需提问未达标 · 已放行但需补】",
-            "  %s" % _budget_warn,
-            "  正确时序：mode2_flow.py begin-stage <阶段> → 分析到缺信息时 ask "
-            "→ 用户回答 → answer-question。",
-            "  跳过 ask 直接 provide_context 会被记为『虚假已回答』。",
-        ])
+        msg += nl + nl + _budget_warn + " 请用 workflow_gate.py seven-status 核对进度。"
     # ── 【BUG-01 修复】粗估必须显著提示，避免把估算值当用户给定值 ────────
     if m.get("load_is_estimate"):
         msg += nl + nl + nl.join([
@@ -4353,43 +4015,14 @@ def cmd_provide_context(context_text):
             % m.get("nominal_load_n"),
             "  请务必向用户确认实际载荷，再以确认值重算（否则强度校核基准不可信）。",
         ])
-    if depth != "full":
-        msg += nl + nl + nl.join([
-            "提示：本次为【精简参数模式】，未问到的维度由门禁按任务描述取默认值，",
-            "      并会在每个零件的参数表中标注。若后续发现参数不够，可随时补充，",
-            "      C 模式（步步确认）下每个零件的参数表都会重新展示供你复核。",
-        ])
-    # ── ★【已移除 · 流程重排】────────────────────────────────────────────
-    # 原代码在此处再次产出 A/B/C + D/E（mandatory_questions）。
-    # 但流程重排后，这两问已是【第 1 步 init】的职责：
-    #     init → _mode_confirm_message() 已问 A/B/C + D/E
-    #     provide_context #1 → 收答案
-    #     provide_context #2 → 强/弱需求
-    #     provide_context #3 → 总计子代理 + 按需提问（本段）
-    # 若此处再问一遍，用户会被问【两次】——
-    #   实测反馈："A，B，C，D，E这俩个问题合集问了俩次，疑似是旧问题没有删完"。
-    # 因此不再输出 mandatory_questions；改为回传"已收集到的选择"，
-    # 供调用方核对（若第 1 步没解析出来，这里提示用 select 显式给出）。
-    _collected_choice = state.get("prefill_choice")
-    _collected_parallel = state.get("prefill_parallel")
     # ★ 把"载荷是否为估算值"落进 state —— select 会据此强制要求复核，
     #   否则模型嘴上说"复核"、实际照旧往下走（截图第 5 条实测违规）。
     state["load_is_estimate"] = bool(m.get("load_is_estimate"))
     state["load_confirmed_at"] = None
     save_state(state)
     return {"ok": True, "step": "mechanics_done", "task": state["task"],
-            "param_depth": depth, "mechanics": m,
-            # ── 【流程重排】A/B/C + D/E 已在第 1 步问过，此处只回传已收集值 ──
-            "choice_already_asked": True,
-            "collected_choice": _collected_choice,
-            "collected_parallel": _collected_parallel,
-            "choice_contract": {
-                "enforced": bool(_cc is not None),
-                "asked_at": "step1_mode_confirm",
-                "note": ("搭建方式 A/B/C 与并行策略 D/E 已在第 1 步（init）询问并收集；"
-                         "本步【不再重复提问】。若上一步未解析出，"
-                         "请在 select 时显式给出（如 select B,D）。"),
-            },
+            "mechanics": m,
+            "next_command": _GATE_CMD + " select",
             # 【BUG-07】把落盘路径与数值契约显式回传，便于自动化校验一致性
             "load_case_file": state.get("load_case_file"),
             "load_case_written": bool(_lc.get("ok")),
@@ -4434,6 +4067,55 @@ def _pre_finish_residue_guard():
     return True, {"checked": True, "alive": [], "count": 0}
 
 
+def cmd_finish_direct(unavailable=""):
+    """记录主会话已核对的交付物。文件检查只确认产物落盘。"""
+    import task_workspace as workspace
+    state = load_state()
+    mode = state.get("task_mode")
+    if mode not in ("1", "3") or state.get("step") != "direct_modeling":
+        return {"ok": False, "gate": "NOT_DIRECT_MODELING", "error": "仅进行中的直接建模任务可用 finish-direct。"}
+    if not _direct_owner(state) or _require_root_session("finish-direct"):
+        return {"ok": False, "gate": "ROOT_SESSION_REQUIRED", "error": "请由登记本任务的主会话收尾。"}
+    wd = Path(state["work_dir"]).resolve()
+    files = []
+    for folder, extensions in (("parts", workspace.PART_EXTS), ("drawings", workspace.DRAWING_EXTS)):
+        for path in (wd / folder).glob("*"):
+            if (path.suffix.lower() in extensions and not path.name.startswith("~$")
+                    and path.is_file() and path.resolve().parent == wd / folder and path.stat().st_size):
+                files.append(str(path))
+    native = (".sldprt", ".sldasm")
+    required = native if mode == "3" else native + (".dwg", ".dxf", ".slddrw")
+    if not any(path.lower().endswith(required) for path in files):
+        return {"ok": False, "gate": "DELIVERABLE_REQUIRED", "required": required,
+                "error": "请将本任务的可编辑模型存入 parts/ 或图纸存入 drawings/，核验后再收尾。"}
+    simulation = {"status": "disabled"}
+    if state.get("simulation_enabled"):
+        room_id, receipt = simulation_path(wd)
+        if os.path.isfile(receipt):
+            try:
+                simulation = json.loads(Path(receipt).read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                simulation = None
+            if (not isinstance(simulation, dict) or simulation.get("task_id") != state["task_id"]
+                    or simulation.get("room_id") != room_id or simulation.get("part_path") not in files
+                    or simulation.get("part_mtime_ns") != os.stat(simulation["part_path"]).st_mtime_ns):
+                return {"ok": False, "gate": "SIMULATION_RECORD_INVALID", "error": "本任务仿真记录无效，请核实。"}
+            if simulation.get("status") == "FAIL" or simulation.get("fatigue") == "FAIL":
+                return {"ok": False, "gate": "SIMULATION_FAILED", "simulation_result": simulation,
+                        "error": "校核未通过。保留报告，向用户说明失败项，未经确认不得修改原设计。"}
+        elif unavailable.strip():
+            simulation = {"status": "unavailable", "reason": unavailable.strip()}
+        else:
+            return {**_direct_entry(state), "ok": False, "gate": "SIMULATION_PENDING",
+                    "message": "已启用仿真，先按 simulation_instruction 执行。确实缺少必要条件时用 "
+                               'finish-direct --simulation-unavailable "<原因>" 记录未验证项，不得声称通过。'}
+    state["simulation_result"] = simulation
+    state["deliverables"] = sorted(files)
+    _mark_finished(state, 0, 0, state["mode_name"] + "已收尾")
+    return {"ok": True, "finished": True, "step": "finished", "deliverables": state["deliverables"],
+            "simulation_result": simulation}
+
+
 def _archive_finished(state, done_count, total, message, *, automatic=False):
     """房间自动收尾和根会话 select 走同一交付总闸。防线绕行不替代交付凭证。"""
     try:
@@ -4472,8 +4154,8 @@ def _archive_finished(state, done_count, total, message, *, automatic=False):
                     "",
                     "任务【不得】宣告完成。请先补齐：",
                     "  ① 材料：零件重新赋材并 save()（生成 .material.json 凭据）；",
-                    "  ② 物理：对每个建模房间跑 physics-optimize --room <房间>；",
-                    "  ③ 领域：对每个建模房间跑 physics-validate-domain --room <房间>；",
+                    "  ② 仿真开启时跑 physics-optimize --room <房间>；",
+                    "  ③ 领域：python physics_bridge.py validate-domain <域> --room <房间> --params-file <设计参数.json>；",
                     "然后用 mode_gate.py room-end 重新收尾各房间，再调 select。",
                     "",
                     "（确需放行：设 DSH_DEFENSE_BYPASS=1，会留痕到 reports/defense_bypass.json）",
@@ -4548,6 +4230,14 @@ def _archive_finished(state, done_count, total, message, *, automatic=False):
                     "mode_gate.py residue-check --clean 清理后再调 select。",
                 ]),
                 }
+    _mark_finished(state, done_count, total, message)
+    if automatic or simulation:
+        # room-end 不清理任务文件，仿真交付的 scripts/ 也必须保留。
+        return {"ok": True, "step": "finished", "finished": True, "message": message}
+    return _finish_room_delivery(state, done_count, total, message)
+
+
+def _mark_finished(state, done_count, total, message):
     state["step"] = "finished"
     state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     state["assembly_confirmed"] = False
@@ -4569,9 +4259,9 @@ def _archive_finished(state, done_count, total, message, *, automatic=False):
             }, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
-    if automatic or simulation:
-        # room-end 不清理任务文件，仿真交付的 scripts/ 也必须保留。
-        return {"ok": True, "step": "finished", "finished": True, "message": message}
+
+
+def _finish_room_delivery(state, done_count, total, message):
     # ══ 【2026-11-07 · 收尾清理】把中间产物与失败零件清掉，只留交付物 ══════
     # 用户要求（原文）：「让主对话最后收尾的时候，直接删去那些奇奇怪怪的文件
     #   和失败的建模文档」。
@@ -4706,6 +4396,7 @@ _BRIEF_KEEP_KEYS = (
     # 门禁结论 / 流程位置
     "ok", "step", "choice", "choice_label", "parallel_mode", "parallel_label",
     "subagent_strategy", "ready_to_build", "message", "conflict_warning",
+    "simulation_enabled", "simulation_instruction",
     # 房间调度（主对话真正要用的）
     "pending_rooms", "wave_rooms", "all_pending_rooms", "all_pending_count",
     "pending_rooms_note", "completed_count", "total_rooms", "wave", "wave_name",
@@ -4788,11 +4479,13 @@ def _select_brief(full):
     return out
 
 
-def cmd_select(choice, parallel=None, unknown=None, brief=False):
+def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
     _root_guard = _require_root_session("select")
     if _root_guard:
         return _root_guard
     state = load_state()
+    if state.get("step") == "direct_modeling":
+        return {**_direct_entry(state), "ok": False, "gate": "DIRECT_MODELING"}
     # ── 【FL-06 修复】无法识别的参数必须显式拒绝，不得静默忽略 ──────────────
     # 实测：`select C X`（多余参数）原本被静默丢弃并放行 —— 调用方以为自己的
     #   参数被采纳了，实际语义已被更改。这里 fail-closed 要求重新调用。
@@ -4802,8 +4495,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "gate": "INVALID_SELECT_ARGS",
             "unknown_args": list(unknown),
             "error": ("【FL-06】select 含无法识别的参数：%s。"
-                      "合法写法：select C,E / select C E / select \"C, E\" / "
-                      "select --choice C --parallel E（A/B/C 与 D/E 各一）。"
+                      "请直接调用 workflow_gate.py select。"
                       % "、".join(repr(str(x)) for x in unknown)),
             "message": "请修正参数后重新调用（不接受多余或拼错的参数）。",
         }
@@ -4846,20 +4538,14 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
 
     _pmode_val = _mode_of(state.get("parallel_mode", ""))
     # ── 【FL-02 修复】首次 select 必须校验"本次会话真的走过提问流程" ────────
-    # 实测缺陷：workflow_state.json 里【上一次正常流程的残留状态】
-    #   （step=mechanics_done）能让直接 `select C E` 返回 gate=True，
-    #   第0题与按需提问被整体绕过 —— 门禁形同虚设。
-    # 判据（只对"首次 select"生效，波次推进不受影响）：
-    #   step 必须是 mechanics_done，且本次会话的三个阶段时间戳
-    #   （depth_asked_ts / context_asked_ts / mechanics_done_ts）都存在，
-    #   且都不早于 session_started_ts。
-    #   缺时间戳 = 状态来自旧版本或被手工改写 → fail-closed 要求重走流程。
+    # 只核对实际发生的阶段。旧任务沿用原来的时序检查。
+    _direct = state.get("analysis_entry") == "direct"
     _is_first = (state.get("step") == "mechanics_done")
     if _is_first:
         _sess_ts = state.get("session_started_ts")
-        _phases = (("depth_asked_ts", "第0题（参数需求强度）"),
-                   ("context_asked_ts", "第二段问题"),
-                   ("mechanics_done_ts", "力学估算"))
+        _phases = ([("analysis_ready_ts", "工程分析入口")] if _direct else
+                   [("depth_asked_ts", "旧版范围登记"), ("context_asked_ts", "旧版工况登记")])
+        _phases.append(("mechanics_done_ts", "力学估算"))
         _missing = [nm for k, nm in _phases if not state.get(k)]
         if _missing:
             return {
@@ -4867,17 +4553,8 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                 "gate": "QUESTION_FLOW_INCOMPLETE",
                 "step": state.get("step"),
                 "missing_phases": _missing,
-                "error": ("【FL-02】select 前必须真正走完提问流程，当前缺少阶段记录：%s。"
-                          "这通常意味着状态来自上一次任务的残留（或被人为改写）。"
-                          % "、".join(_missing)),
-                "message": ("请按顺序重走门禁：\n"
-                            "  1) workflow_gate.py init \"<任务>\"\n"
-                            "  2) 用 ask_user_question 问第 0 题\n"
-                            "  3) workflow_gate.py provide_context \"<第0题回答>\"\n"
-                            "  4) 问第二段问题\n"
-                            "  5) workflow_gate.py provide_context \"<第二段回答>\"\n"
-                            "  6) 再 select C,E\n"
-                            "确需从零开始：workflow_gate.py reset"),
+                "error": "本轮阶段记录不完整，缺少%s。" % "、".join(_missing),
+                "message": "查看 seven-status，按当前工程分析进度补齐签核、编制登记与工况估算。",
             }
         # 时间戳必须不早于会话起点（防止把旧时间戳抄过来）
         if _sess_ts:
@@ -4891,7 +4568,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                         "step": state.get("step"),
                         "stale_phases": _stale,
                         "error": ("【FL-02】以下阶段记录早于本次会话起点（疑似沿用上一任务的"
-                                  "残留状态）：%s。请重新走 init → 提问 → provide_context。"
+                                  "残留状态）：%s。请核实本轮工程分析、签核和工况登记。"
                                   % "、".join(_stale)),
                         "message": "workflow_gate.py reset 可清空状态后重走。",
                     }
@@ -4915,8 +4592,8 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                                          and os.path.exists(state.get("load_case_file"))),
                 "message": ("当前 step=%s，力学估算尚未执行，载荷工况未落盘。\n"
                             "必须先补这一步：\n"
-                            "  python \"<工程模式根目录>\\tools\\workflow_gate.py\" "
-                            "provide_context \"<第二段问题（载荷/材料/工况）的回答原文>\"\n"
+                            f"  python \"{BASE_DIR}{os.sep}workflow_gate.py\" "
+                            "provide_context \"<已确认的载荷、材料和工况>\"\n"
                             "它会调用 estimate_mechanics + write_load_case_file，"
                             "落盘 load_cases/gate_load_case.json 并把 step 推到 mechanics_done。\n"
                             "⚠️ 没有载荷就开始分析，设计取值会全是空壳框架"
@@ -4951,8 +4628,8 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                               "（%s）。载荷是设计的唯一基准，不能带着空基准进入建模。"
                               % (_lc_path or "load_case_file 未记录")),
                     "message": ("请重跑一次力学估算以重新落盘：\n"
-                                "  python \"<工程模式根目录>\\tools\\workflow_gate.py\" "
-                                "provide_context \"<第二段问题的回答原文>\"\n"
+                                f"  python \"{BASE_DIR}{os.sep}workflow_gate.py\" "
+                                "provide_context \"<已确认工况>\"\n"
                                 "落盘后确认 load_cases/gate_load_case.json 里有 "
                                 "loads.nominal_load_n / material 等字段，再 select。")}
     if state.get("step") == "user_selected" and _pmode_val in ("sequential", "parallel"):
@@ -4963,49 +4640,26 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
         # 这里再判一次是为了兼容 step=user_selected 的后续波次（它们不回 mechanics_done）。
         return {"ok": False, "error": "请先完成力学估算！",
                 "gate": "MECHANICS_NOT_DONE", "step": state.get("step")}
-    # ── 【固定两问】不再校验"系统提问账本" ──────────────────────────────
-    # 用户反馈：账本机制实用价值低且反复造成流程卡顿（记录不全就被判定"没问"），
-    #   已整体移除 —— 包括宿主侧的写入（tools/post-execute）与这里的核对。
-    # 现在两个固定问题（搭建方式 A/B/C、并行策略 D/E）仍是代码固定题面，
-    #   但强制点落在【select 参数必须合法】：A/B/C 与 D/E 由下方校验把关。
-    # 【bug5修复】仅本次是该任务的第一条 select（mechanics_done → user_selected）时
-    # 兜底清房间残留；后续波次推进的 select 绝不能再清，否则 room-end 记录被抹掉、
-    # 波次永远卡在第1波
-    _first_select = (state.get("step") == "mechanics_done")
-    choice = (choice or "").upper().strip()
-    parallel = (parallel or "").upper().strip()
-
-    # == [A-02 修复] select 不带参数时沿用上次已确认的选择 ==================
-    # 原实现：无参 -> choice 为空串 -> 直接命中 CHOICES 校验 -> 报
-    #   "缺少搭建方式 A/B/C"，且【不提示当前已选是什么】。实测（2026-11-01）：
-    #   父代理想"推进到波2"时调了 select（把 select 当成推进命令用），
-    #   拿到 usage 后【自己编了参数】，于是有了下面的 A-01。
-    # 现在：首次 select（step==mechanics_done）必须显式给参数（此时确实还没有
-    #   任何选择）；波次推进时（step==user_selected）允许省略，沿用既有值。
+    _first_select = state.get("step") == "mechanics_done"
     _prev_choice = str(state.get("user_choice") or "").strip().upper()
-    _prev_pmode = str(state.get("parallel_mode") or "").strip().upper()
-    _is_advance = (state.get("step") == "user_selected")
-    if not choice and _is_advance and _prev_choice in CHOICES:
-        choice = _prev_choice
-    if not parallel and _is_advance and _prev_pmode in PARALLEL_CHOICES:
-        parallel = _prev_pmode
-    if choice not in CHOICES:
-        return {
-            "ok": False,
-            "error": "选择必须是 A, B, 或 C！",
-            "current": {"user_choice": _prev_choice or None,
-                        "parallel_mode": _prev_pmode or None,
-                        "step": state.get("step")},
-            "usage": "python workflow_gate.py select <A|B|C> <D|E>",
-            "note": ("若只是想【推进波次】，同一任务再次 select 可省略参数沿用"
-                     "既有选择：python workflow_gate.py select"
-                     if _is_advance else
-                     "本次是首次 select，必须显式给出搭建方式与并行策略。"),
-        }
-    if not parallel:
-        parallel = "D"
+    _prev_pmode = {"parallel": "D", "sequential": "E"}.get(_pmode_val, "")
+    if _direct:
+        # 旧预设传来的 A/C 等参数不能替用户授权或重新开启逐件选择。
+        choice, parallel = None, "D"
+    else:
+        choice = (choice or "").upper().strip() or None
+        parallel = (parallel or "").upper().strip()
+        if not _first_select:
+            choice = choice or _prev_choice or None
+            parallel = parallel or _prev_pmode
+        else:
+            choice = choice or state.get("prefill_choice")
+            parallel = parallel or state.get("prefill_parallel")
+    if choice is not None and choice not in CHOICES:
+        return {"ok": False, "error": "无效的建模参数。"}
+    parallel = parallel or "D"
     if parallel not in PARALLEL_CHOICES:
-        return {"ok": False, "error": "并行模式必须是 D 或 E！"}
+        return {"ok": False, "error": "无效的调度参数。"}
 
     # == [A-01 修复] 禁止【静默】改写已确认的策略 =========================
     # 原实现无条件写 state["user_choice"] / ["parallel_mode"]，只在
@@ -5017,7 +4671,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
     #   全案无法自愈。返回体里【没有任何"你在覆盖既有策略"的警告】。
     # 现在：已选过且本次取值不同 -> 必须显式加 --force-override 才改写，
     #   否则拒绝并回显"当前是什么、你想改成什么"。
-    if (not _first_select and _prev_choice in CHOICES
+    if (not _direct and not _first_select and _prev_choice in CHOICES
             and (_prev_choice != choice
                  or (_prev_pmode in PARALLEL_CHOICES
                      and _prev_pmode != parallel))):
@@ -5039,43 +4693,11 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                            "(3) 要重来 -> python workflow_gate.py reset"
                            % (choice, parallel)),
             }
-    config = CHOICES[choice]
+    config = CHOICES.get(choice, {"label": "按已签核方案建模", "strategy": "parallel"})
     pconfig = PARALLEL_CHOICES[parallel]
-    if _first_select:
-        _reset_mode_rooms()
-    state["step"] = "user_selected"
-    state["user_choice"] = choice
-    state["choice_detail"] = config
-    state["parallel_mode"] = parallel
-    # 【修复值体系混用】state["parallel_mode"] 存的是用户选项 'D'/'E'，
-    # 而 subagent_config 里是 'parallel'/'sequential'。旧代码只查 PARALLEL_CHOICES
-    # （键为 D/E），当值是 'parallel' 时查不到，仅靠兜底参数侥幸正确。
-    # 这里显式同时接受两种写法，避免任何一条路径解析错。
-    _raw_pmode = state.get("parallel_mode", "parallel")
-    if _raw_pmode in ("parallel", "sequential"):
-        _pmode = _raw_pmode
-    else:
-        _pmode = PARALLEL_CHOICES.get(_raw_pmode, {}).get("mode", _raw_pmode)
-    # ⚠️ subagent_config 必须按【解析后的模式】重建：上面那次生成用的是
-    #    可能未定义的 _pmode（P1-24 验收用例抓到的 NameError）。
-    state["subagent_config"] = generate_subagent_config(
-        choice, _pmode, state["task"], state.get("context"))
-
-    # ══ 【模式二新流程 · 第一步重排】确认模式 + 固定两问 + 总计子代理 ══════
-    # 用户要求：流程第一步改为「确认模式（模式二：大型机械组装）→ 问并行/单行
-    #           → 问是否 AI 自主设计 → 然后开【总计子代理】分析」。
-    #
-    # 代码强制点（不是提示词）：
-    #   ① A/B/C（是否 AI 自主）与 D/E（并行/单行）必须先被登记过 —— 这里把它们
-    #      写进 state 并回传"已确认"凭据；
-    #   ② 【总计子代理】必须先按十阶段分析、并由它给出子代理编制；
-    #      未给出编制时，**不允许**创建任何建模小屋（下面会拦）。
     _m2mod, _m2err = _m2_require()
-    _m2_block = None
-    # ══ 【2026-12-10 · 专家卡】引擎闸门（先于任何下游动作）══════════════
-    # 用户要求：「在 select 实际写所有权、房间启动、监控器登记等动作之前先校验引擎」。
-    # 旧引擎已删除，因此这里只认 seven_v03 + 真实根会话 ID 已登记；
-    # 不通过时【不改任何状态】，直接返回可操作的拒绝体。
+    if _m2mod is None:
+        return {"ok": False, "gate": "MODE2_CONTRACT_UNAVAILABLE", "error": _m2err}
     _eng = _engine_gate()
     if not _eng.get("ok"):
         return {"ok": False, "gate": _eng.get("gate"), "step": "mechanics_done",
@@ -5083,89 +4705,242 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                 "analysis_engine": state.get("analysis_engine"),
                 "expected_engine": ANALYSIS_ENGINE,
                 "how": _eng.get("how") or [
-                    "python \"<根>\\tools\\workflow_gate.py\" init \"<任务>\"  （会固定引擎）",
+                    f"python \"{BASE_DIR}{os.sep}workflow_gate.py\" init \"<任务>\"  （会固定引擎）",
                     "确认宿主注入了 DSH_SESSION_ID / DSH_ROOT_SESSION_ID。",
                 ]}
-    if _m2mod is not None:
-        _wd3 = _m2_work_dir(state)
-        state["mode2_flow"] = {
-            "confirmed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "mode": "② 大型复杂器械/多零件装配体",
-            "analysis_engine": ANALYSIS_ENGINE,
-            "ai_autonomy": choice,           # A/B/C = 是否 AI 自主设计
-            "parallel": parallel,            # D/E   = 并行 / 单行
-            "plan_file": _m2mod.plan_path(_wd3),
-            "seven_stage_root_session_id": state.get(SEVEN_STAGE_ROOT_KEY),
+    # 凭证、载荷和编制全部通过后才允许写派工状态或联系监控器。
+    _wd3 = _m2_work_dir(state)
+    state["mode2_flow"] = {
+        "analysis_engine": ANALYSIS_ENGINE,
+        "parallel": pconfig["mode"] if _direct else parallel,
+        "plan_file": _m2mod.plan_path(_wd3),
+        "seven_stage_root_session_id": state.get(SEVEN_STAGE_ROOT_KEY),
+    }
+    if not _direct:
+        state["mode2_flow"].update(confirmed_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                                   mode="② " + MODE_NAMES["2"], ai_autonomy=choice)
+    _sp = _m2mod.get_subagent_plan(_wd3, with_status=False)
+    _task_now3 = state.get("task_id")
+    _sp_ok = bool(_sp.get("ok"))
+    _sp_stale = False
+    if _sp_ok and _task_now3:
+        _sp_task = _sp.get("task_id")
+        if not _sp_task or str(_sp_task) != str(_task_now3):
+            _sp_stale = True
+            _sp_ok = False
+    _seven = {}
+    try:
+        _seven = _m2mod.recheck_design(_wd3)
+    except Exception as _sve:
+        _seven = {"ok": False,
+                  "gate": "EXPERT_RECHECK_ERROR",
+                  "error": repr(_sve)}
+    _seven_ok = bool(_seven.get("ok"))
+    _seven_rev = _seven.get("revision")
+    _seven_ticket = _seven.get("ticket")
+    _sp_ticket = (_sp or {}).get("seven_stage_ticket")
+    _seven_ticket_match = (not _seven_ok) or (not _sp_ok) or (
+        str(_sp_ticket or "") == str(_seven_ticket or ""))
+    _sim_delivery = bool(_seven_ok and (_seven.get("simulation_only") is True
+                                         or _seven.get("delivery") == "simulation-only"))
+    _m2_block = {
+        "plan_file": _m2mod.plan_path(_wd3),
+        "analysis_engine": ANALYSIS_ENGINE,
+        "seven_stage_ok": _seven_ok,
+        "seven_stage_error": (None if _seven_ok else _seven.get("error")),
+        "seven_stage_revision": _seven_rev,
+        "seven_stage_ticket": _seven_ticket,
+        "seven_stage_analyst": _seven.get("analyst_session_id"),
+        "seven_progress": _seven_stage_state(),
+        "subagent_plan_ready": _sp_ok,
+        "subagent_plan_stale": _sp_stale,
+        "subagent_plan_error": (None if _sp.get("ok") else _sp.get("error")),
+        "plan_ticket": _sp_ticket,
+        "ticket_matches_plan": bool(_seven_ticket_match),
+        "simulation_only": bool(_sim_delivery),
+        **({"delivery": "simulation-only"} if _sim_delivery else {}),
+        "authority": _m2mod.SUBPLAN_AUTHORITY,
+        "rule": ("子代理数量不固定 —— 必须由【真实根会话】先让工程分析交出"
+                 "房间草案（engineering_analysis_step review + 真人批准），"
+                 "再调 mode2_flow.py register-design 登记编制。"
+                 "零件验收由外部监控器按 part-saved 事件 + 三大防线逐件核验；"
+                 "工程分析凭证未通过或编制未登记前，不得创建任何建模小屋。"),
+    }
+    if _m2_block.get("subagent_plan_stale"):
+        return {
+            "ok": False,
+            "gate": "MODE2_SUBAGENT_PLAN_STALE",
+            "step": "mechanics_done",
+            "error": "子代理编制属于上一轮任务（或缺少 task_id），拒绝放行。",
+            "subagent_plan": _m2_block,
+            "how": ["让真实根会话为本任务重新登记编制：",
+                    "  python mode2_flow.py register-design",
+                    "（编制只能来自工程分析 read_design 的房间草案；"
+                    "旧的 set-subagent-plan 已删除）"],
         }
-        # 编制是否已登记（由【真实根会话】调 register-design 写入）—— 决定能否开小屋
-        _sp = _m2mod.get_subagent_plan(_wd3)
-        _task_now3 = state.get("task_id")
-        _sp_ok = bool(_sp.get("ok"))
-        _sp_stale = False
-        if _sp_ok and _task_now3:
-            _sp_task = _sp.get("task_id")
-            if not _sp_task or str(_sp_task) != str(_task_now3):
-                _sp_stale = True
-                _sp_ok = False
-        # ── 专家卡凭证重查（比对已保存 ticket）──────────────────────────
-        # 这是"设计被用户改答后必须重做"的唯一机器判据：
-        #   · 插件 revision+1 → read_design 算出的 ticket 变化 → 这里对不上；
-        #   · 凭证本身失效（缺步、缺复审、有未解释原话）也会在这里暴露。
-        _seven = {}
+
+    if _m2_block.get("question_ledger_stale"):
+        return {
+            "ok": False,
+            "gate": "EXPERT_ANALYSIS_PENDING",
+            "step": "mechanics_done",
+            "error": ("本任务的工程分析尚未开始（残留的是上一轮的旧提问台账）。"),
+            "question_report": _m2_block.get("question_report"),
+            "how": ["按工程分析流程重新分析本任务：",
+                    "  主对话 engineering_analysis_step action=start →",
+                    "  按状态处理真人问题，完成独立复核和人工批准后 register-design"],
+        }
+
+    if state.get("load_is_estimate") and not state.get("load_confirmed_at"):
+        _suggest_load = None
         try:
-            _seven = _m2mod.recheck_design(_wd3)
-        except Exception as _sve:
-            _seven = {"ok": False,
-                      "gate": "EXPERT_RECHECK_ERROR",
-                      "error": repr(_sve)}
-        _seven_ok = bool(_seven.get("ok"))
-        _seven_rev = _seven.get("revision")
-        _seven_ticket = _seven.get("ticket")
-        _sp_ticket = (_sp or {}).get("seven_stage_ticket")
-        _seven_ticket_match = (not _seven_ok) or (not _sp_ok) or (
-            str(_sp_ticket or "") == str(_seven_ticket or ""))
-        # ══ 【2026-12-20 · BUG-003】纯仿真交付（已整卡排除 dsh-cad-handoff）══════
-        # 工程分析批准凭证明确为 simulation-only 时，本任务没有建模房间：不登记监控器、
-        # 不开建模小屋、不进入波次循环，select 直接返回「可运行仿真程序」交付指令。
-        _sim_delivery = bool(_seven_ok and (_seven.get("simulation_only") is True
-                                             or _seven.get("delivery") == "simulation-only"))
-        _m2_block = {
-            "plan_file": _m2mod.plan_path(_wd3),
-            "analysis_engine": ANALYSIS_ENGINE,
-            "seven_stage_ok": _seven_ok,
-            "seven_stage_error": (None if _seven_ok else _seven.get("error")),
-            "seven_stage_revision": _seven_rev,
-            "seven_stage_ticket": _seven_ticket,
-            "seven_stage_analyst": _seven.get("analyst_session_id"),
-            "seven_progress": _seven_stage_state(),
-            "subagent_plan_ready": _sp_ok,
-            "subagent_plan_stale": _sp_stale,
-            "subagent_plan_error": (None if _sp.get("ok") else _sp.get("error")),
-            "plan_ticket": _sp_ticket,
-            "ticket_matches_plan": bool(_seven_ticket_match),
-            "simulation_only": bool(_sim_delivery),
-            **({"delivery": "simulation-only"} if _sim_delivery else {}),
-            "authority": _m2mod.SUBPLAN_AUTHORITY,
-            "rule": ("子代理数量不固定 —— 必须由【真实根会话】先让工程分析交出"
-                     "房间草案（engineering_analysis_step review + 真人批准），"
-                     "再调 mode2_flow.py register-design 登记编制。"
-                     "零件验收由外部监控器按 part-saved 事件 + 三大防线逐件核验；"
-                     "工程分析凭证未通过或编制未登记前，不得创建任何建模小屋。"),
+            _mres = state.get("mechanics_result") or {}
+            _suggest_load = _mres.get("nominal_load_n")
+            if _suggest_load is None:
+                _wd = state.get(WORKDIR_STATE_KEY) or os.path.join(BASE_DIR, "load_cases")
+                _lc_path = os.path.join(_wd, "gate_load_case.json")
+                if os.path.exists(_lc_path):
+                    with open(_lc_path, "r", encoding="utf-8") as _lcf:
+                        _lc = json.load(_lcf) or {}
+                    for _ld in (_lc.get("loads") or []):
+                        if isinstance(_ld, dict) and _ld.get("id") == "load_rated":
+                            _suggest_load = _ld.get("magnitude_n")
+                            break
+            if _suggest_load is not None:
+                _suggest_load = ("%g" % float(_suggest_load))
+        except Exception:
+            _suggest_load = None
+        return {
+            "ok": False,
+            "gate": "LOAD_REVIEW_REQUIRED",
+            "step": "mechanics_done",
+            "mechanics": state.get("mechanics_result"),
+            "error": ("【载荷未经复核】当前额定载荷 %s N 是门禁按关键词估算的，"
+                      "不是用户确认值 —— 拒绝开工。"
+                      % (state.get("mechanics_result") or {}).get("nominal_load_n")),
+            "how": [
+                "1) 用 ask_user_question 把载荷问给用户，拿到明确数值（带单位）；",
+                "2) 把用户答复写回门禁：",
+                "     python workflow_gate.py confirm-load \"<用户原话>\"",
+                "3) 再调 select。",
+            ],
+            "suggested_value": (
+                "请把【用户确认的实际载荷】告诉 confirm-load；"
+                "当前估算值 %s N 仅供参考。" % (
+                    (state.get("mechanics_result") or {}).get("nominal_load_n"))),
+            "suggested_command": (
+                'python workflow_gate.py confirm-load "%sN"'
+                % (_suggest_load or "")).strip(),
+            "why_json_edit_does_not_work": (
+                "直接改 tools/load_cases/gate_load_case.json【不会】解除本闸："
+                "本闸校验的是门禁状态文件里的 load_is_estimate / load_confirmed_at，"
+                "这两个字段只有 confirm-load 命令会写。"),
         }
-    save_state(state)
-    _sync_mode_gate(choice, parallel)
-    # ══ 把本轮任务与编制【登记进外部监控器】（教程第 2 步）══════════════════
-    # 为什么放在 select：这是"房间表最终定型"的唯一时刻 —— 编制已由总计子代理
-    #   登记，收尾房间也已补齐。放在别处（比如 init）会登记到不完整/不存在的编制。
-    # 为什么必须自动化：监控器对未知 task 一律 TASK_UNKNOWN，不登记就什么都做不了。
-    #   2026-11-12 真机测试的现场就是：装好了、attach 成功了，但因为没有登记，
-    #   逐零件看板与许可全被 fail-closed 拒绝，看起来像"没导入成功"。
-    # 失败【不阻断】select：监控器没接入时本就要能走完门禁；结果如实回传，
-    #   让调用方知道"这一轮没有监控器权威"。
-    _monitor_plan = None
-    if _m2_block and _m2_block.get("simulation_only"):
-        if not _m2mod.plan_matches_design(_sp, _seven, state.get("task_id")):
-            return {"ok": False, "gate": "SUBAGENT_PLAN_STALE", "error": "纯仿真编制已失效，请重新登记。"}
+    if _m2_block.get("subagent_plan_ready"):
+        _pr = _m2_block.get("seven_progress") or {}
+        _pend = []
+        if _pr.get("open_question"):
+            _pend.append("待真人作答的决策缺口 %s" % _pr.get("open_question"))
+        if _pr.get("jobs"):
+            _pend.append("未完成岗位任务 %s" % "、".join(_pr.get("jobs") or []))
+        if _pr.get("failures"):
+            _pend.append("角色故障 %s" % "、".join(_pr.get("failures") or []))
+        if _pend:
+            return {
+                "ok": False,
+                "gate": "EXPERT_ANALYSIS_PENDING",
+                "step": "mechanics_done",
+                "error": ("工程分析仍有未完成项（%s）—— "
+                          "禁止据此开工。" % "；".join(_pend)),
+                "analysis_progress": _pr,
+                "how": ["1) 真实根会话：engineering_analysis_step action=status 看当前步骤与问题；",
+                        "2) 有待答问题时：主对话用 ask_user_question 提问，再 action=capture 回填消息 ID；",
+                        "3) 退回时用 action=retry_cards 指定需复算的问题编号；",
+                        "4) 全部清空后再 select。"],
+                "plan_file": _m2_block.get("plan_file"),
+            }
+
+    if not _m2_block.get("seven_stage_ok"):
+        return {
+            "ok": False,
+            "gate": "EXPERT_HANDOFF_REQUIRED",
+            "step": "mechanics_done",
+            "error": ("工程分析凭证未通过 —— 拒绝放行创建建模小屋："
+                      + str(_m2_block.get("seven_stage_error") or "")),
+            "why": ("房间草案只能来自工程分析的 read_design（宿主写的凭证文件）。"
+                    "各项问题完成求解、两份存档哈希未变、CAD 规格通过校验、"
+                    "真人批准当前版本 —— 缺一不可；模型口头声称「分析完了」不算。"),
+            "analysis_progress": _m2_block.get("seven_progress"),
+            "how": [
+                "1) 真实根会话：engineering_analysis_step action=start，绑定真人原始需求；",
+                "2) 按 status.question 用 ask_user_question 提问，再 action=capture 回填消息 ID；",
+                "3) 依次完成开工确认、按依赖求解、系统工程师复核；",
+                "4) 独立复核通过后，请真人批准当前建模版本；",
+                "5) 批准后回到根会话：python mode2_flow.py register-design 登记编制再 select。",
+            ],
+            "plan_file": _m2_block.get("plan_file"),
+        }
+
+    if not _m2_block.get("ticket_matches_plan"):
+        return {
+            "ok": False,
+            "gate": "EXPERT_DESIGN_CHANGED",
+            "step": "mechanics_done",
+            "error": ("工程分析设计版本与已登记编制不一致（登记 %r → 当前 %r）—— "
+                      "用户改答后下游结论已作废，必须重新登记编制。"
+                      % (_m2_block.get("plan_ticket"), _m2_block.get("seven_stage_ticket"))),
+            "why": ("插件在用户改答（action=revise）后 revision+1，"
+                    "受影响的任务及其下游结果、人工批准全部作废。"
+                    "继续按旧编制开房间 = 拿过期结论建模。"),
+            "how": ["真实根会话：python mode2_flow.py register-design 重新登记；",
+                    "然后重新执行 select（房间表会按最新草案重建）。"],
+            "subagent_plan": _m2_block,
+        }
+
+    if not _m2_block.get("subagent_plan_ready"):
+        return {
+            "ok": False,
+            "gate": "MODE2_SUBAGENT_PLAN_REQUIRED",
+            "step": "mechanics_done",
+            "error": ("尚未登记子代理编制 —— 拒绝放行创建建模小屋。"),
+            "why": ("房间数量与零件范围须依据已批准的工程分析结果，"
+                    "不能退回代码默认房间表，也不能由模型自己写 --decided-by 冒充。"),
+            "subagent_plan": _m2_block,
+            "how": [
+                "1) 让工程分析跑到 approved（求解、独立复核和真人批准当前版本）；",
+                "2) 在真实根会话里执行：",
+                "     python mode2_flow.py register-design",
+                "3) 再回来执行 select（房间表完全按草案生成，不再追加固定角色）。",
+            ],
+            "plan_file": _m2_block.get("plan_file"),
+            "next_command": ("完成上述步骤后，重新执行：\n"
+                             f"  python \"{BASE_DIR}{os.sep}workflow_gate.py\" "
+                             "select"),
+        }
+    if not _m2mod.plan_matches_design(_sp, _seven, state.get("task_id")):
+        return {"ok": False, "gate": "SUBAGENT_PLAN_STALE",
+                "error": "编制与已批准的工程分析结果不一致，请重新登记。"}
+
+    _planned = _sp["rooms"]
+    rooms = [(r["name"], r["type"]) for r in _planned]
+    pmode = pconfig["mode"]
+    cfg = generate_subagent_config(choice, pmode, rooms)
+    cfg.update(rooms_source="工程分析 read_design（roomProposal）",
+               rooms_rationale=_sp.get("rationale"),
+               room_parts={r["name"]: r.get("parts") or [] for r in _planned})
+    if not _sim_delivery:
+        try:
+            _sync = _m2mod.sync_rooms_snapshot(
+                rooms, _wd3, source="workflow_gate.select", task_id=state.get("task_id"))
+        except Exception as exc:
+            _sync = {"ok": False, "error": str(exc)}
+        if not _sync.get("ok"):
+            return {"ok": False, "gate": "ROOM_SNAPSHOT_FAILED", "error": _sync.get("error")}
+        cfg.update(rooms_synced_to_plan=True, rooms_sync_changes=_sync.get("changes") or [],
+                   plan_snapshot_file=_sync.get("path"))
+    state.update(step="user_selected", user_choice=choice, choice_detail=CHOICES.get(choice),
+                 parallel_mode=pmode if _direct else parallel, subagent_config=cfg)
+    if _sim_delivery:
         state["monitor_plan"] = {"ok": True, "skipped": True,
                                  "reason": "simulation-only：无建模房间，无需 SW 监控"}
         state["step"] = "simulation_only"
@@ -5175,7 +4950,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                                     "entry": "scripts/main.py", "sha256": "", "passed": False, "summary": ""},
             "ok": True, "step": "simulation_only", "simulation_only": True,
             "delivery": "simulation-only", "skip_modeling": True,
-            "choice": choice, "parallel_mode": parallel,
+            "choice": choice, "parallel_mode": state["parallel_mode"],
             "pending_rooms": [], "wave_rooms": [], "all_pending_rooms": [], "all_pending_count": 0,
             "wave": 0, "wave_name": "纯仿真交付（无建模房间）",
             "subagent_config": state.get("subagent_config"),
@@ -5192,23 +4967,15 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
         import sw_monitor_client as _mc_sel
         if _mc_sel.enabled():
             _mc_sel.require_ready()
-            _sp_rooms = None
-            try:
-                _sp = (_m2mod.get_subagent_plan(_m2_work_dir(state))
-                       if _m2mod is not None else {}) or {}
-                _sp_rooms = _sp.get("rooms") or None
-            except Exception:
-                _sp_rooms = None
-            if not _sp_rooms:
-                _sp_rooms = [{"name": n, "type": t, "parts": []}
-                             for n, t in (state["subagent_config"].get("rooms") or [])]
+            _sp_rooms = _planned
             _monitor_plan = _mc_sel.call("plan", {
                 "task": state.get("task_id"),
                 "root": _m2_work_dir(state) or state.get(WORKDIR_STATE_KEY),
                 "simulation_required": False,
                 "rooms": _sp_rooms,
             })
-            _monitor_plan = {"ok": True, "rooms": len(_sp_rooms)}
+            if _monitor_plan.get("ok", True):
+                _monitor_plan = {"ok": True, "rooms": len(_sp_rooms)}
         else:
             _monitor_plan = {"ok": False, "code": "MONITOR_NOT_CONFIGURED",
                              "hint": "未接入外部监控器：本轮没有 SW 使用权权威，"
@@ -5229,11 +4996,11 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "python tools/mode_gate.py sw-monitor start 自动拉起 monitor.py（按 sw_monitor.json 与 "
             "connection_state.json 解析参数），再执行 python tools/mode_gate.py sw-monitor attach --drained 接管；"
             "之后重新执行 select。" % (_mp_msg or _mp_code or "未知原因"))
-    try:
-        state["monitor_plan"] = _monitor_plan
-        save_state(state)
-    except Exception:
-        pass
+        return {"ok": False, "gate": "MONITOR_NOT_READY", "ready_to_build": False,
+                "monitor_plan": _monitor_plan, "message": _monitor_plan["hint"]}
+    state["monitor_plan"] = _monitor_plan
+    if _first_select:
+        _reset_mode_rooms()
     # ── 【BUG-观察-1 修复】把【权威保存目录】注入 subagent_config ──────────
     # 这样生成小屋 prompt 时能拿到绝对路径，不必让模型自己猜"工作目录"。
     # 竞速小车任务的教训：门禁给的 work_dir 与零件实际落盘处不一致，
@@ -5266,98 +5033,22 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
     except Exception as _e:
         state["subagent_config"]["save_dir_note"] = ("保存目录注入失败: %r" % (_e,))
     save_state(state)
-    _sync_mode_gate(choice, parallel)
-
-    # 并行模式：不再启动"SW 后台监控进程"。
-    #   旧实现为每个并行任务 spawn 一个常驻 python 进程写 sw_state.json
-    #   （只记录 SLDWORKS.EXE 在不在），实测跨任务累积到 4 个泄漏进程。
-    #   "谁在用 SW"现在由监控器票据状态机回答，"SW 在不在跑"由 sw-status
-    #   现查 tasklist —— 都不需要常驻进程。
-
-    rooms = state["subagent_config"]["rooms"]
-    # ══ 【模式二新流程 · 取消固定 3 个子代理】══════════════════════════════
-    # 用户要求：「取消在第二段多个子代理固定三个，第二次该建多少个子代理
-    #           交由总计子代理分析应该开多少个。」（总理子代理已删除）
-    #
-    # 代码强制点：
-    #   · 若【总计子代理】已登记编制 → **用编制里的房间表覆盖**代码默认表；
-    #     数量完全由它决定（1~24 都合法），不再固定 3 个。
-    #   · 不再追加任何固定角色：房间表完全等于编制。
-    #   · 未登记编制时 → 下面的返回值会带 `subagent_plan_required`，
-    #     由主对话先跑总计子代理（十阶段分析）再回来 select。
-    _prime_room = None
-    if _m2mod is not None:
-        try:
-            _sp_ok = _m2mod.get_subagent_plan(_m2_work_dir(state))
-            if _sp_ok.get("ok"):
-                _planned = _sp_ok.get("rooms") or []
-                if _planned:
-                    # 用总计子代理的编制替换固定房间表（保留 type 语义供波次路由用）
-                    rooms = [(r["name"], r.get("type") or "structural") for r in _planned]
-                    state["subagent_config"]["rooms"] = rooms
-                    state["subagent_config"]["total_rooms"] = len(rooms)
-                    state["subagent_config"]["rooms_source"] = ("工程分析 read_design"
-                                                               "（roomProposal）")
-                    state["subagent_config"]["rooms_rationale"] = _sp_ok.get("rationale")
-                    # 每个房间的零件范围也以编制为准（覆盖硬编码的 _room_parts_scope）
-                    state["subagent_config"]["room_parts"] = {
-                        r["name"]: r.get("parts") or [] for r in _planned}
-                # ── 总理子代理：已整体移除 ──────────────────────────────
-                # 原实现无论编制如何都固定追加一个"总理子代理"，理由是"建模小屋
-                # 要向它上报三道防线凭据/尺寸/相邻件，再由它统一核实"。
-                # 用户要求取消：零件级的验收已由外部监控器的 part-saved 事件 +
-                # 三大防线逐件核验承担，台账/邻接/冲突由 verify-task 一次算完。
-                # 追加一个只会重复轮询看板的模型角色，既慢又让"做完了吗"多一个
-                # 可以自说自话的判定点。
-                _prime_room = None
-                # ── 【Bug③ 修复】把【最终生效的】房间表回写 plan 快照 ────────
-                # 说明：set-subagent-plan 写的是"编制"快照；select 落盘后必须把
-                #   最终表回写，否则 mode2_plan 快照与 workflow_state 可能差房间，
-                #   三处一致性自检会给出假告警、掩盖真不一致。
-                #   同时把本任务 task_id 写进 plan，避免跨任务污染。
-                try:
-                    _sync = _m2mod.sync_rooms_snapshot(
-                        rooms, _m2_work_dir(state),
-                        source="workflow_gate.select", task_id=state.get("task_id"))
-                    if _sync.get("ok"):
-                        state["subagent_config"]["rooms_synced_to_plan"] = True
-                        state["subagent_config"]["rooms_sync_changes"] = (
-                            _sync.get("changes") or [])
-                        state["subagent_config"]["plan_snapshot_file"] = (
-                            _sync.get("path"))
-                    else:
-                        # 同步失败必须显式暴露（不能"看起来对齐了"）
-                        state["subagent_config"]["rooms_synced_to_plan"] = False
-                        state["subagent_config"]["rooms_sync_error"] = (
-                            _sync.get("error") or "未知原因")
-                except Exception as _se:
-                    state["subagent_config"]["rooms_synced_to_plan"] = False
-                    state["subagent_config"]["rooms_sync_error"] = repr(_se)
-        except Exception as _e:
-            state["subagent_config"]["rooms_source"] = (
-                "总计子代理编制应用失败（%r）—— 已回退代码默认表" % (_e,))
-    save_state(state)
-
-    # 【修复值体系混用】state["parallel_mode"] 存的是用户选项 'D'/'E'，
-    # 而 subagent_config 里是 'parallel'/'sequential'。旧代码只查 PARALLEL_CHOICES
-    # （键为 D/E），当值是 'parallel' 时查不到，仅靠兜底参数侥幸正确。
-    # 这里显式同时接受两种写法，避免任何一条路径解析错。
-    _raw_pmode = state.get("parallel_mode", "parallel")
-    if _raw_pmode in ("parallel", "sequential"):
-        pmode = _raw_pmode
-    else:
-        pmode = PARALLEL_CHOICES.get(_raw_pmode, {}).get("mode", _raw_pmode)
+    if _first_select or _prev_pmode != parallel:
+        _sync_mode_gate(choice, parallel)
     nl = chr(10)
 
+    detail = _rooms_detail()
+    done = {name for name, row in detail.items() if row.get("ended_at")}
+    active = {name for name, row in detail.items() if row.get("active") and name not in done}
+    dependencies = _m2mod.room_dependencies(_planned)
+    limit = 1 if pmode == "sequential" else _m2mod.parallel_room_limit()
+    ready = [r for r in rooms if r[0] not in done | active and dependencies[r[0]] <= done]
+    pending = ready[:max(0, limit - len(active))]
+    if not pending and any(name not in done for name, _ in rooms):
+        return {"ok": True, "step": state["step"], "ready_to_build": False, "waiting": True,
+                "active_rooms": sorted(active), "pending_rooms": [], "wave_rooms": [],
+                "message": "等待在跑的房间完成，核对 room-board 并在 room-end 后无参 select。"}
     if pmode == "sequential":
-        done = _get_done_rooms()
-        # ── 串行顺序：建模 → 总装 → 出图 ────────────────────────────────────
-        # 零件验收发生在房间收尾时（监控器），不占一个串行位次。
-        _SEQ_ORDER = {"structural": 0, "transmission": 0, "housing": 0,
-                      "support": 0, "spring": 0, "thermal": 0, "corrosion": 0,
-                      "assembly": 2, "drafting": 3}
-        pending = sorted([r for r in rooms if r[0] not in done],
-                         key=lambda r: _SEQ_ORDER.get(r[1], 4))
         if not pending:
             return _archive_finished(state, len(done), len(rooms),
                                      "所有 %d 个房间已全部完成！执行收尾协议（只做一遍）。" % len(rooms))
@@ -5393,7 +5084,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             "禁止 workflow_gate.py init/provide_context/select（门禁已在主对话完成）",
             "  步骤3: 等待该小屋完成",
             '  步骤4: python mode_gate.py room-end "%s"' % next_room[0],
-            '  步骤5: 重新调用 workflow_gate.py select %s %s 获取下一个房间' % (choice, parallel),
+            '  步骤5: 重新调用 workflow_gate.py select 获取下一个房间',
             "",
             "严禁一次性创建所有小屋！必须逐个完成。",
             "步骤1~4 全部完成后，再调用 select 获取下一个房间。",
@@ -5401,120 +5092,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
         pending_rooms = [{"name": next_room[0], "type": next_room[1]}]
         wave_num, wave_name = 0, "串行逐个"
     else:
-        # ===== 并行模式：三波式推进（波内同时启动，波间必须等上一波全部完成）=====
-        done = _get_done_rooms()
-        waves = [
-            (1, "独立爆发期", ["structural", "transmission", "housing", "support",
-                               "spring", "thermal", "corrosion"]),
-            (2, "收敛汇合期", ["assembly"]),
-            (3, "出图期", ["drafting"]),
-        ]
-        # 长生命周期房间类型（总理子代理已删除，此集合不再有成员）。
-        # 保留变量名是因为下面多处引用；清空它等价于"所有房间都要等本波完成"。
-        _LONG_LIVED_TYPES = ()
-        # ── 【Bug#19 修复】判 finished 前必须确认总装/出图波次"确实存在且已完成" ──
-        # 测试反馈：三房间 completed 后门禁直接 step=finished，跳过总装与出图，
-        #   导致磁盘总装仍是上一轮的遗留（带未修正 K=0.24 FAIL）、本轮 0 张新图纸。
-        # 根因：原实现在"找不到 pending 波次"时【无条件】判 finished，
-        #   没有区分两种情况：
-        #     (a) 所有波次（含总装/出图）都真的做完了 → 应当 finished；
-        #     (b) subagent_config 里【压根没有】总装/出图房间 → 不应 finished，
-        #         而应报错提示配置缺失（否则任务在"没交付工图"的情况下被宣告完成）。
-        # 修复：先算出"配置里应该有哪些波次"，再看它们是否都在 done 里；
-        #   有缺失则明确报错并给出修复指引，绝不静默 finished。
-        _configured_waves = []
-        for _wn, _wname, _wtypes in waves:
-            if any(r[1] in _wtypes and r[1] not in _LONG_LIVED_TYPES for r in rooms):
-                _configured_waves.append((_wn, _wname, _wtypes))
-        _missing_waves = []
-        for _wn, _wname, _wtypes in _configured_waves:
-            _wr = [r for r in rooms
-                   if r[1] in _wtypes and r[1] not in _LONG_LIVED_TYPES]
-            if not _wr:
-                continue
-            _all_done = all(
-                ((r[0] in done) or bool((_rooms_detail().get(r[0]) or {}).get("ended_at")))
-                for r in _wr)
-            if not _all_done:
-                _missing_waves.append((_wn, _wname, [r[0] for r in _wr]))
-        # 若配置里【缺少总装或出图房间】，这是配置缺陷，必须拦住
-        _has_asm = any(r[1] == "assembly" for r in rooms)
-        _has_dft = any(r[1] == "drafting" for r in rooms)
-        if not _has_asm or not _has_dft:
-            return {
-                "ok": False,
-                "gate": "CONFIG_MISSING_FINAL_WAVES",
-                "has_assembly": _has_asm,
-                "has_drafting": _has_dft,
-                "configured_rooms": [r[0] for r in rooms],
-                "error": ("门禁配置缺少【总装】或【出图】房间，禁止判为完成。"
-                          "任务必须走到工图交付才算结束。"),
-                "hint": ("当前 subagent_config.rooms = %s。"
-                         "正常应包含「总装与验证」(assembly) 与「工程图输出」(drafting)。"
-                         "请重新执行 select 以重建配置，或检查 subagent_config 是否被误清空。"
-                         % ([r[0] for r in rooms],)),
-            }
-        cur = None
-        _failed_pending = []
-        for wnum, wname, wtypes in waves:
-            wave_rooms = [r for r in rooms if r[1] in wtypes]
-            # ── 【C3 修复】pending 判定必须"以房间名与 mode_state 对账" ──────
-            # 原条件: (r[0] not in done and r[1] not in done)
-            #   done 集合装的是【房间名】(如 结构件)，而 r[1] 是【类型名】
-            #   (如 structural)。类型名永远不可能出现在房间名集合里，
-            #   所以 "r[1] not in done" 恒为 True —— 这是一个无效条件，
-            #   掩盖了真正的判定，也让"已完成房间"的过滤变得脆弱。
-            # 现改为：只看房间名是否已完成，并额外核对 mode_state 的
-            #   active/ended 实况，双源一致才认定"该房间已完成"。
-            pending = []
-            for r in wave_rooms:
-                _rn = r[0]
-                _info = _rooms_detail().get(_rn) or {}
-                # 长生命周期房间（总理子代理）已删除，这里不再有"参加启动但不
-                # 阻塞完成"的特例：每个房间都必须真正 room-end 才算本波完成。
-                # ══ 【C8 修复】failed_at 不算完成 ══════════════════════════════
-                # 原实现把 failed_at 也当成"波次已完成"，于是 room-fail 之后
-                #   select 不回收失败房间：它被跳过、从没重做，交付里少了该有的零件。
-                # 现在只有 ended_at（且不 active）才算完成；
-                #   失败的房间留在 pending 里，select 会明确要求重开它。
-                _finished = (_rn in done) or bool(_info.get("ended_at"))
-                _still_active = bool(_info.get("active")) and not _info.get("ended_at")
-                _failed_here = bool(_info.get("failed_at")) and not _info.get("ended_at")
-                if _failed_here:
-                    _failed_pending.append(_rn)
-                if (not _finished) or _still_active:
-                    pending.append(r)
-            if pending:
-                cur = (wnum, wname, pending)
-                break
-        if cur is None:
-            # ── 【Bug#19 修复】判 finished 前做最后一道校验 ──────────────────
-            # 只有【所有已配置波次】都确实完成，才允许归档为 finished。
-            # _missing_waves 非空说明还有波次没做完（如总装未 room-end），
-            #   此时不能 finished，必须给出明确指引。
-            if _missing_waves:
-                _mv = []
-                for _wn, _wname, _names in _missing_waves:
-                    _mv.append("第%d波[%s]: %s" % (_wn, _wname, "、".join(_names)))
-                return {
-                    "ok": False,
-                    "gate": "WAVE_INCOMPLETE",
-                    "missing_waves": _missing_waves,
-                    "completed_rooms": sorted(done),
-                    "error": "仍有波次未完成，禁止归档为 finished。",
-                    "message": nl.join([
-                        "以下波次尚未完成（可能磁盘已有旧产物，但门禁未登记 room-end）:",
-                    ] + ["  · " + x for x in _mv] + [
-                        "",
-                        "必须依次做完：Wave1 建模 → Wave2 总装(需 confirm-assembly) → Wave3 出图。",
-                        "每一步完成后都要调 mode_gate.py room-end <房间名>。",
-                    ]),
-                }
-            # ── 监控器总核实（原"总理子代理必须收尾"的位置）──────────────
-            # 旧实现在这里拦截"还有总理子代理没 room-end"。该角色删除后，
-            # 同一件事由监控器 verify-task 判定：所有建模/外购房间必须已验收
-            # 并 close-room，逐件凭据哈希与台账必须仍然一致。
-            # 判据直接问监控器（不读本地缓存），避免"验收过但文件后来被改"仍放行。
+        if not pending:
             try:
                 import sw_monitor_client as _mc_wg
                 _vt = _mc_wg.call("verify-task", {})
@@ -5538,7 +5116,8 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
             return _archive_finished(state, len(done), len(rooms),
                                      "所有 %d 个房间已全部完成！汇总交付，执行收尾协议（只做一遍）。"
                                      "（只有看到本消息才能宣告任务完成，其他任何情况都禁止说已完成）" % len(rooms))
-        wnum, wname, pending = cur
+        wnum, wname = ({"assembly": (2, "总装与验证"), "drafting": (3, "工程图输出")}
+                        .get(pending[0][1], (1, "并行建模")))
         pending_rooms = [{"name": r[0], "type": r[1]} for r in pending]
         wave_num, wave_name = wnum, wname
         if wnum == 1:
@@ -5548,12 +5127,11 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                 "--- 每个房间的零件范围（小屋 prompt 必须写明，严禁越界）---",
             ] + [("  [%s] 只做: %s" % (
                     r[0],
-                    _room_parts_scope(state.get("task", ""), state.get("context")).get(r[1], "按房间名含义判断")
+                    "、".join(cfg["room_parts"][r[0]])
                  )) for r in pending] + [
                 "--- 执行步骤 ---",
                 "  步骤1: 对每个房间分别调用 mode_gate.py room-start <房间名>",
-                "  步骤2: 在同一条回复里连续调用 subagent_fork 一次性创建本波全部小屋"
-                "（本波房间一个都不能少，禁止只建一个）！",
+                "  步骤2: 在宿主并发上限内，用 subagent_fork 并行启动本批就绪房间。",
                 "  ★ 步骤2.5【必做】每 fork 一个就立刻绑定，否则平台侧无法把 id 对到房间：",
                 "       python mode_gate.py subagent-assign <房间名> <subagent_fork 返回的 id>",
                 "       漏做 = room-status 显示 unbound（不是死），但会挡住一切状态核对。",
@@ -5566,7 +5144,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                 "  ★ 小屋 prompt 必须写明：your room 的零件清单 + 禁止越界 + 进度上报协议；",
                 "     state=waiting_sw/running/idle/starting 都算活着，严禁判死；",
                 "     只有 dead 才上报父代理走 recover/restart；unbound 让父代理补 assign。",
-                "  ⚠️ 严禁只创建一个小屋！本波房间一个都不能少，必须同时启动！",
+                "  ⚠️ 仅启动本批房间，不重复派工。",
                 "  ⚠️ 各小屋的 SW 调用由外部监控器发许可（FIFO 先到先用）；排队时命令返回 job_id，",
                 "     用 job_output 等它自然结束即可，禁止 sleep 轮询",
                 "  ⚠️ 小屋允许调用的 mode_gate.py 命令仅限: room-report / room-heartbeat（进度上报通道）；",
@@ -5576,7 +5154,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
 
                 "  ⚠️ 小屋内建模必须写单个脚本用 sw_bridge.py run 一次性执行多步操作（一次调用规划多步）",
                 "  步骤3: 每个小屋完成后调用 mode_gate.py room-end <房间名>（断开时自动归还 SW 使用权）",
-                "  步骤4: 本波全部 room-end 后，重新调用 select %s %s 获取下一波" % (choice, parallel),
+                "  步骤4: 有房间 room-end 就重新调用 select，补派依赖已满足的房间。",
             ])
         elif wnum == 2:
             # 【总装确认门禁】代码级强制：主对话未提交确认前，绝不放行总装房间
@@ -5614,7 +5192,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                 "--- 报错回退规则 ---",
                 "  若总装失败: 定位出错源房间（结构件/传动机构/壳体机架）",
                 "  调用 mode_gate.py room-fail <源房间名> 将其回退到待处理状态",
-                "  重新调用 select %s %s 重做该房间，完成后再次进入本波" % (choice, parallel),
+                "  重新调用 select 重做该房间，完成后再次进入本波",
             ])
         else:
             msg = nl.join([
@@ -5628,7 +5206,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
                 "  步骤2: subagent_fork 创建出图小屋",
                 "  步骤3: 工程图 + GB/T 检查 + DWG/PDF 导出",
                 '  步骤4: mode_gate.py room-end "%s"' % pending[0][0],
-                "  步骤5: select %s %s 确认全部完成" % (choice, parallel),
+                "  步骤5: select 确认全部完成",
             ])
 
     # C模式（步步确认）：参数确认协议强制注入本次 select 输出，
@@ -5642,187 +5220,6 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
     _po_written = write_part_ownership(state)
     _po_manifest = _po_written.get("manifest") if _po_written.get("ok") else None
 
-    # ══ ★【强制点】未登记子代理编制 → 拒绝放行创建小屋 ═══════════════════════
-    # 用户要求：「取消在第二段多个子代理固定三个，第二次该建多少个子代理
-    #           交由总计子代理分析应该开多少个」。（总理子代理已删除）
-    # 若此处放行，就会用**代码默认房间表**（旧的 5 房间）继续，
-    #   总计子代理永远不启动 —— 实测就是"总计子代理没用出来"。
-    # 因此编制必须成为【前置条件】：没登记就拒绝，并给出可执行的下一步。
-    # ★ 编制属于上一轮任务 → 同样不放行（残留编制不能用来开工）
-    if _m2_block and _m2_block.get("subagent_plan_stale"):
-        return {
-            "ok": False,
-            "gate": "MODE2_SUBAGENT_PLAN_STALE",
-            "step": "mechanics_done",
-            "error": "子代理编制属于上一轮任务（或缺少 task_id），拒绝放行。",
-            "subagent_plan": _m2_block,
-            "how": ["让真实根会话为本任务重新登记编制：",
-                    "  python mode2_flow.py register-design",
-                    "（编制只能来自工程分析 read_design 的房间草案；"
-                    "旧的 set-subagent-plan 已删除）"],
-        }
-
-    # ★ 提问台账属于上一轮任务 → 同样不放行
-    # 【2026-12-10】分析的"台账"就是宿主写的专家卡状态文件（真人口径）。
-    #   残留的旧计划文件若带着 question_ledger_stale，说明这是十阶段遗留现场，
-    #   直接按"本任务未开始分析"处理。
-    if _m2_block and _m2_block.get("question_ledger_stale"):
-        return {
-            "ok": False,
-            "gate": "EXPERT_ANALYSIS_PENDING",
-            "step": "mechanics_done",
-            "error": ("本任务的工程分析尚未开始（残留的是上一轮的旧提问台账）。"),
-            "question_report": _m2_block.get("question_report"),
-            "how": ["按工程分析流程重新分析本任务：",
-                    "  主对话 engineering_analysis_step action=start →",
-                    "  按状态处理真人问题，完成独立复核和人工批准后 register-design"],
-        }
-
-    # ★ 【截图第 5 条】载荷为估算值却未经用户复核 → 拒绝开工。
-    #   实测：门禁明确回了 load_is_estimate=true / 500N（而实际约 9N），
-    #   模型嘴上说"复核"，实际照旧按 500N 往下走，零件被强行加厚。
-    #   代码级做法：没有 confirm-load 记录就不放行。
-    if state.get("load_is_estimate") and not state.get("load_confirmed_at"):
-        # 算出"建议命令"里的数值：优先用载荷工况文件里的真实额定值，
-        # 取不到就退回门禁记忆里的 nominal_load_n（两者应当一致）。
-        _suggest_load = None
-        try:
-            _mres = state.get("mechanics_result") or {}
-            _suggest_load = _mres.get("nominal_load_n")
-            if _suggest_load is None:
-                # 载荷工况文件在工作目录的 load_cases/ 下（见 write_load_case_file）
-                _wd = state.get(WORKDIR_STATE_KEY) or os.path.join(BASE_DIR, "load_cases")
-                _lc_path = os.path.join(_wd, "gate_load_case.json")
-                if os.path.exists(_lc_path):
-                    with open(_lc_path, "r", encoding="utf-8") as _lcf:
-                        _lc = json.load(_lcf) or {}
-                    for _ld in (_lc.get("loads") or []):
-                        if isinstance(_ld, dict) and _ld.get("id") == "load_rated":
-                            _suggest_load = _ld.get("magnitude_n")
-                            break
-            if _suggest_load is not None:
-                _suggest_load = ("%g" % float(_suggest_load))
-        except Exception:
-            _suggest_load = None
-        return {
-            "ok": False,
-            "gate": "LOAD_REVIEW_REQUIRED",
-            "step": "mechanics_done",
-            "mechanics": state.get("mechanics_result"),
-            "error": ("【载荷未经复核】当前额定载荷 %s N 是门禁按关键词估算的，"
-                      "不是用户确认值 —— 拒绝开工。"
-                      % (state.get("mechanics_result") or {}).get("nominal_load_n")),
-            # ── 【BUG-08 修复】直接把建议值与命令给出来 ────────────────────
-            # 实测：模型改 gate_load_case.json 为 25N 后仍被本闸拦住
-            #   （因为门禁状态里记的还是 500N），必须专门调 confirm-load 才过。
-            #   多绕一步不说，还容易让人以为"改 JSON 就能生效"。
-            #   这里把"该改成多少"和"具体命令"直接算好给出，减少一次试错。
-            "how": [
-                "1) 用 ask_user_question 把载荷问给用户，拿到明确数值（带单位）；",
-                "2) 把用户答复写回门禁：",
-                "     python workflow_gate.py confirm-load \"<用户原话>\"",
-                "3) 再调 select。",
-            ],
-            "suggested_value": (
-                "请把【用户确认的实际载荷】告诉 confirm-load；"
-                "当前估算值 %s N 仅供参考。" % (
-                    (state.get("mechanics_result") or {}).get("nominal_load_n"))),
-            "suggested_command": (
-                'python workflow_gate.py confirm-load "%sN"'
-                % (_suggest_load or "")).strip(),
-            "why_json_edit_does_not_work": (
-                "直接改 tools/load_cases/gate_load_case.json【不会】解除本闸："
-                "本闸校验的是门禁状态文件里的 load_is_estimate / load_confirmed_at，"
-                "这两个字段只有 confirm-load 命令会写。"),
-        }
-    # ── 【2026-12-10 · 专家卡】真人澄清未清 → 拒绝开工 ────────────────────
-    # 等价判据（读的都是宿主写的专家卡状态文件，不是模型自报）：
-    #   · 还有未作答的 question（startup_review / input / final_review）；
-    #   · 仍有未完成的卡（active 非空）；
-    #   · 有卡片被判失败（failures 非空）。
-    # 任何一项存在 → 编制所依据的输入仍可能变，据此开工就是拿过期结论建模。
-    if _m2_block and _m2_block.get("subagent_plan_ready"):
-        _pr = _m2_block.get("seven_progress") or {}
-        _pend = []
-        if _pr.get("open_question"):
-            _pend.append("待真人作答的决策缺口 %s" % _pr.get("open_question"))
-        if _pr.get("jobs"):
-            _pend.append("未完成岗位任务 %s" % "、".join(_pr.get("jobs") or []))
-        if _pr.get("failures"):
-            _pend.append("角色故障 %s" % "、".join(_pr.get("failures") or []))
-        if _pend:
-            return {
-                "ok": False,
-                "gate": "EXPERT_ANALYSIS_PENDING",
-                "step": "mechanics_done",
-                "error": ("【模式二强制】工程分析仍有未完成项（%s）—— "
-                          "禁止据此开工。" % "；".join(_pend)),
-                "analysis_progress": _pr,
-                "how": ["1) 真实根会话：engineering_analysis_step action=status 看当前步骤与问题；",
-                        "2) 有待答问题时：主对话用 ask_user_question 提问，再 action=capture 回填消息 ID；",
-                        "3) 退回时用 action=retry_cards 指定需复算的问题编号；",
-                        "4) 全部清空后再 select。"],
-                "plan_file": _m2_block.get("plan_file"),
-            }
-
-    # ══ 【2026-12-10 · 专家卡】分析凭证未通过 → 拒绝开小屋 ═══════════════
-    if _m2_block and not _m2_block.get("seven_stage_ok"):
-        return {
-            "ok": False,
-            "gate": "EXPERT_HANDOFF_REQUIRED",
-            "step": "mechanics_done",
-            "error": ("【模式二强制】工程分析凭证未通过 —— 拒绝放行创建建模小屋："
-                      + str(_m2_block.get("seven_stage_error") or "")),
-            "why": ("房间草案只能来自工程分析的 read_design（宿主写的凭证文件）。"
-                    "各项问题完成求解、两份存档哈希未变、CAD 规格通过校验、"
-                    "真人批准当前版本 —— 缺一不可；模型口头声称「分析完了」不算。"),
-            "analysis_progress": _m2_block.get("seven_progress"),
-            "how": [
-                "1) 真实根会话：engineering_analysis_step action=start，绑定真人原始需求；",
-                "2) 按 status.question 用 ask_user_question 提问，再 action=capture 回填消息 ID；",
-                "3) 依次完成开工确认、按依赖求解、系统工程师复核；",
-                "4) 独立复核通过后，请真人批准当前建模版本；",
-                "5) 批准后回到根会话：python mode2_flow.py register-design 登记编制再 select。",
-            ],
-            "plan_file": _m2_block.get("plan_file"),
-        }
-
-    if _m2_block and not _m2_block.get("ticket_matches_plan"):
-        return {
-            "ok": False,
-            "gate": "EXPERT_DESIGN_CHANGED",
-            "step": "mechanics_done",
-            "error": ("工程分析设计版本与已登记编制不一致（登记 %r → 当前 %r）—— "
-                      "用户改答后下游结论已作废，必须重新登记编制。"
-                      % (_m2_block.get("plan_ticket"), _m2_block.get("seven_stage_ticket"))),
-            "why": ("插件在用户改答（action=revise）后 revision+1，"
-                    "受影响的任务及其下游结果、人工批准全部作废。"
-                    "继续按旧编制开房间 = 拿过期结论建模。"),
-            "how": ["真实根会话：python mode2_flow.py register-design 重新登记；",
-                    "然后重新执行 select（房间表会按最新草案重建）。"],
-            "subagent_plan": _m2_block,
-        }
-
-    if _m2_block and not _m2_block.get("subagent_plan_ready"):
-        return {
-            "ok": False,
-            "gate": "MODE2_SUBAGENT_PLAN_REQUIRED",
-            "step": "mechanics_done",
-            "error": ("【模式二强制】尚未登记子代理编制 —— 拒绝放行创建建模小屋。"),
-            "why": ("房间数量与零件范围须依据已批准的工程分析结果，"
-                    "不能退回代码默认房间表，也不能由模型自己写 --decided-by 冒充。"),
-            "subagent_plan": _m2_block,
-            "how": [
-                "1) 让工程分析跑到 approved（求解、独立复核和真人批准当前版本）；",
-                "2) 在【真实根会话】里执行：",
-                "     python mode2_flow.py register-design",
-                "3) 再回来执行 select（房间表完全按草案生成，不再追加固定角色）。",
-            ],
-            "plan_file": _m2_block.get("plan_file"),
-            "next_command": ("完成上述步骤后，重新执行：\n"
-                             "  python \"<工程模式根目录>\\tools\\workflow_gate.py\" "
-                             "select %s,%s" % (choice, parallel)),
-        }
 
     # ── 【BUG-07 修复】pending_rooms 语义歧义 ───────────────────────────────
     # 实测：select A,D 返回的 pending_rooms 只有 3 项（本波房间），
@@ -5833,15 +5230,17 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
     #     wave_rooms         —— 本波要开的房间（与 pending_rooms 相同）
     #     all_pending_rooms  —— 全局尚未完成的房间（含后续波次）
     _all_rooms = [r for r in (state.get("subagent_config") or {}).get("rooms", [])]
-    _done_rooms = set(_get_done_rooms())
+    _done_rooms = done
     _all_pending = [{"name": str(r[0]), "type": str(r[1]) if len(r) > 1 else None}
                     for r in _all_rooms
                     if isinstance(r, (list, tuple)) and len(r) >= 1
                     and str(r[0]) not in _done_rooms]
     # 【F-03】先赋给变量，末尾统一做 brief 瘦身（默认全量不变）
+    plan = tool_plan("2", state.get("simulation_enabled"))
     _sel_out = {
         "ok": True, "step": "user_selected", "choice": choice,
-        "choice_label": config["label"], "parallel_mode": parallel,
+        "simulation_enabled": plan["simulation_enabled"], "simulation_instruction": plan["simulation_instruction"],
+        "choice_label": config["label"], "parallel_mode": state["parallel_mode"],
         "parallel_label": pconfig["label"],
         "subagent_strategy": config["strategy"],
         "subagent_config": state["subagent_config"],
@@ -5854,7 +5253,7 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
         "pending_rooms_note": ("pending_rooms / wave_rooms = 本波要开的房间；"
                                "all_pending_rooms = 全局尚未完成的房间。"
                                "只看 pending_rooms 会漏掉后续波次。"),
-        "completed_count": len(_get_done_rooms()),
+        "completed_count": len(done),
         # ── 【C8 修复】失败的房间必须显式列出，不能被"已完成数"吞掉 ────────
         # 现场：room-fail 之后 select 直接放行，失败房间从没重做。
         # 现在 select 的返回体里带 failed_rooms / failed_rooms_note，
@@ -5872,15 +5271,15 @@ def cmd_select(choice, parallel=None, unknown=None, brief=False):
         #   除极端竞态外恒为 True —— 保留它是为了兼容既有读者，但**不能当证据**。
         #   真正需要比对的 workflow_state ↔ mode_state 由 _store.sync_report() 负责。
         "sync": {
-            "done_rooms": sorted(_get_done_rooms()),
+            "done_rooms": sorted(done),
             "all_rooms": sorted([r[0] for r in rooms]),
             "mode_state_ended": sorted([
-                k for k, v in (_rooms_detail() or {}).items() if v.get("ended_at")]),
+                k for k, v in detail.items() if v.get("ended_at")]),
             "mode_state_active": sorted([
-                k for k, v in (_rooms_detail() or {}).items() if v.get("active")]),
+                k for k, v in detail.items() if v.get("active")]),
             # ⚠️ 同源自检（恒真，仅作展示，勿据此判断同步）
-            "in_sync": (sorted(_get_done_rooms()) ==
-                        sorted([k for k, v in (_rooms_detail() or {}).items()
+            "in_sync": (sorted(done) ==
+                        sorted([k for k, v in detail.items()
                                 if v.get("ended_at")])),
             "in_sync_self_referential": True,
             # ★ 跨文件一致性的权威结论（BUG-观察-5 修复）
@@ -5971,35 +5370,30 @@ def _part_ownership_path(work_dir=None):
     return os.path.join(base, PART_OWNERSHIP_FILE)
 
 
-def build_part_ownership(task, context=None, rooms=None):
+def build_part_ownership(task, context=None, rooms=None, room_parts=None):
     """【Bug-38】按房间生成"零件归属清单"（machine-readable）。
 
     Returns: {"schema": "...", "task_type": ..., "rooms": {房间名: {...}},
               "part_to_room": {零件关键词: 房间名}}
     """
     _key, tpl = task_template(task, context)
-    scope = _room_parts_scope(task, context)
-    _rooms = rooms or [r[0] for r in _default_rooms()]
+    scope = {} if room_parts is not None else _room_parts_scope(task, context)
+    _rooms = rooms if rooms is not None else [r[0] for r in _default_rooms()]
     # 每个房间的"关键词集合"：从零件范围文本里按分隔符切分
     rooms_map = {}
     part_to_room = {}
     for rn, rtype in (rooms if rooms and isinstance(rooms[0], (list, tuple))
                       else [(r, None) for r in _rooms]):
-        _scope_text = scope.get(rtype) if rtype else None
-        if not _scope_text:
-            # 按房间名反查类型
-            for _n, _t in _default_rooms():
-                if _n == rn:
-                    _scope_text = scope.get(_t)
-                    rtype = _t
-                    break
-        _scope_text = _scope_text or ""
-        # 切分出零件关键词（、，/ 等分隔）
-        import re as _re
-        kws = [k.strip() for k in _re.split(r"[、,，/；;\s]+", _scope_text)
-               if k.strip() and len(k.strip()) >= 2]
-        # 去掉描述性尾缀（"等结构件"之类）
-        kws = [k for k in kws if not k.startswith("总装") and not k.startswith("对总装")]
+        if room_parts is not None:
+            kws = [_norm_part_probe(p)[1] for p in room_parts.get(rn, [])]
+            _scope_text = "、".join(kws)
+        else:
+            if not rtype:
+                rtype = dict(_default_rooms()).get(rn)
+            _scope_text = scope.get(rtype) or ""
+            import re as _re
+            kws = [k.strip() for k in _re.split(r"[、,，/；;\s]+", _scope_text)
+                   if len(k.strip()) >= 2 and not k.strip().startswith(("总装", "对总装"))]
         rooms_map[rn] = {"type": rtype, "scope": _scope_text, "keywords": kws}
         for k in kws:
             part_to_room.setdefault(k, rn)
@@ -6017,17 +5411,18 @@ def build_part_ownership(task, context=None, rooms=None):
             ]}
 
 
+def _task_ownership(st):
+    cfg = st.get("subagent_config") or {}
+    return build_part_ownership(st.get("task") or "", st.get("context"), cfg.get("rooms"), cfg.get("room_parts"))
+
+
 def write_part_ownership(state=None, work_dir=None):
-    """把零件归属清单落盘到交付目录（Bug-38 建议①）。"""
-    st = state if state is not None else load_state()
-    task = st.get("task") or ""
-    ctx = st.get("context")
-    _rooms = (st.get("subagent_config") or {}).get("rooms") or _default_rooms()
-    manifest = build_part_ownership(task, ctx, _rooms)
+    """把签核的零件分工写入交付目录。"""
+    manifest = _task_ownership(state if state is not None else load_state())
     p = _part_ownership_path(work_dir)
     try:
-        with open(p, "w", encoding="utf-8") as f:
-            json.dump(manifest, f, ensure_ascii=False, indent=2)
+        from _store import atomic_write_json
+        atomic_write_json(p, manifest)
         return {"ok": True, "path": p, "manifest": manifest}
     except Exception as e:
         return {"ok": False, "error": "写入零件归属清单失败: %r" % (e,)}
@@ -6125,12 +5520,7 @@ def check_part_ownership(part_name, room, work_dir=None):
     2) 文件【已存在】且已由其它房间登记 → 直接拒绝（原实现静默允许覆盖）；
     3) 未命中任何关键词 → 仍允许，但附明确提示（避免误拦新零件）。
     """
-    try:
-        st = load_state()
-        manifest = build_part_ownership(st.get("task") or "", st.get("context"),
-                                        (st.get("subagent_config") or {}).get("rooms"))
-    except Exception:
-        manifest = build_part_ownership("")
+    manifest = _task_ownership(load_state())
     p2r = manifest.get("part_to_room") or {}
     rooms = manifest.get("rooms") or {}
     _room_info = rooms.get(room) or {}
@@ -6218,8 +5608,7 @@ def verify_ownership(work_dir=None):
         out["ok"] = False
         out["error"] = "交付目录不存在: %s" % wd
         return out
-    manifest = build_part_ownership(st.get("task") or "", st.get("context"),
-                                    (st.get("subagent_config") or {}).get("rooms"))
+    manifest = _task_ownership(st)
     p2r = manifest.get("part_to_room") or {}
     # ── 注意1：Windows 的文件 glob 是【大小写不敏感】的，同时匹配
     #   "*.SLDPRT" 与 "*.sldprt" 会把每个文件算两次（实测：4 个零件报成 6 个，
@@ -6635,7 +6024,12 @@ def cmd_restart(room):
 
 def cmd_status():
     state = load_state()
+    if state.get("step") == "direct_modeling":
+        return _direct_entry(state)
     return {"ok": True, "step": state.get("step"), "task": state.get("task",""),
+            "task_mode": state.get("task_mode"), "mode_name": state.get("mode_name"),
+            "simulation_enabled": state.get("simulation_enabled"), "simulation_result": state.get("simulation_result"),
+            "task_id": state.get("task_id"), "deliverables": state.get("deliverables", []),
             "user_choice": state.get("user_choice"), "parallel_mode": state.get("parallel_mode"),
             "assembly_confirmed": bool(state.get("assembly_confirmed")),
             "finished_at": state.get("finished_at"),
@@ -6680,6 +6074,8 @@ def cmd_reset():
 
 def cmd_check():
     state = load_state()
+    if state.get("step") == "direct_modeling" and _direct_owner(state):
+        return {"ok": True, "gate": "OPEN", "task_mode": state["task_mode"]}
     if state.get("step") != "user_selected":
         return {"ok": False, "gate": "BLOCKED", "error": "设计门禁拦截！"}
     return {"ok": True, "gate": "OPEN"}
@@ -7017,6 +6413,12 @@ def cmd_gate_summary():
         phase = "running(有房间在跑)"
     elif step in ("idle", ""):
         phase = "idle(未开始)"
+    elif step == "direct_modeling":
+        phase = "direct_modeling(" + state["mode_name"] + ")"
+    elif step in ("context_asked", "mode_confirm_asked", "depth_asked"):
+        phase = "analysis(工程分析)"
+    elif step == "mechanics_done":
+        phase = "preparing(待核对编制与载荷)"
     elif failed:
         phase = "failed(有失败房间待重做)"
     elif pending_rooms:
@@ -7033,9 +6435,14 @@ def cmd_gate_summary():
         next_action = ("等待/处理在跑的房间：mode_gate.py room-status 核对，"
                        "room-end 或 room-fail；再 workflow_gate.py recover 复查")
     elif step in ("idle", ""):
-        next_action = "workflow_gate.py init \"<任务描述>\""
+        next_action = 'workflow_gate.py init "<任务描述>" --mode <1|2|3>'
+    elif step == "direct_modeling":
+        entry = _direct_entry(state)
+        next_action = entry["message"] + entry["simulation_instruction"]
+    elif step in ("context_asked", "mode_confirm_asked", "depth_asked"):
+        next_action = "engineering_analysis_step action=status 查进度，尚未开始时用 action=start 进入 1.1"
     else:
-        next_action = "workflow_gate.py select <A|B|C>,<D|E> 继续推进"
+        next_action = "workflow_gate.py select 继续推进"
 
     return {
         "ok": True,
@@ -7163,12 +6570,10 @@ def _main_body():
                                    "{init|provide_context|select|confirm-assembly|"
                                    "status|check|recover|restart|reset} [args]" % _me,
                           "commands": {
-                              "init": "初始化任务：python %s init \"<任务描述>\" [--force]" % _me,
-                              "provide_context": "提交背景→返回问题集/力学估算："
-                                                 "python %s provide_context \"<回答原文>\"" % _me,
-                              "select": "选择搭建方式与并行策略："
-                                        "python %s select C,E   （等价写法：select C E / "
-                                        "select \"C, E\" / --choice C --parallel E）" % _me,
+                              "init": 'python %s init "<任务描述>" [--mode 1|2|3]，默认 2' % _me,
+                              "finish-direct": '模式 1、3 核验交付物后收尾，可用 --simulation-unavailable "<原因>" 明示未验证项',
+                              "provide_context": "计算已确认工况的载荷，python %s provide_context \"<已确认工况>\"" % _me,
+                              "select": "首次派工和后续波次均使用 python %s select" % _me,
                               "confirm-assembly": "Wave1 完成后确认总装（缺此步流程会卡死）："
                                                   "python %s confirm-assembly \"<零件清单>\"" % _me,
                               "status": "查看当前门禁状态：python %s status" % _me,
@@ -7189,6 +6594,7 @@ def _main_body():
                               "verify-ownership [目录]": "【Bug-38】总装前核对零件归属与去重："
                                                    "python %s verify-ownership" % _me,
                               "recover": "恢复卡住的任务状态：python %s recover" % _me,
+                              "clean-sw-locks [--dry-run|--apply]": "默认只预览。--apply 在 SolidWorks 退出后原地改名隔离，保留恢复路径。",
                               "restart": "重做指定房间：python %s restart <房间名>" % _me,
                               "reset": "清空并重新开始：python %s reset" % _me,
                               # ── 【模式二新流程】强制契约命令 ──────────────
@@ -7243,7 +6649,32 @@ def _main_body():
     except Exception:
         pass
     if cmd == "init":
-        print(json.dumps(cmd_init(sys.argv[2]) if len(sys.argv) > 2 else {"ok":False,"error":"need task"}, ensure_ascii=False, indent=2))
+        args = [arg for arg in sys.argv[2:] if arg != "--force"]
+        if len(args) == 1 and not args[0].startswith("--"):
+            result = cmd_init(args[0])
+        elif len(args) == 3 and args[1] == "--mode":
+            result = cmd_init(args[0], args[2])
+        elif len(args) == 3 and args[0] == "--mode":
+            result = cmd_init(args[2], args[1])
+        else:
+            result = {"ok": False, "error": 'init "<任务>" [--mode 1|2|3] [--force]', "modes": MODE_NAMES}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif cmd == "finish-direct":
+        if len(sys.argv) == 2:
+            result = cmd_finish_direct()
+        elif len(sys.argv) == 4 and sys.argv[2] == "--simulation-unavailable" and sys.argv[3].strip():
+            result = cmd_finish_direct(sys.argv[3])
+        else:
+            result = {"ok": False, "error": 'finish-direct [--simulation-unavailable "<原因>"]'}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        sys.exit(0 if result["ok"] else 1)
+    elif cmd == "clean-sw-locks":
+        if sys.argv[2:] not in ([], ["--dry-run"], ["--apply"]):
+            print(json.dumps({"ok": False, "error": "clean-sw-locks [--dry-run|--apply]"}))
+            sys.exit(2)
+        result = cmd_clean_sw_locks(apply=sys.argv[2:] == ["--apply"])
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        sys.exit(0 if result["ok"] else 1)
     elif cmd == "provide_context":
         print(json.dumps(cmd_provide_context(sys.argv[2]) if len(sys.argv) > 2 else {"ok":False,"error":"need context"}, ensure_ascii=False, indent=2))
     elif cmd == "select":

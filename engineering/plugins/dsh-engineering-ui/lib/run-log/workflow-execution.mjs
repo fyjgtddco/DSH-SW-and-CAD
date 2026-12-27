@@ -19,6 +19,10 @@ export function readSessionWorkflow(file, sessionId) {
     /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(wf.task_id ?? '') ? wf : null;
 }
 
+export function isDirectWorkflow(wf) {
+  return ['1', '3'].includes(wf?.task_mode) && ['direct_modeling', 'finished'].includes(wf.step);
+}
+
 const states = {
   not_started: '未开始', queued: '等待 SolidWorks', building: '建模中', validating: '已保存，待核验',
   done: '逐件验收通过', failed: '失败待处理', blocked: '验收受阻', stale: '证据变更，待复核', disconnected: '监控器已断开',
@@ -36,6 +40,18 @@ function aggregate(rows) {
 }
 
 export function projectWorkflowExecution(file, wf, analysis, board) {
+  const finished = wf?.step === 'finished';
+  const stage = (id, title, status, detail, rows = []) =>
+    ({ id, title, status: wf ? status : 'unknown', detail, rows, guide: workflowGuide[id] });
+  if (isDirectWorkflow(wf)) {
+    const drawing = wf.task_mode === '1';
+    return {
+      direct: true, hasWorkflow: true, finished, modeName: wf.mode_name,
+      stages: [stage(drawing ? 'directDrawing' : 'directModeling', drawing ? '按三视图绘图' : '按方案建模',
+        finished ? 'complete' : 'active', drawing ? 'CAD 制图或三维重建' : 'SolidWorks 建模与装配')],
+      files: [...new Set(list(wf.deliverables).map(basename).filter(Boolean))],
+    };
+  }
   const tid = wf?.task_id;
   const dir = wf ? path.dirname(file) : null;
   const mode = dir ? readJson(path.join(dir, 'mode_state.json')) : null;
@@ -91,18 +107,19 @@ export function projectWorkflowExecution(file, wf, analysis, board) {
   const drawing = roomRows(rooms.filter(room => room.type === 'drafting'));
   const auxiliary = roomRows(rooms.filter(room => ['coordination', 'purchased'].includes(room.type)));
   const loadPending = wf?.load_is_estimate === true && !wf.load_confirmed_at;
-  const finished = wf?.step === 'finished';
+  const handedOff = finished || wf?.step === 'user_selected' || analysis?.phase === 'ready';
+  const baseline = analysis?.stages?.find(stage => stage.id === 1)?.steps?.find(step => step.id === '1.1');
+  const intake = handedOff ? 'complete' : wf?.analysis_entry === 'direct'
+    ? baseline?.status ?? (wf.seven_stage_blocked ? 'blocked' : 'active')
+    : wf?.mechanics_result ? 'complete' : 'waiting';
   const docx = basename(plan?.docx_export?.path);
   const reviewed = rooms.filter(room => models.includes(room) || room.type === 'purchased');
   const closed = reviewed.filter(room => room.closed).length;
-  const stage = (id, title, status, detail, rows = []) =>
-    ({ id, title, status: wf ? status : 'unknown', detail, rows, guide: workflowGuide[id] });
   const stages = [
-    stage('intake', '任务与工况确认', wf?.user_choice && !loadPending ? 'complete' : 'waiting',
-      loadPending ? '估算载荷待复核' : wf?.user_choice ? '搭建和并行策略已确认' : '登记设计范围、工况和搭建策略', wf ? [
-        { name: '设计场景与深度', status: wf.mechanics_result ? 'complete' : 'waiting' },
-        { name: '载荷及工况', status: loadPending ? 'waiting' : wf.mechanics_result ? 'complete' : 'pending' },
-        { name: '搭建策略', status: wf.user_choice ? 'complete' : 'waiting', detail: wf.choice_detail?.label },
+    stage('intake', '任务与工况确认', loadPending ? 'waiting' : intake,
+      loadPending ? '估算载荷待复核' : intake === 'complete' ? '工程需求已确认' : '1.1 确认用途、工况、限制和验收目标', wf ? [
+        { name: '工程需求与验收目标', status: intake },
+        { name: '载荷及工况', status: loadPending ? 'waiting' : intake },
       ] : []),
     stage('handoff', '方案交接与房间编制', stale ? 'revisit' : rooms.length ? 'complete' : 'pending',
       stale ? '方案已变化，编制待重新登记' : rooms.length ? `已登记 ${rooms.length} 个房间` : '等待登记通过复审的方案与编制',
@@ -125,7 +142,7 @@ export function projectWorkflowExecution(file, wf, analysis, board) {
   ];
   if (auxiliary.length) stages.at(-1).guide = [...workflowGuide.auxiliary, ...workflowGuide.delivery];
   return {
-    stages, finished, hasWorkflow: Boolean(wf),
+    stages, finished, hasWorkflow: Boolean(wf), modeName: wf?.mode_name,
     monitor: !watched && rooms.length ? '暂未取得本任务的监控器逐件看板。' : '',
     files: [...new Set([...rooms.flatMap(room => room.files), ...(docx ? [docx] : [])])],
   };

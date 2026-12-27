@@ -7,6 +7,9 @@ import { promisify } from 'node:util';
 const execFile = promisify(execFileCallback);
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}(?![\s\S])/;
 const PREFIX = '/dsh-engineering-ui/';
+// Read-only tools in webots_mcp/server.py, plus cancellation and safe shutdown.
+const SAFE_TOOLS = new Set(['sim_status', 'sim_scene', 'sim_field', 'sim_devices', 'sim_job',
+  'sim_report', 'sim_evidence', 'sim_attribute', 'sim_cancel', 'sim_shutdown']);
 function objectFile(file) {
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1048576) throw Error('Invalid context file');
@@ -14,7 +17,7 @@ function objectFile(file) {
   if (!value || Array.isArray(value) || typeof value !== 'object') throw Error('Invalid context object');
   return value;
 }
-export function resolveWebotsContext(ctx, agent, options) {
+function resolveWebotsBinding(ctx, agent, options) {
   const env = options.env || process.env;
   const declared = env.DSH_STATE_DIR;
   if (!declared || !path.isAbsolute(declared) || !fs.statSync(declared).isDirectory()) throw Error('Explicit existing state directory required');
@@ -24,19 +27,44 @@ export function resolveWebotsContext(ctx, agent, options) {
   const workflow = objectFile(path.join(state, 'workflow_state.json'));
   const mode = objectFile(path.join(state, 'mode_state.json'));
   if (typeof workflow.task_id !== 'string' || !ID.test(workflow.task_id)) throw Error('Current task unavailable');
-  const rooms = Object.entries(mode.rooms || {}).filter(([room, record]) =>
-    room && record?.active === true && record.task_id === workflow.task_id && mode.subagents?.[room]?.id === agent.id);
-  if (rooms.length !== 1) throw Error('Unique active same-task room binding required');
-  const room = rooms[0][0];
-  return { task_id: workflow.task_id, room_id: 'room-' + crypto.createHash('sha256').update(room, 'utf8').digest('hex'),
-    room_label: room, state_dir: state };
+  let room;
+  if (['1', '3'].includes(workflow.task_mode)) {
+    const { id: session, header = {} } = agent.session ?? {};
+    if (workflow.step !== 'direct_modeling' || mode.task_id !== workflow.task_id || mode.mode !== workflow.task_mode
+        || !session || session !== workflow.seven_stage_root_session_id
+        || header.origin === 'subagent' || header.parentSession || agent.parentSession || agent.parentId
+        || Number(agent.delegationDepth ?? header.delegationDepth ?? 0) !== 0
+        || (ctx.agents.roots && !ctx.agents.roots().includes(agent))) throw Error('Active direct task root required');
+    room = '主会话建模';
+  } else {
+    const rooms = Object.entries(mode.rooms || {}).filter(([name, record]) =>
+      name && record?.active === true && record.task_id === workflow.task_id && mode.subagents?.[name]?.id === agent.id);
+    if (rooms.length !== 1) throw Error('Unique active same-task room binding required');
+    room = rooms[0][0];
+  }
+  return { workflow, own: { task_id: workflow.task_id, room_id: 'room-' + crypto.createHash('sha256').update(room, 'utf8').digest('hex'),
+    room_label: room, state_dir: state } };
+}
+export function resolveWebotsContext(ctx, agent, options) {
+  return resolveWebotsBinding(ctx, agent, options).own;
 }
 export function webotsGuard(ctx, options) {
   return exec => {
     if (!exec.name?.startsWith('mcp__webots__')) return;
     try {
-      const own = resolveWebotsContext(ctx, exec.agent, options);
+      const { workflow, own } = resolveWebotsBinding(ctx, exec.agent, options);
       if (exec.arguments?.task_id !== own.task_id || exec.arguments?.room_id !== own.room_id) throw Error('Request ownership mismatch');
+      if (workflow.simulation_enabled === undefined || SAFE_TOOLS.has(exec.name.slice('mcp__webots__'.length))) return;
+      if (workflow.simulation_enabled !== true) return 'SIMULATION_DISABLED: 当前任务未开启仿真。';
+      try {
+        if (path.isAbsolute(workflow.work_dir)) {
+          const record = objectFile(path.join(workflow.work_dir, 'reports', own.room_id + '.simulation.json'));
+          if (record.task_id === own.task_id && record.room_id === own.room_id && record.webots_eligible === true
+              && record.status !== 'FAIL' && record.fatigue !== 'FAIL'
+              && Number(fs.statSync(record.part_path, { bigint: true }).mtimeNs) === record.part_mtime_ns) return;
+        }
+      } catch { /* Missing or unreadable records cannot qualify a task. */ }
+      return 'FEA_FIRST: 请先完成本任务、本房间的有限元分析（FEA）和疲劳校核，确认可执行 Webots 仿真。';
     } catch (error) { return 'CONTEXT_UNAVAILABLE: ' + error.message; }
   };
 }

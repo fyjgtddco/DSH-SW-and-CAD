@@ -131,11 +131,8 @@ export function buildExecutionSchedule(tasks, options = {}) {
 
 function normalizeCandidate(candidate, index) {
   const id = String(candidate?.id ?? '').trim();
-  const coverage = unique([
-    ...list(candidate?.coverage),
-    ...list(candidate?.goals),
-    ...list(candidate?.keywords)
-  ]).filter(Boolean);
+  // Keywords discover cards. Only explicit capability bindings can cover a goal.
+  const coverage = unique([...list(candidate?.coverage), ...list(candidate?.goals)]).filter(Boolean);
   return {
     ...candidate,
     id: id || `candidate-${index + 1}`,
@@ -155,10 +152,10 @@ function normalizeCandidate(candidate, index) {
  * cards are chosen by marginal coverage per cost with risk and evidence terms.
  */
 export function optimizeCardSelection(input = {}) {
+  const goals = new Set(list(input.goals).filter(goal => goal.trim()));
   const rows = (Array.isArray(input.candidates) ? input.candidates : []).map(normalizeCandidate);
+  for (const row of rows) row.coverage = row.coverage.filter(goal => goals.has(goal));
   const byId = new Map(rows.map(row => [row.id, row]));
-  const goals = new Set(unique(list(input.goals)));
-  for (const row of rows) for (const goal of row.coverage) goals.add(goal);
   const excluded = new Set(list(input.excludedIds));
   const required = new Set(list(input.requiredIds));
   const maxCards = Math.max(0, Math.floor(finite(input.maxCards, rows.length)));
@@ -166,50 +163,73 @@ export function optimizeCardSelection(input = {}) {
   const riskBudget = Math.max(0, finite(input.riskBudget, Infinity));
   const selected = [];
   const selectedIds = new Set();
+  const selectedConflicts = new Set();
   const covered = new Set();
   const rejected = [];
   let totalCost = 0;
   let totalRisk = 0;
 
-  const conflictWithSelected = row => row.conflicts.some(id => selectedIds.has(id)) || selected.some(other => other.conflicts.includes(row.id));
-  const add = row => {
-    if (!row || selectedIds.has(row.id)) return true;
-    if (excluded.has(row.id)) { rejected.push({id: row.id, reason: 'excluded'}); return false; }
-    if (conflictWithSelected(row)) { rejected.push({id: row.id, reason: 'conflict'}); return false; }
-    if (selected.length >= maxCards || totalCost + row.cost > budget || totalRisk + row.risk > riskBudget) {
-      rejected.push({id: row.id, reason: 'budget'}); return false;
+  // Evaluate the whole dependency chain before committing any of it. A missing
+  // or conflicting prerequisite must not leave either cost or coverage behind.
+  function bundle(id, mandatory = false) {
+    const pending = new Map();
+    const pendingConflicts = new Set();
+    const visiting = new Set();
+    const gain = new Set();
+    let cost = 0, risk = 0;
+    function visit(key) {
+      if (selectedIds.has(key) || pending.has(key)) return true;
+      const row = byId.get(key);
+      function reject(reason) {
+        if (mandatory) rejected.push({id: key, reason});
+        return false;
+      }
+      if (!row) return reject('missing-required');
+      if (excluded.has(key)) return reject('excluded');
+      if (visiting.has(key)) return reject('prerequisite-cycle');
+      visiting.add(key);
+      if (!row.prerequisites.every(visit)) return false;
+      visiting.delete(key);
+      if (selectedConflicts.has(key) || pendingConflicts.has(key) ||
+          row.conflicts.some(other => other === key || selectedIds.has(other) || pending.has(other)))
+        return reject('conflict');
+      cost += row.cost;
+      risk += row.risk;
+      if (selected.length + pending.size >= maxCards || totalCost + cost > budget || totalRisk + risk > riskBudget)
+        return reject('budget');
+      pending.set(key, row);
+      for (const other of row.conflicts) pendingConflicts.add(other);
+      for (const goal of row.coverage) if (!covered.has(goal)) gain.add(goal);
+      return true;
     }
-    selected.push(row); selectedIds.add(row.id); totalCost += row.cost; totalRisk += row.risk;
-    for (const goal of row.coverage) covered.add(goal);
-    return true;
-  };
-  const visiting = new Set();
-  const addRequired = id => {
-    if (selectedIds.has(id)) return true;
-    const row = byId.get(id);
-    if (!row) { rejected.push({id, reason: 'missing-required'}); return false; }
-    if (visiting.has(id)) { rejected.push({id, reason: 'prerequisite-cycle'}); return false; }
-    visiting.add(id);
-    let ok = true;
-    for (const dep of row.prerequisites) ok = addRequired(dep) && ok;
-    visiting.delete(id);
-    return add(row) && ok;
-  };
-  for (const id of required) addRequired(id);
+    return visit(id) ? {pending, pendingConflicts, cost, risk, gain} : null;
+  }
 
-  while (selected.length < maxCards) {
-    const candidates = rows.filter(row => !selectedIds.has(row.id) && !excluded.has(row.id) && !conflictWithSelected(row));
+  function commit(group) {
+    for (const [id, row] of group.pending) { selected.push(row); selectedIds.add(id); }
+    for (const other of group.pendingConflicts) selectedConflicts.add(other);
+    totalCost += group.cost;
+    totalRisk += group.risk;
+    for (const goal of group.gain) covered.add(goal);
+  }
+  for (const id of required) {
+    const group = bundle(id, true);
+    if (group) commit(group);
+  }
+
+  while (selected.length < maxCards && covered.size < goals.size) {
     let best = null;
-    for (const row of candidates) {
-      if (row.prerequisites.some(id => !selectedIds.has(id) && !byId.has(id))) continue;
-      if (totalCost + row.cost > budget || totalRisk + row.risk > riskBudget) continue;
-      const gain = row.coverage.reduce((count, goal) => count + (covered.has(goal) ? 0 : 1), 0);
-      const score = (gain * row.quality * Math.max(0.1, row.evidence) + row.priority * 0.1) / row.cost - row.risk * 0.2;
-      const candidate = {row, gain, score};
-      if (!best || candidate.score > best.score || candidate.score === best.score && row.id < best.row.id) best = candidate;
+    for (const row of rows) {
+      if (selectedIds.has(row.id) || required.has(row.id) || !row.coverage.some(goal => !covered.has(goal))) continue;
+      const group = bundle(row.id);
+      if (!group) continue;
+      const score = (group.gain.size * row.quality * Math.max(0.1, row.evidence) + row.priority * 0.1)
+        / group.cost - group.risk * 0.2;
+      if (!best || score > best.score || (score === best.score && row.id < best.id))
+        best = {id: row.id, group, score};
     }
-    if (!best || best.gain === 0) break;
-    if (!add(best.row)) break;
+    if (!best) break;
+    commit(best.group);
   }
   const uncovered = [...goals].filter(goal => !covered.has(goal));
   return {
@@ -221,6 +241,6 @@ export function optimizeCardSelection(input = {}) {
     totalCost,
     totalRisk,
     objective: covered.size - totalCost * 0.1 - totalRisk * 0.2,
-    complete: uncovered.length === 0
+    complete: goals.size > 0 && uncovered.length === 0 && [...required].every(id => selectedIds.has(id))
   };
 }

@@ -1,19 +1,4 @@
-﻿/**
- * catalog-no-flicker.test.mjs — 「工程模型插件」目录闪现只显示 2 项的回归（2026-12-22）
- * ==========================================================================
- * 现场：点左栏「工程模型插件」先看到「共 2 项 / 插件 0 / 引擎 2 / 技能 0」，
- *   只有「设计过程优化」「工程人设」两个内置可更改项，随后才跳成完整目录。
- * 根因：EngPluginCatalog 每次挂载都从 { stage:'loading', data:null } 起步，
- *   首帧把 ENG_CATALOG_EDIT（2 项）当完整目录渲染并统计 KPI。
- * 锁住：
- *   ① 预取完成后首次挂载，第一帧就是完整目录（无 loading、无 2 项 KPI）；
- *   ② 再次进入时后台刷新期间保留上次完整快照，不退回 2 项；
- *   ③ 冷启动（预取未完成）时只列 2 个可更改项但明确标「目录读取中」，
- *      KPI 不把 2 项冒充成完整总数、不显示分类页签；
- *   ④ 预取/加载失败不污染缓存，两项可更改设置仍可用并给出降级说明；
- *   ⑤ 并发预取复用同一请求；apply(ctx) 启动时即触发预取。
- * 运行：node --test test/catalog-no-flicker.test.mjs
- */
+﻿// 目录缓存、冷启动、失败重试与本地编辑入口的可用性。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -37,7 +22,6 @@ function makeRuntime(opts = {}) {
   const slots = [];
   let cur = 0;
   const pendingEffects = [];
-  let activeReact = null;
   const hooks = {
     useState(init) { const i = cur++; if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init; return [slots[i], (v) => { slots[i] = typeof v === 'function' ? v(slots[i]) : v; }]; },
     useRef(v) { const i = cur++; if (!(i in slots)) slots[i] = { current: v }; return slots[i]; },
@@ -45,15 +29,10 @@ function makeRuntime(opts = {}) {
     useMemo(f) { return f(); },
     useCallback(f) { return f; },
   };
-  // 每次渲染由当前 activeReact 提供 hooks（用于模拟卸载重进：同一模块、新组件实例、新槽位）。
   const react = {
     createElement(type, props, ...children) { return { type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true) }; },
     Fragment: 'Fragment',
-    useState(...a) { return (activeReact?.__hooks || hooks).useState(...a); },
-    useRef(...a) { return (activeReact?.__hooks || hooks).useRef(...a); },
-    useEffect(...a) { return (activeReact?.__hooks || hooks).useEffect(...a); },
-    useMemo(...a) { return (activeReact?.__hooks || hooks).useMemo(...a); },
-    useCallback(...a) { return (activeReact?.__hooks || hooks).useCallback(...a); },
+    ...hooks,
   };
   const calls = [];
   const fetchImpl = opts.fetch || (async (url) => {
@@ -71,7 +50,8 @@ function makeRuntime(opts = {}) {
     MutationObserver: function () { return { observe() {}, disconnect() {} }; },
   });
   return {
-    mod, slots, calls, react, hooks,
+    mod, calls,
+    remount() { slots.length = 0; },
     render() {
       cur = 0; pendingEffects.length = 0;
       return mod.EngPluginCatalog({});
@@ -82,149 +62,125 @@ function makeRuntime(opts = {}) {
   };
 }
 
-const flatText = (tree) => JSON.stringify(tree, (k, v) => typeof v === 'function' ? (v.name || 'fn') : v);
 
-/** 收集目录列表里的 data-id 顺序、KPI、页签。 */
 function inspect(tree) {
-  const ids = []; const kpis = []; const tabs = [];
-  const scan = (n) => {
-    if (!n || typeof n !== 'object') return;
-    if (Array.isArray(n)) return n.forEach(scan);
-    const p = n.props || {};
-    // 只统计目录行（eng-cat-item），不含「工程设计分析」下挂的子目录入口 expert-cards。
-    if (p['data-id'] !== undefined && String(p.className || '').split(/\s+/).includes('eng-cat-item') && !String(p.className || '').includes('eng-cat-subitem')) ids.push(String(p['data-id']));
-    if (String(p.className || '').includes('eng-cat-kpi')) kpis.push(JSON.stringify((n.children || []).map(c => (c && c.children ? c.children.join('') : c))));
-    if (p['data-filter']) tabs.push(p['data-filter']);
-    (n.children || []).forEach(scan);
-  };
+  const nodes = [];
+  function scan(n) {
+    if (!n?.props) return;
+    nodes.push(n);
+    n.children.forEach(scan);
+  }
   scan(tree);
-  return { ids, kpis: kpis.join('|'), tabs };
+  const byClass = name => nodes.find(n => n.props.className === name);
+  return {
+    ids: nodes.filter(n => n.props['data-id']).map(n => n.props['data-id']),
+    counts: nodes.filter(n => n.props['data-filter']).map(n => n.children[1].children[0]),
+    kpi: name => byClass('eng-cat-kpi ' + name)?.children.find(n => n.type === 'b')?.children[0],
+    open: category => nodes.find(n => n.props['data-filter'] === category).props.onClick(),
+    refresh: byClass('eng-cat-refresh').props,
+    text: JSON.stringify(tree),
+  };
 }
 
-const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+function assertSnapshot(info) {
+  assert.deepEqual(info.ids, ['edit-workflow', 'edit-process']);
+  assert.deepEqual(info.counts, ['2', '1', '3', '1']);
+  assert.equal(info.kpi('total'), '6');
+  assert.equal(info.kpi('installed'), '4');
+  assert.equal(info.kpi('editable'), '2');
+  assert.doesNotMatch(info.text, /正在读取工程插件目录/);
+}
 
-test('① 预取完成后首次挂载：第一帧就是完整 6 项（2 可更改 + 4 只读），不闪 2 项', async () => {
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const success = { ok: true, status: 200, json: async () => PAYLOAD };
+
+test('预取完成后第一帧直接显示完整计数，刷新保留快照', async () => {
   const rt = makeRuntime();
   await rt.mod.prefetchEngineeringCatalog();
-  assert.equal(rt.calls.length, 1, '预取应请求一次目录');
-  let tree = rt.render();
-  let info = inspect(tree);
-  assert.equal(info.ids.length, 6, '首帧左栏应直接是 6 项：' + info.ids.join(','));
-  assert.ok(info.ids.includes('seven-stage') && info.ids.includes('sw-bridge'), '首帧必须包含只读目录条目');
-  assert.ok(info.kpis.includes('["共 ","6"," 项"]'), '首帧 KPI 总数必须是 6：' + info.kpis);
-  assert.ok(!info.kpis.includes('["共 ","2"," 项"]'), '绝不能出现「共 2 项」');
-  assert.deepEqual(info.tabs, ['all', 'plugin', 'engine', 'skill'], '首帧应有完整分类页签');
-  let text = flatText(tree);
-  assert.ok(!text.includes('eng-cat-list-note'), '已有完整快照时不应显示加载说明条');
-  assert.ok(!text.includes('正在读取工程插件目录'), '不应退回加载占位');
-  // 后台刷新（mount effect）进行中仍保留完整 6 项
+  assert.equal(rt.calls.length, 1);
+  assertSnapshot(inspect(rt.render()));
   rt.flush();
-  tree = rt.render();
-  info = inspect(tree);
-  assert.equal(info.ids.length, 6, '刷新期间保留完整快照');
-  assert.ok(info.kpis.includes('["共 ","6"," 项"]'), '刷新期间 KPI 仍是 6');
+  assertSnapshot(inspect(rt.render()));
   await tick();
-  tree = rt.render();
-  info = inspect(tree);
-  assert.equal(info.ids.length, 6);
-  assert.ok(!flatText(tree).includes('"refreshing":true'), '刷新结束后不再标记 refreshing');
+  const ready = inspect(rt.render());
+  assertSnapshot(ready);
+  assert.equal(ready.refresh.disabled, false);
 });
 
-test('② 再次进入（有缓存）时刷新未返回前不退回 2 项', async () => {
-  let gate = null;
-  let n = 0;
-  const rt = makeRuntime({ fetch: (url) => {
-    n++;
-    if (n === 1) return Promise.resolve({ ok: true, status: 200, json: async () => PAYLOAD });
-    return new Promise((resolve) => { gate = () => resolve({ ok: true, status: 200, json: async () => PAYLOAD }); });
-  } });
-  await rt.mod.prefetchEngineeringCatalog();
-  let tree = rt.render(); rt.flush();
-  await tick(); tree = rt.render();
-  assert.equal(inspect(tree).ids.length, 6);
-  // 模拟卸载重进：新组件实例重新挂载，此时第二次请求被挂起
-  const fresh = makeFreshInstance(rt);
-  tree = fresh.render();
-  let info = inspect(tree);
-  assert.equal(info.ids.length, 6, '重新进入时首帧仍是上次的完整快照');
-  assert.ok(!info.kpis.includes('["共 ","2"," 项"]'));
-  fresh.flush();
-  assert.ok(gate, '后台刷新应已发出请求');
-  tree = fresh.render();
-  info = inspect(tree);
-  assert.equal(info.ids.length, 6, '后台刷新挂起期间仍是 6 项');
-  assert.ok(info.kpis.includes('["共 ","6"," 项"]'));
-  gate();
-  await tick(); tree = fresh.render();
-  assert.equal(inspect(tree).ids.length, 6);
-});
-
-// 模拟卸载重进：同一模块（共享缓存），但组件实例的 hooks 槽位是新的。
-function makeFreshInstance(rt) {
-  const slots = []; let cur = 0; const pending = [];
-  const hooks = {
-    useState(init) { const i = cur++; if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init; return [slots[i], (v) => { slots[i] = typeof v === 'function' ? v(slots[i]) : v; }]; },
-    useRef(v) { const i = cur++; if (!(i in slots)) slots[i] = { current: v }; return slots[i]; },
-    useEffect(fn, deps) { const i = cur++; const key = JSON.stringify(deps || []); if (slots[i] !== key) pending.push({ i, fn, key }); },
-    useMemo(f) { return f(); },
-    useCallback(f) { return f; },
-  };
-  return {
-    render() { cur = 0; pending.length = 0; rt.react.__hooks = hooks; return rt.mod.EngPluginCatalog({}); },
-    flush() { for (const ef of pending) { slots[ef.i] = ef.key; ef.fn(); } },
-  };
-}
-
-test('③ 冷启动（预取未完成）：不把 2 项冒充完整目录，可更改项仍可用；返回后变完整', async () => {
-  let release = null;
-  const rt = makeRuntime({ fetch: () => new Promise((resolve) => { release = () => resolve({ ok: true, status: 200, json: async () => PAYLOAD }); }) });
-  let tree = rt.render();
-  let info = inspect(tree);
-  let text = flatText(tree);
-  assert.deepEqual(info.ids, ['edit-process', 'edit-persona'], '冷启动首帧只列 2 个可更改项（保持可用）');
-  assert.ok(!info.kpis.includes('["共 ","2"," 项"]'), '冷启动绝不能显示「共 2 项」：' + info.kpis);
-  assert.ok(text.includes('目录读取中'), '应明确标出目录正在读取');
-  assert.ok(text.includes('eng-cat-list-note'), '应有降级说明条：可更改项已可用');
-  assert.deepEqual(info.tabs, [], '未拿到目录前不显示分类页签（避免 引擎 2 的误导计数）');
+test('重新进入时，后台刷新未返回也保留上次的完整快照', async () => {
+  let release;
+  let calls = 0;
+  const rt = makeRuntime({ fetch: () => ++calls === 1 ? Promise.resolve(success)
+    : new Promise(resolve => { release = resolve; }) });
+  rt.render(); rt.flush();
+  await tick();
+  assertSnapshot(inspect(rt.render()));
+  rt.remount();
+  assertSnapshot(inspect(rt.render()));
   rt.flush();
-  assert.ok(release, '挂载后应发出请求');
-  release();
+  assert.equal(calls, 2);
+  assertSnapshot(inspect(rt.render()));
+  release(success);
   await tick();
-  tree = rt.render();
-  info = inspect(tree);
-  assert.equal(info.ids.length, 6, '目录返回后应补全为 6 项');
-  assert.ok(info.kpis.includes('["共 ","6"," 项"]'));
-  assert.deepEqual(info.tabs, ['all', 'plugin', 'engine', 'skill']);
-  assert.ok(!flatText(tree).includes('eng-cat-list-note'));
+  assertSnapshot(inspect(rt.render()));
 });
 
-test('④ 失败不污染缓存：降级态可更改项仍可用，重试成功后完整', async () => {
+test('冷启动不把编辑入口当作完整目录，目录返回时保留当前编辑器', async () => {
+  let release;
+  const rt = makeRuntime({ fetch: () => new Promise(resolve => { release = resolve; }) });
+  const cold = inspect(rt.render());
+  assert.deepEqual(cold.counts, ['2', '—', '—', '—']);
+  assert.equal(cold.kpi('total'), undefined);
+  assert.match(cold.text, /目录读取中/);
+  rt.flush();
+  cold.open('engine');
+  assert.deepEqual(inspect(rt.render()).ids, ['edit-workflow']);
+  inspect(rt.render()).open('editable');
+  const edits = ['edit-workflow', 'edit-process'];
+  assert.deepEqual(inspect(rt.render()).ids, edits);
+  release(success);
+  await tick();
+  const ready = inspect(rt.render());
+  assert.deepEqual(ready.ids, edits);
+  assertSnapshot(ready);
+  ready.open('plugin');
+  assert.deepEqual(inspect(rt.render()).ids, ['seven-stage', 'seven-stage/expert-cards']);
+});
+
+test('失败后编辑入口仍然可用，刷新可重试', async () => {
   let fail = true;
-  const rt = makeRuntime({ fetch: async () => {
-    if (fail) return { ok: false, status: 500, json: async () => ({}) };
-    return { ok: true, status: 200, json: async () => PAYLOAD };
-  } });
+  const rt = makeRuntime({ fetch: async () => fail ? { ok: false, status: 500 } : success });
   await assert.rejects(() => rt.mod.prefetchEngineeringCatalog(), /HTTP 500/);
-  let tree = rt.render();
-  rt.flush();
+  rt.render(); rt.flush();
   await tick();
-  tree = rt.render();
-  let info = inspect(tree); let text = flatText(tree);
-  assert.deepEqual(info.ids, ['edit-process', 'edit-persona'], '失败时两项可更改设置仍可用');
-  assert.ok(text.includes('只读插件目录暂时读取失败'), '应显示失败降级说明：' + text.slice(-700));
-  assert.ok(text.includes('eng-cat-list-note'), '失败态应说明可更改项仍可用');
-  assert.ok(!info.kpis.includes('["共 ","2"," 项"]'));
-  // 点「刷新」重试：把 reloadSeq 槽位（useState 第 3 个，下标 2）加一
+  const failure = inspect(rt.render());
+  assert.equal(failure.kpi('total'), undefined);
+  failure.open('plugin');
+  assert.match(inspect(rt.render()).text, /工程插件目录读取失败/);
+  assert.doesNotMatch(failure.text, /目录读取中|目录是空的/);
+  inspect(rt.render()).open('editable');
+  const edits = inspect(rt.render());
+  assert.deepEqual(edits.ids, ['edit-workflow', 'edit-process']);
   fail = false;
-  rt.slots[2] = rt.slots[2] + 1;
-  tree = rt.render(); rt.flush();
-  await tick(); tree = rt.render();
-  info = inspect(tree);
-  assert.equal(info.ids.length, 6, '重试成功后应显示完整 6 项');
-  assert.ok(info.kpis.includes('["共 ","6"," 项"]'));
+  edits.refresh.onClick();
+  rt.render(); rt.flush();
+  await tick();
+  assertSnapshot(inspect(rt.render()));
 });
 
-test('⑤ 并发预取复用同一请求；apply(ctx) 启动时即触发预取', async () => {
+test('空目录与读取失败有明确区别', async () => {
+  const rt = makeRuntime({ fetch: async () => ({ ok: true, json: async () => ({ ok: true, entries: [] }) }) });
+  rt.render(); rt.flush();
+  await tick();
+  inspect(rt.render()).open('plugin');
+  const empty = inspect(rt.render());
+  assert.match(empty.text, /目录是空的/);
+  assert.doesNotMatch(empty.text, /目录读取中|目录读取失败/);
+  empty.open('editable');
+  assert.deepEqual(inspect(rt.render()).ids, ['edit-workflow', 'edit-process']);
+});
+
+test('并发预取复用同一请求；apply(ctx) 启动时即触发预取', async () => {
   let calls = 0; let release = null;
   const rt = makeRuntime({ fetch: () => { calls++; return new Promise((resolve) => { release = () => resolve({ ok: true, status: 200, json: async () => PAYLOAD }); }); } });
   const p1 = rt.mod.prefetchEngineeringCatalog();
@@ -235,15 +191,16 @@ test('⑤ 并发预取复用同一请求；apply(ctx) 启动时即触发预取',
   await Promise.all([p1, p2, p3]);
   assert.equal(calls, 1);
   // apply(ctx)：最小 ctx 替身，只需 slots.inject/register/on 等可调用
-  const injected = [];
+  const registered = [];
   const fakeCtx = {
-    slots: { inject(name, fn) { injected.push(name); try { fn(); } catch (e) {} }, register() { return () => {}; } },
+    slots: { inject(name, fn) { fn(); }, register(slot) { registered.push(slot); return () => {}; } },
     on() { return () => {}; }, get() { return undefined; }, effect() { return () => {}; },
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   };
-  let threw = null;
-  try { rt.mod.apply(fakeCtx); } catch (e) { threw = e; }
-  // apply 可能依赖更完整的宿主 ctx；只关心它是否在早期触发预取，不强制 apply 成功。
-  void threw;
-  assert.ok(calls >= 1, 'apply 路径应能调用到目录预取');
+  rt.mod.apply(fakeCtx);
+  const panel = registered.find(s => s.name === 'sidebar.panellist' && s.id === 'engineering-plugins');
+  assert.equal(panel.label(), '工程模式专属插件页');
+  assert.ok(registered.some(s => s.name === 'main' && s.key === panel.id));
+  assert.equal(calls, 2, 'apply 应启动一次新预取');
+  release();
 });

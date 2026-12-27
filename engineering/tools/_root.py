@@ -24,8 +24,8 @@ r"""_root.py — 工程模式根目录自动探测（Bug-01 修复）
     wg   = gate_path("workflow_gate.py")       # -> ...\engineering\tools\workflow_gate.py
 
 命令行自检（Bug-01 建议的 find_gate.py 等价物）：
-    python _root.py            # 打印解析结果与全部候选
-    python _root.py --json     # 机器可读
+    python "$HOME\.dsh\.agent-presets\engineering\tools\_root.py" --json
+    python .\engineering\tools\_root.py --json  # 从仓库根目录执行
 """
 from __future__ import annotations
 
@@ -172,6 +172,7 @@ def _candidate_roots():
     try:
         home = os.environ.get("USERPROFILE") or os.environ.get("HOME") or ""
         if home:
+            out.append(os.path.join(home, ".dsh", ".agent-presets", "engineering"))
             out.append(os.path.join(home, ".dsh", "engineering"))
             out.append(os.path.join(home, ".dsh", "skills", "mode-selection"))
             out.append(os.path.join(home, ".dsh"))

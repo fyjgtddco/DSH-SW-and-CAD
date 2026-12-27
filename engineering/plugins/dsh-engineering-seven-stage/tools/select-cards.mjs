@@ -1,6 +1,6 @@
 // 与桌面新任务共用同一份索引和决策函数。无模型、无会话、无假设的用户回执。
 import {writeFileSync} from 'node:fs';
-import {catalog,decide,scopePlan,recallForDisplay} from '../lib/card-library/catalog.js';
+import {catalog,decide,scopeDetails} from '../lib/card-library/catalog.js';
 const args=process.argv.slice(2);
 const out=args[0]==='--out' ? args.splice(0,2)[1] : null;
 if(!args.length || args.some(x=>!x.trim() || x.length>4000 || x.startsWith('--')))
@@ -9,15 +9,17 @@ const db=catalog();
 if(db.format!=='reclassified')throw Error('请安装重新分类版专家卡包');
 const results=args.map(text=>{
   const baseline={requirement:{text},inputs:{},profile:[],scopeFirst:true,expandCards:true,modelScope:true};
-  const {selected,excluded,pending,questions,relations,alternatives,requiredReview,reviewTopics,specialtySearchRequired,specialtyChecks,coverage,selectionAudit,keywordGroups}=decide(baseline);
-  const missing=[...new Map([...scopePlan(baseline).questions,...questions].map(q=>[q.key,q])).values()];
+  const {recall,selected,excluded,pending,questions,relations,alternatives,requiredReview,reviewTopics,
+    specialtySearchRequired,specialtyChecks,coverage,selectionAudit,keywordGroups,selectionOptimization,inputGuide}=decide(baseline,Infinity);
+  const missing=[...new Map([...scopeDetails(baseline).questions,...questions].map(q=>[q.key,q])).values()];
   const seen=new Set([...selected,...excluded,...pending,...alternatives].map(c=>c.id));
-  const layers=recallForDisplay(baseline).map(({layer,count,examples})=>{
+  const layers=recall.map(({layer,count,examples})=>{
     const candidates=examples.filter(c=>!seen.has(c.id));
     return {layer,selected:selected.filter(c=>c.layer===layer).length,hits:count,
       candidates:candidates.length,examples:candidates.slice(0,10)};
   });
-  return {text,coverage,selectionAudit,keywordGroups,specialtyChecks,layers,selected,relations,missing,reviewTopics,specialtySearchRequired,excluded,pending,alternatives,requiredReview};
+  return {text,coverage,selectionAudit,selectionOptimization,inputGuide,keywordGroups,specialtyChecks,layers,
+    selected,relations,missing,reviewTopics,specialtySearchRequired,excluded,pending,alternatives,requiredReview};
 });
 const json=JSON.stringify({mode:'仅原文选卡，未回答补问。候选每层列前十，未通过设计或验收签核。',catalog:db.stats,results},null,2)+'\n';
 if(out){

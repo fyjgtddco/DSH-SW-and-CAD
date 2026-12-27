@@ -189,21 +189,42 @@ function harness(handles = {}) {
   return { ctx, root, routes, hooks, asks, dispose, request };
 }
 
+test('/settings 隔离读写三种任务的仿真开关，拒绝非法更新', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'dsh-simulation-'));
+  const oldDir = process.env.DSH_STATE_DIR;
+  process.env.DSH_STATE_DIR = dir;
+  t.after(() => {
+    if (oldDir === undefined) delete process.env.DSH_STATE_DIR; else process.env.DSH_STATE_DIR = oldDir;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(path.join(dir, 'settings.py'), readFileSync(new URL('../../../tools/settings.py', import.meta.url)));
+  const h = harness();
+  t.after(() => h.dispose());
+  const get = () => h.request('/settings');
+  const set = value => h.request('/settings', { key: 'simulation_by_mode', value });
+  assert.deepEqual((await get()).simulation_by_mode, { '1': false, '2': true, '3': true });
+  for (const value of [null, [], {}, { '2': 'false' }, { '1': 1 }, { '3': 0 }, { '1': true, '4': false }]) {
+    assert.equal((await set(value)).status, 400);
+  }
+  assert.deepEqual((await set({ '1': true })).simulation_by_mode, { '1': true, '2': true, '3': true });
+  const expected = { '1': true, '2': false, '3': false };
+  assert.deepEqual((await set({ '2': false, '3': false })).simulation_by_mode, expected);
+  assert.deepEqual((await get()).simulation_by_mode, expected);
+  await Promise.all([set({ '1': false }), set({ '2': true })]);
+  assert.deepEqual((await get()).simulation_by_mode, { '1': false, '2': true, '3': false });
+});
+
 test('run-control confirmation is scoped to the waiting session and current DSH page', async () => {
   const h = harness();
   try {
     h.root.session = { header: { id: h.root.id, agentPreset: 'engineering' }, events: [] };
-    const ask = h.hooks.get('user-questions/request')[0];
-    const result = ask({
-      agent: h.root,
-      signal: new AbortController().signal,
-      questions: [{ id: 'engineering_startup_parallel' }],
-    }, () => 'native question');
-    const { pause } = await h.request('/run-control?sessionId=root');
+    assert.equal(h.hooks.has('user-questions/request'), false);
+    assert.equal((await h.request('/run-control?sessionId=root')).pause, null);
+    const headers = { 'x-dsh-run-control': '1', host: 'localhost:8080', origin: 'http://localhost:8080' };
+    const { pause } = await h.request('/run-control', { action: 'open', sessionId: h.root.id }, 'POST', headers);
     assert.ok(pause?.id);
     const payload = { action: 'confirm', sessionId: h.root.id, id: pause.id };
     assert.equal((await h.request('/run-control', payload)).status, 403);
-    const headers = { 'x-dsh-run-control': '1', host: 'localhost:8080', origin: 'http://localhost:8080' };
     assert.equal((await h.request('/run-control', payload, 'POST', { ...headers, origin: 'http://localhost:8081' })).status, 403);
     // 会话已切换 → 409（"状态变了，重读 status"），而不是 403（"你没资格"）。
     // 这条必须先于签名判定：对象都没了，谈签名没有意义。
@@ -216,7 +237,6 @@ test('run-control confirmation is scoped to the waiting session and current DSH 
       '空白签名不得放行');
     assert.equal((await h.request('/run-control', { ...payload, signature: '张 工' }, 'POST', headers)).status, 200,
       '合法签名应确认成功');
-    assert.equal(await result, 'native question');
     assert.equal((await h.request('/run-control?sessionId=root')).pause, null);
   } finally {
     h.dispose();
@@ -399,6 +419,13 @@ test('收尾守卫：非终态时 steer，达到 finished 后放行，且 source
       fn({ agent, signal: AbortSignal.abort() });
     }
     assert.equal(steered.length, 1, 'aborted 信号必须放行');
+    for (const task_mode of ['1', '3']) {
+      writeFileSync(path.join(tools, 'workflow_state.json'), JSON.stringify({
+        step: 'direct_modeling', task_mode, task_id: 'direct', seven_stage_root_session_id: agent.id,
+      }));
+      stop();
+      assert.equal(steered.length, 1, '直接模式的主对话可停下来澄清缺失输入，不催建房间');
+    }
     // 门禁进入终态 → 放行
     writeFileSync(path.join(tools, 'workflow_state.json'), JSON.stringify({ step: 'finished' }));
     stop();

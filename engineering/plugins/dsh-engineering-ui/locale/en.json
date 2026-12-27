@@ -4,7 +4,7 @@
     "description": "Sub-agent three-panel workspace for DSH Engineering Mode: main conversation + channel list + live workspace. Active only under the engineering preset; can be disabled in Settings."
   },
   "settings": {
-    "catalogNav": "Engineering plugins",
+    "catalogNav": "Engineering Mode Plugins",
     "connectionGroup": "Connections",
     "connectionHint": "Connect external design tools. Status refreshes automatically.",
     "languageGroup": "Interface & language",

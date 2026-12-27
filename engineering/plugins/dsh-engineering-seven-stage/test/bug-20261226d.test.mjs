@@ -11,7 +11,7 @@
  *   BUG-006：重排按计算契约签名保留已完成结果（题面文字微调/键序变化不算改题）；
  *            失效传播为传递闭包；受限 replan 不清零 results。
  *   BUG-005：成功派工后 lastDispatchFailure 带 resolved:true；dispatchRetry 暴露重试次数与间隔。
- *   BUG-010：replan 的 STEP_CORRECTION_REQUIRED hint 公开 8–800 字与“不得与上一版 repair 相同”判据。
+ *   BUG-010：replan 的 STEP_CORRECTION_REQUIRED hint 公开 8–4000 字与“不得与上一版 repair 相同”判据。
  *   BUG-008：reason 含“不要重填/已补齐”等否定式沿用指令时，任务包带 repairWarning。
  */
 import assert from 'node:assert/strict';
@@ -97,8 +97,9 @@ test('BUG-007 dataJson 字符串内嵌未转义英文双引号：自动改写为
     // 解析已通过：不再是 EXPERT_DATA_JSON_INVALID，而是进入业务校验（源码树无卡包时为 CARD_INDEX_NOT_FOUND，
     // 安装副本带卡包时为 modelParts 等业务校验错误）。两种情况都证明 dataJson 被成功修复并解析。
     assert.notEqual(r.error, 'EXPERT_DATA_JSON_INVALID', '内嵌裸双引号应被自动修复，不再报 JSON 解析失败: ' + JSON.stringify(r).slice(0, 400));
-    assert.ok(r.round >= 1, '修复后的提交进入正常计次: ' + JSON.stringify(r).slice(0, 200));
-    assert.equal(r.quotaRefunded, undefined, '解析成功不应触发格式返还');
+    if(r.error?.startsWith('PROJECT_MODEL_PLAN_INVALID'))assert.equal(r.quotaRefunded,true);
+    else assert.equal(r.round,1,JSON.stringify(r).slice(0,200));
+    assert.equal(host.state().formatRetries?.EXPERT_DATA_JSON_INVALID,undefined,'解析成功不应消耗 JSON 返还预算');
   } finally { host.cleanup(); }
 });
 
@@ -127,6 +128,48 @@ test('BUG-007 无法修复的 dataJson：hint 给出前后 40 字与高亮字符
 });
 
 // ── 2. BUG-009：routePlan 一次报全（跨阶段聚合） ─────────────────────────────────────────
+test('机械臂 2.1 草稿预检、修补上限及重启后的身份和额度',async()=>{
+  const h=makeHost();
+  try{
+    const {s,planner,identity}=await openRoute(h);
+    s.formatRefunded=8; // 老版本遗留的任务级计数。
+    writeFileSync(h.statePath,JSON.stringify(s));
+    const data={parameters:{problems:[design('armDesign'),math('reach')]},checks:[],basis:['基线'],
+      calculations:'按几何约束计算并检查结果去向',unresolved:[]};
+    const initial=readFileSync(h.statePath);
+    const preview=await h.call(planner,'validate_route',data,identity);
+    assert.equal(preview.readOnly,true);
+    assert.equal(preview.valid,false);
+    assert.match(preview.error,/PROJECT_UNUSED_RESULT: reach/);
+    assert.equal(preview.draftId,undefined);
+    assert.ok(readFileSync(h.statePath).equals(initial));
+    const denied=await h.call(planner,'validate_route',data,{...identity,baselineVersion:'0'});
+    assert.equal(denied.error,'EXPERT_STEP_IDENTITY_MISMATCH');
+    const bad=await h.call(planner,'submit',data,identity);
+    assert.equal(bad.refundedFormat,1);
+    assert.ok(bad.draftId);
+    const growth=await h.call(planner,'submit',{draftId:bad.draftId,parameters:{problems:[design('extra')]}},identity);
+    assert.equal(growth.error,'ROUTE_REPAIR_GROWTH');
+    assert.equal(growth.draftId,bad.draftId);
+    assert.equal(h.state().active.packet.revision.length,2);
+    const stale=await h.call(planner,'submit',{draftId:'expired'},identity);
+    assert.equal(stale.draftId,bad.draftId);
+    h.agents.delete(planner.session.id);
+    const cold=await h.call(h.root,'status');
+    const recovered=h.state();
+    assert.notEqual(recovered.active.worker,planner.session.id);
+    assert.equal(recovered.lastReject,undefined);
+    assert.equal(recovered.rounds.used,0);
+    assert.equal(recovered.formatRefunded,3);
+    assert.equal(cold.workerAlive,true);
+    const fresh=recovered.active.routeDraftId;
+    assert.ok(fresh&&fresh!==bad.draftId);
+    const check=await h.call(h.root,'validate_route',{draftId:fresh,calculations:data.calculations,basis:data.basis,checks:[],unresolved:[]});
+    assert.match(check.error,/PROJECT_UNUSED_RESULT: reach/);
+    assert.equal((await h.call(planner,'submit',data,identity)).ok,false);
+  }finally{h.cleanup();}
+});
+
 test('BUG-009 routePlan 一次报全：字段/依赖 + 未登记依赖 + 未消费结果同批返回', () => {
   const good = design('geom');
   const badDep = { ...design('badDep'), dependencies: [{ cardId: 'ghost', field: 'x', unit: 'mm' }] };
@@ -264,7 +307,7 @@ test('BUG-005 成功派工后 lastDispatchFailure 带 resolved:true；dispatchRe
 });
 
 // ── 6. BUG-010：replan 的 STEP_CORRECTION_REQUIRED hint 公开判据 ──────────────────────────
-test('BUG-010 replan 被拒时 hint 公开 8–800 字与“不得与上一版 repair 相同”判据并回显实际原因', async () => {
+test('BUG-010 replan 允许多项修正，但仍拒绝空白、过长和原样重试', async () => {
   const host = makeHost();
   try {
     const { identity, planner } = await openRoute(host);
@@ -278,12 +321,12 @@ test('BUG-010 replan 被拒时 hint 公开 8–800 字与“不得与上一版 r
     writeFileSync(host.statePath, JSON.stringify(s));
     const missing = await host.call(host.root, 'replan');
     assert.equal(missing.error, 'STEP_CORRECTION_REQUIRED');
-    assert.match(missing.hint, /8–800 字/);
+    assert.match(missing.hint, /8–4000 字/);
     assert.match(missing.hint, /长度 0 字|非字符串或缺失/);
     const tooShort = await host.call(host.root, 'replan', { reason: '改一下' });
     assert.equal(tooShort.error, 'STEP_CORRECTION_REQUIRED');
     assert.match(tooShort.hint, /过短/);
-    const tooLong = await host.call(host.root, 'replan', { reason: '修'.repeat(801) });
+    const tooLong = await host.call(host.root, 'replan', { reason: '修'.repeat(4001) });
     assert.equal(tooLong.error, 'STEP_CORRECTION_REQUIRED');
     assert.match(tooLong.hint, /过长/);
     const same = await host.call(host.root, 'replan', { reason: '上一版漏列已选题目，按实际清单补齐输出和依赖' });
@@ -292,6 +335,11 @@ test('BUG-010 replan 被拒时 hint 公开 8–800 字与“不得与上一版 r
     // 未改变状态
     assert.equal(host.state().phase, 'returned');
     assert.ok(host.state().stepLimit, '被拒时 stepLimit 保留');
+    const reason='修正 totalMovingMass 的依赖并核对下游用量。'.repeat(50).slice(0,1239);
+    const resumed=await host.call(host.root,'replan',{reason});
+    assert.equal(resumed.applied,true,JSON.stringify(resumed).slice(0,300));
+    assert.equal(host.state().active.packet.repair,reason);
+    assert.deepEqual(host.state().active.cardReads,s.active.cardReads);
   } finally { host.cleanup(); }
 });
 

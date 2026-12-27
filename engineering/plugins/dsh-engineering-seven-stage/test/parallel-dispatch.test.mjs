@@ -38,5 +38,10 @@ try {
   const blocked=await call('dispatch');
   assert.equal(blocked.question.kind,'input');
   assert.equal(spawned.length,2);
+  const preview=JSON.parse((await tool.execute({taskId,action:'schedule_preview',data:{maxConcurrency:2}},{agent:root})).text);
+  assert.equal(preview.maxConcurrency,2,'结构化 data 应直接进入只读调度预演');
+  const duplicate=JSON.parse((await tool.execute({taskId,action:'schedule_preview',data:{maxConcurrency:2},dataJson:'{}'},{agent:root})).text);
+  assert.equal(duplicate.ok,false);
+  assert.equal(duplicate.error,'EXPERT_DATA_DUPLICATE');
   console.log('parallel dispatch OK');
 } finally {rmSync(dir,{recursive:true,force:true});}

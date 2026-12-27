@@ -36,8 +36,10 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
+import tempfile
 
 ENV_STATE_DIR = "DSH_STATE_DIR"
 ENV_ROOT = "DSH_ENGINEERING_ROOT"
@@ -167,6 +169,20 @@ def state_dir(required: bool = False) -> str:
 def state_path(name: str) -> str:
     """状态目录下的某个文件绝对路径。"""
     return os.path.join(state_dir(), name)
+
+
+def atomic_write_json(path, data):
+    """同目录写完后再替换，读者只看到完整的新旧版本。"""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(data, out, ensure_ascii=False, indent=2)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def subdir(name: str) -> str:

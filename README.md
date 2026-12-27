@@ -63,137 +63,60 @@ DSH 的插件分三个平面，**放错位置会互相连坐**：
 | 疲劳与寿命校核 | Basquin S-N + Marin 修正 + Miner 累积损伤，默认 30 年设计寿命 |
 | 出工程图 | 三视图 + 等轴测 → `.SLDDRW` / `.DWG` / `.DXF` / `.PDF`，GB/T 排版规范 |
 | 图纸几何校验 | CADX 七项检查（图层 / 图幅 / 线型 / 重叠 / 尺寸链 …） |
-| 多零件协作 | 拆分「房间」，子代理串行或并行建模；SW 使用权由外部监控器发许可并 FIFO 排队 |
+| 多零件协作 | 按依赖把零件分到各房间，独立子代理分批并行建模。SW 使用权由外部监控器按队列分配 |
 | 判断能不能交付 | 材料 / 物理 / 领域 **三大防线** + 看图证据 + 台账一致性 |
 
-### 三种任务类型（AI 自判，不打扰你）
+### 三种工程任务模式
+
+主对话根据你提供的资料和交付目标选择工具，无需手动选模式。
 
 | 模式 | 场景 | 执行方式 |
 |------|------|----------|
-| **模式 1** | 单个零件、几何简单 | 单线程直接建模出图 |
-| **模式 2** | 多零件 / 机构 / 传动系统 | 门禁流水线 + 多子代理「多屋」协作 |
-| **模式 3** | 用户发来图片 / 截图 | 单线程识图、提尺寸、重建、出图 |
+| **1 · 直接画图型任务** | 直接发来一张 CAD 二维三视图 | 主对话核对视图和尺寸，按需用 AutoCAD 绘制二维图、用 SolidWorks 建模，或两者都做 |
+| **2 · AI自主设计机械任务** | 给出功能或工况，需要 AI 设计方案、选型或计算关键参数 | 从工程分析 1.1 开始，复核批准后分配建模小屋 |
+| **3 · 完备方案下的直接建模任务** | 已给出完整设计方案，结构、尺寸及所需装配关系明确 | 主对话直接用 SolidWorks 建模、装配并对照方案验证 |
 
-三种模式共用同一套 SW / CAD / 物理工具链，区别只在**要不要走门禁、要不要开子代理**。
+模式 1 和 3 分别用 `workflow_gate.py init "<任务>" --mode 1` 和 `workflow_gate.py init "<任务>" --mode 3` 登记任务及交付目录，按提示选用工具，跳过专家卡分析。主对话核验交付物后运行 `workflow_gate.py finish-direct`。即使涉及多个零件，只要方案已定，也可按模式 3 直接建模。
 
----
-
-## 🧭 并行策略与搭建方式
-
-<p align="center">
-  <img src="assets/gifs/02-strategy.gif" alt="门禁第 1 步：并行策略 D/E 与搭建方式 A/B/C" width="860">
-</p>
-
-> 门禁启动后的**第一件事**不是让 AI 直接开画，而是先问你两个**互相独立**的问题。
-> 这两问写死在 `tools/choice_contract.py` 里，题面和选项由代码给出，AI 不能改写。
-
-### ① 并行策略：多屋是排队还是并行
-
-| 选项 | 含义 | 适合 |
-|------|------|------|
-| **D** | 部分小屋并行，按波次分批启动 | 零件多、彼此独立、想快 |
-| **E** | 单小屋串联，一次一个房间 | 零件之间有强耦合、想稳 |
-
-### ② 搭建方式：这件事你自己能做主吗
-
-| 选项 | 含义 | 交互强度 |
-|------|------|----------|
-| **A** | 完全自主搭建，AI 自主决策关键尺寸与材料 | 几乎不打扰你 |
-| **B** | 部分自主，关键节点询问 | 中等 |
-| **C** | 步步确认，**每个零件**建模前都出参数表给你确认 | 最严，全程把关 |
-
-C 模式是**代码级强制**的：每件零件必须单独提问、单独得到答复，
-由主对话执行 `mode_gate.py confirm-part <房间> <零件>` 才能写入授权令牌。
-沿用上一件零件的确认会被拒绝，并记进 `violations.json`。
-
-### 选定之后
-
-```powershell
-python "<根>\tools\workflow_gate.py" select C,E
-```
-
-写法很宽松，以下**全部等价**：`select C,E` / `select C E` / `select "C, E"` /
-`select c e` / `select --choice C --parallel E`。
-
-`select` 会把结论**当场写进** `workflow_state.json`，并与 `mode_state.json` 自动对齐 ——
-不会出现两个命令读到相反结论的情况。
+**仿真按模式独立设置**，默认模式 1 关、模式 2 和 3 开。`init` 保存本次任务的 `simulation_enabled`，修改设置从下次新建任务生效。关闭时跳过有限元分析（FEA）、疲劳校核和 Webots，照常检查材料、几何和领域规则。开启时先按已确认工况对真实零件做 FEA 和疲劳校核。模式 1 和 3 缺少必要条件时，用 `workflow_gate.py finish-direct --simulation-unavailable "原因"` 记录未验证。
 
 ---
 
-## ☑️ 需求是怎么问出来的
+## 🧭 模式 2 的工程分析与建模流程
 
-> 工程模式的第一条纪律：**不猜参数**。
-> 材料、公差、配合类型、载荷来源，不确定就必须问你 —— 但也不是一股脑把几十道题全砸过来。
+例如你提出“设计一套行星减速器”，主对话完成初始化就进入 1.1，先梳理减速器的用途、工况、限制和验收标准。启动和建模前都无需选模式。系统也不会代填参数档位或把未作答当成授权。
 
-### 先定「问多细」
+### 哪些情况需要你确认
 
-门禁第 2 步只问一个问题：**本次任务要不要严格把关参数？**
-
-| 你的回答 | 设计范围 | 说明 |
-|----------|----------|------|
-| **强需求**（严格校核） | **详细** | 载荷、尺寸、公差、材料都要有设计依据 |
-| **不强 / 精简** | **精简** | 先出大致结构，细节按工程经验定 |
-
-> 🆕 **没有题数配额了。** 旧版「强需求 10~50 题 / 弱需求 5~10 题」的硬校验
-> （`validate_question_budget` / `QUESTION_LIMITS`）已随十阶段引擎一起删除。
-> 现在问几题由**决策缺口**决定，不由档位决定。
-
-### 再决定「什么时候问哪一题」
+- 先核对需求基线。实际工况缺失且会影响设计时，系统会说明还需要哪些信息。
+- 独立复核通过后，你会看到建模规格和复核结论，再批准或退回当前版本。
+- 如果载荷来自估算，还需要你确认或修正数值。材料、尺寸、公差等设计值由分析子代理推导和校核。
 
 <p align="center">
   <img src="assets/gifs/03-requirements.gif" alt="按需提问：分析到缺口时才提问，而不是开局把题全抛出来" width="860">
 </p>
 
-> 旧做法是开局把候选题目全部抛出，用户答到手软。
-> 现在改成**按需提问**：AI 逐张卡往下推，推到某张卡缺输入，才问那一题，并写明理由。
+### 从需求确认到并行求解
 
-**专家卡分析（2026-12-10 起，唯一分析路径）**
-
-> 🔴 十阶段与七阶段引擎**均已整体删除**（不是禁用）。
-> 分析由独立插件 `dsh-engineering-seven-stage`（包名沿用）承担，
-> 工具名 **`engineering_analysis_step`**，卡库是 `tools/expert-cards.json`。
+工程分析由 `dsh-engineering-seven-stage` 的 `engineering_analysis_step` 工具执行。
 
 | 阶段 | 内容 | 完成判据 |
 |---|---|---|
-| 1 · 开工审核 | 整理任务基线（1.1），确认要跑哪些卡 | `startupApproval` 已登记 |
-| 2 · 按卡求解 | 逐卡求解：参数 + 计算记录 + 依据 + 缺口 | 全部卡都有 result / calculations 存档 |
-| 3 · 人工审核 | 提交房间编制，真人批准当前版本 | `phase=approved` |
+| 1 · 需求确认 | 1.1 确认用途、工况、限制与验收目标 | 用户已确认需求基线 |
+| 2 · 选卡与审核 | 总控选卡编排，Design 审核适用性与缺口 | 2.5 计划签核 |
+| 3 · 设计与计算 | 依赖就绪的独立题由多个子代理并行求解 | 结果、计算与依据归档，规格和房间草案齐备 |
+| 4 · 独立复核与批准 | Systems 复核当前版本，主对话展示结论与规格 | 用户批准后 `phase=approved` |
 
 每张卡都必须给出 `parameters` / `checks`（逐项通过 + 证据）/ `calculations` /
 `basis` / `unresolved:[]`，缺一即拒；需要建模规格时插件自动追加 `dsh-cad-handoff` 卡产出 `cadSpec`。
 
-**谁在跑它（会话谱系）**
+### 主对话怎样推进流程
 
-```
-DSH 主对话（真实根会话）── start / capture / review ──► 专家卡插件
-                                   │
-                                   └── 每张卡派一个执行子代理（read / request / submit）
-```
-
-> 「真实根会话」= **DSH 主对话**：只有它能 `start` / `capture` 真人原话 / `review`；
-> 执行子代理只负责按卡求解，不联网、不写盘。
-
-| 步 | 谁 | 动作 |
-|---|---|---|
-| ① | 主对话 | `action=templates` 看设备类型 → `action=start` 开工（`requirementMessageId` 可省略） |
-| ② | 插件 | 派发 1.1 整理基线，把开工审核题写进 `status.question` |
-| ③ | 主对话 | `ask_user_question` 原样问 → `action=capture` 回填消息 ID（不知道 id 时先 `action=messages`） |
-| ④ | 插件 | 逐卡派给执行子代理求解，缺输入时再生成问题 |
-| ⑤ | 主对话 | 全部卡完成后 `action=review` 提交 rooms，请真人批准 |
-| ⑥ | 主对话 | `mode2_flow.py register-design` 登记建模编制 |
-
-执行子代理**只能调 `engineering_analysis_step` 的 read / request / submit**，
-`pwsh` / `write` / `edit` / `run_code` / `todo_write` 一律被守卫拒绝。
-
-提问必须来自插件登记的缺口，且答复必须来自宿主：
-
-```powershell
-# ① 主对话自己跑门禁（命令行脚本）
-python "<根>\tools\workflow_gate.py" provide_context "<用户答复原文>"
-# ② 分析由宿主工具完成，不是命令行
-#    engineering_analysis_step(taskId=..., action="start",  dataJson='{...}')
-#    engineering_analysis_step(taskId=..., action="capture", dataJson='{"messageId":"<宿主答复消息ID>"}')
-```
+1. 运行 `workflow_gate.py init "<任务原文>"`。成功后立即用 `next_tool.taskId` 调用 `engineering_analysis_step` 的 `action=start`，进入 1.1。已有任务先用 `status` 查询进度。
+2. 有 `status.question` 时用 `ask_user_question` 原样提问，收到真人答复后用 `capture` 登记。2.5 签核后插件按依赖并行派发独立题。每个子代理使用自己的任务包和身份，存在依赖的题等上游提交并关闭后再派发。
+3. 独立复核通过且人工批准后，主对话运行 `mode2_flow.py register-design` 登记房间编制。
+4. 登记成功后只运行一次 `workflow_gate.py provide_context "<已确认工况原文>"`。若 `load_is_estimate=true`，取得真人回复后用 `workflow_gate.py confirm-load "<用户原话>"` 登记。
+5. 直接运行 `workflow_gate.py select`，不带参数。按 `wave1` 返回的编制分批并行启动建模房间。
 
 `capture` 只认两类宿主来源：真人直接输入的文本，或 `ask_user_question` 的结构化答复。
 模型自己写的文字一律被拒（`EXPERT_HOST_ANSWER_REQUIRED`）—— 这是「不许自拟用户答复」的机器判据。
@@ -211,7 +134,7 @@ python "<根>\tools\workflow_gate.py" provide_context "<用户答复原文>"
 现在载荷只有**一条通路**：
 
 ```
-门禁问答 ──落盘──> tools/load_cases/gate_load_case.json ──读取──> 有限元 / 疲劳
+已确认工况 ──落盘──> tools/load_cases/gate_load_case.json ──读取──> 有限元 / 疲劳
 ```
 
 | 规则 | 说明 |
@@ -223,28 +146,21 @@ python "<根>\tools\workflow_gate.py" provide_context "<用户答复原文>"
 
 ---
 
-## 👥 子代理：主对话只编排，分析交给「总计子代理」
+## 👥 主对话与并行子代理如何分工
 
 <p align="center">
-  <img src="assets/gifs/04-subagents.gif" alt="子代理三栏工作区：建模小屋并行跑 SolidWorks，实时可见" width="720">
+  <img src="assets/gifs/04-subagents.gif" alt="子代理工作区显示各建模房间的进展" width="720">
 </p>
 
-> 装配体不是一个大脚本能画完的。工程模式把它拆成若干**房间**，
-> 每个房间一个子代理，房间之间靠 SW 进程锁排队 —— 而不是靠人盯着。
+主对话按已批准的工程分析结果登记建模房间，每个房间指定一个子代理。独立房间按宿主并发上限分批启动，默认同一根会话最多 3 个子代理。对 SolidWorks 的操作仍需排队取得使用权。
 
-### 三层角色
+| 角色 | 负责什么 | 权限边界 |
+|------|----------|----------|
+| 主对话 | 工况与基线确认、终审批准、登记编制、调度房间和交付 | 只记录真实答复 |
+| 分析子代理 | 总控编排，Design 设计与审核，Math 计算比较，Coding 整理初版工序，Systems 独立复核 | 仅使用任务包公布的工具，独立提交结果 |
+| 建模小屋 | 按房间建模、验证并上报进度 | 只处理本房间零件 |
 
-| 角色 | 干什么 | 边界 |
-|------|--------|------|
-| **主对话（大屋）** | 问答、编排、建小屋、收尾 | 不自己跑分析；只能调根会话命令 |
-| **执行子代理** | 按插件派发的任务包求解单张专家卡 | 只准用 `engineering_analysis_step`（read / request / submit） |
-| **知识 / 设计 / 反驳** | 各司其职提交证据、方案与独立复审 | 只准用插件工具，禁 shell / 写盘 / 再委派 |
-| **建模小屋** | 各自建模、验证并上报进度 | 只做本房间 |
-
-房间数量**不固定**：由专家卡 `review` 提交的房间草案决定（1 ~ 24 个），
-每个房间必须写清 `parts`（负责哪些零件）与 `why`（为什么需要它）。
-草案只能由总计子代理提交、由**真实根会话**用 `register-design` 落盘，
-模型无法自报 ticket / revision / 分析者会话 ID。
+房间数量由已批准的建模草案决定，每个房间应写明 `parts` 和 `why`。主对话用 `register-design` 登记，凭证来自插件。
 
 ### 波次
 
@@ -292,28 +208,17 @@ python "<根>\tools\mode_gate.py" room-board --json
 旧实现的六态分类会把排队等锁的屋子误判成死，于是主对话重启一个其实活着的屋，
 两个子代理抢同一份 SW 文件。现在 `waiting_sw` 是一等状态，看板直接给 `safe_to_restart=false`。
 
-### 两条禁令 + 一个例外
+### 调度权限和用户确认
 
-1. **小屋不许越权**：建模小屋不能调 `mode_gate` / `workflow_gate` / `list_agents` /
-   `subagent_fork`，只做本房间的建模与验证。
-   **唯一例外是总计子代理与三个分析角色** —— 它们只能用插件工具
-   `engineering_analysis_step`，其余一律被记忆服务与插件守卫拒绝。
-2. **根会话命令不外借**：`init` / `provide_context` / `select` / `confirm-assembly` /
-   `recover` / `restart` / `reset` 只许主对话调用，子代理调一律返回 `ROOT_SESSION_REQUIRED`。
-
-这两条都在代码里按 `sessionId` 校验，不是提示词约定 —— 越权不是"不应该"，是**调不通**。
-
-### 小屋自己不会提问，所以有桥
-
-DSH 不允许子代理直接向用户提问（`userQuestions.ask()` 会校验 `agents.roots()`，
-子代理必抛 `DELEGATED_CALLER`）。`ask_user.py` 把问题登记到本小屋 → 卡片出现在右侧面板 →
-原地阻塞轮询直到你作答 → 答案以 **tool_result** 回到提问方。全程不结束回合。
+- 主对话负责 `init`、`provide_context`、`select`、`confirm-assembly`、房间调度和恢复。子代理不得重复初始化任务。
+- 分析子代理按身份提交结果，主对话负责提问并记录真人回执。
+- 若任务明确要求逐件确认，建模小屋上报参数和依据，主对话通过 `ask_user_question` 取得该件的真实答复后再通知小屋，不沿用上一件的确认。
 
 ---
 
 ## 🛡️ 三大防线：本项目的核心
 
-这是它和「普通 CAD 助手」最大的区别：**质量校验不是建议，是硬门禁**。
+模式 2 的材料和领域检查始终保留。下表及收尾流程中的防线②只在本任务开启仿真时执行。关闭仿真时用 `python "$engRoot\tools\physics_bridge.py" validate-domain <domain> --room <room> --params-file <设计参数.json>` 独立检查领域规则。
 
 | # | 防线 | 凭据 | 判不通过的依据 |
 |---|------|------|----------------|
@@ -376,7 +281,7 @@ $env:DSH_DEFENSE_BYPASS = 1                     # 环境变量
 | L4 | Gmsh + Elmer | 可选安装 |
 | L5 | SolidWorks Simulation API | SW Premium 许可 |
 
-### 疲劳是必过项，不是加分项
+### 开启仿真时须核验疲劳寿命
 
 - 方法：**Basquin S-N** + **Marin 修正**（ka/kb/kc/kd/ke）+ Goodman / Soderberg / Gerber 平均应力修正 + **Miner 线性累积损伤**
 - 每次 `solve_fea` 之后自动追加，结论并入 `gates` 与 `overall`
@@ -515,9 +420,12 @@ python "$T\_root.py"            # 不确定根目录？先跑这个自检
 
 | 子命令 | 用途 |
 |--------|------|
-| `init "<任务>"` | 初始化任务，返回第 1 步（模式确认 + 并行策略 D/E + 搭建方式 A/B/C） |
-| `provide_context "<回答>"` | 推进状态机，**需调用 3 次**（模式确认 → 需求强度 → 汇总估算） |
-| `select C,E` | 锁定搭建方式与并行策略 |
+| `init "<任务>" --mode 1` 或 `--mode 3` | 登记直接画图或按完备方案建模的任务，返回工具选择建议 |
+| `finish-direct` | 模式 1 和 3 核验交付物后收尾 |
+| `init "<任务>"` 或 `init "<任务>" --mode 2` | 初始化模式 2 任务，主对话立即按 `next_tool` 进入工程分析 1.1 |
+| `provide_context "<已确认工况原文>"` | 人工批准且登记编制后调用一次，生成载荷工况 |
+| `confirm-load "<用户原话>"` | 在载荷来自估算时登记用户复核结果 |
+| `select` | 无参启动并行建模，随后按波次进入总装和出图 |
 | `confirm-assembly "<清单>"` | 第 1 波完成后确认总装 |
 | `check-part` / `verify-ownership` | 零件归属校验 / 总装前去重核对 |
 | `status` / `gate-summary` / `check` | 状态 / 总览 / 是否允许建模 |
@@ -539,7 +447,7 @@ python "$T\_root.py"            # 不确定根目录？先跑这个自检
 | **外部监控器** | `sw-monitor status` / `attach --drained` / `recover --reason` / `plan` |
 | 子代理 | `subagent-assign`（**每次 fork 后必做**） / `subagent-free` / `subagent-status` / `whoami` |
 | 心跳 | `room-heartbeat`（辅助证据） / `room-heartbeat-check` |
-| 授权 | `confirm-part <房间> <零件>`（C 模式） / `room-artifact` |
+| 授权 | `confirm-part <房间> <零件>`（任务明确要求逐件确认时） / `room-artifact` |
 | 看护 | `sw-guard-start` / `sw-guard-stop` / `sw-guard-status`（CPU / 内存 > 85% 立刻关 SW） |
 | 维护 | `doctor` / `rooms-reset` / `stale-artifacts` / `residue-check` / `platform-refresh` |
 
@@ -588,7 +496,7 @@ DSH-SW-and-CAD-main/
 │   ├── agent.cordis.yml          # 历史清单（运行时不加载，仅对照）
 │   ├── README.md                 # 架构与门禁细节（更技术向）
 │   ├── skills/                   # 8 个技能
-│   │   ├── mode-selection/       # 强制入口：模式选择 + 门禁流程
+│   │   ├── mode-selection/       # 任务识别与工程分析入口
 │   │   ├── assembly-orchestration/ # 多屋编排
 │   │   ├── cad-workflow/         # AutoCAD 工作流
 │   │   ├── sw-design/            # SW 设计 + GB/T 制图
@@ -642,7 +550,7 @@ DSH-SW-and-CAD-main/
 
 ---
 
-## 🤖 Webots 仿真（可选，默认关闭）
+## 🤖 Webots 补充仿真（MCP 服务默认关闭）
 
 > 接入的是官方交付补丁 `f04ac75a`（86 文件：`engineering/tools/webots_mcp/` 的 MCP server、
 > 转换器、证据读取器 + 12 份契约文档 + 测试）。**它是外围承载，不是物理核心** ——
@@ -651,15 +559,9 @@ DSH-SW-and-CAD-main/
 
 ### 它挂在主流程的哪个位置
 
-**不是第四种模式**。仿真发生在模型已经存在之后：
+只有开启仿真、FEA 与疲劳校核仍无法覆盖所需的运动或碰撞验证，且本次返回 `simulation_result.webots_eligible=true`，才能补充 Webots。强度或疲劳判定为 `FAIL` 时保留失败结论。
 
-```
-Mode 1/2/3 判定 → 门禁 → 建模 → 三大防线 → 出图
-                                     ↘ （可选）Webots 仿真 → 报告/证据 → 只读回看
-```
-
-它**消费** `select` 建立的 task/room 身份，所以必须在 `select` 之后、`room-end` 之前跑；
-房间收尾后没有合法身份，只读接口会返回 `CONTEXT_UNAVAILABLE`。
+模式 1 和 3 在 `direct_modeling` 阶段由工程根会话使用宿主绑定的「主会话建模」身份。模式 2 在 `select` 后、`room-end` 前使用本任务唯一绑定的活跃小屋。查询、取消和安全停止也要核对归属。
 
 ### 三个入口
 
@@ -933,8 +835,9 @@ What makes it different from a chat assistant that writes CAD scripts:
 | **Built-in FEA** | pure-Python CST / CTE solver, optional Gmsh / CalculiX / Code_Aster / SW Simulation |
 | **Fatigue by default** | Basquin S-N + Marin + Miner, 30-year design life |
 | **Three defense lines** | material / physics / domain, enforced by **host-signed HMAC credentials** |
-| **Multi-room subagents** | assembly split into rooms, process-level FIFO lock around SolidWorks |
-| **Gated workflow** | analyst subagent runs a ten-stage pipeline, then a pre-delivery check |
+| **Multi-room subagents** | Independent rooms run in parallel. The external monitor grants exclusive access to SolidWorks. |
+| **Task routing** | The main agent reproduces three-view drawings in AutoCAD or SolidWorks and models fully specified designs directly in SolidWorks. |
+| **AI-led mechanical design** | Step 1.1 confirms the requirements. Independent analysis tasks run in parallel after plan approval. Modeling follows independent review and user approval. |
 Quick start (Windows, DSH 0.2.x):
 
 ```powershell

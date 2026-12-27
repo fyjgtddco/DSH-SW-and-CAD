@@ -1,0 +1,222 @@
+import { optimizeCardSelection } from '../analysis-optimizer.js';
+
+// A short excerpt from a verified card. References are reading leads only,
+// never extra mandatory dependencies or proof that an input was supplied.
+export function cardInputGuide(card,body) {
+  const lines=body.split(/\r?\n/).map(line=>line.trim().replaceAll('**',''));
+  const cells=line=>line.replace(/^\||\|$/g,'').split('|').map(x=>x.trim());
+  const inputs=[],references=new Set();
+  function add(value,source='',unit=''){
+    if(!value)return;
+    inputs.push([value,unit==='—'?'':unit,source&&'←'+source].filter(Boolean).join(' '));
+    for(const m of source.matchAll(/(?:^|[，,、；;：:\s(（])([A-Z][A-Z0-9]*-(?:[A-Z0-9]+-)*\d{2,4})(?![\w-])/g))references.add(m[1]);
+    const local=/^(\d{3})\s*卡(?:输出|给出|提供|结果)?$/.exec(source);
+    if(local&&/-\d{3}$/.test(card.id))references.add(card.id.slice(0,-3)+local[1]);
+  }
+  const header=lines.findIndex(t=>/^\|\s*(?:输入|输入字段|输入量|必需输入)\s*\|/.test(t)&&/来源|单位/.test(t));
+  if(header>=0){
+    const columns=cells(lines[header]),source=columns.findIndex(c=>c.includes('来源')),unit=columns.findIndex(c=>c.includes('单位'));
+    for(let i=header+1;lines[i]?.startsWith('|');i++){
+      const row=cells(lines[i]);
+      if(row.length===columns.length&&!/^:?-+:?$/.test(row[0]))add(row[0],row[source],row[unit]);
+    }
+  }
+  if(!inputs.length){
+    const inline=lines.find(t=>/^(?:-\s*|\|\s*)?(?:必需输入|输入字段|必要输入)\s*[:：|]/.test(t)&&!t.includes('来源/回执'));
+    const index=lines.findIndex(t=>/^输入字段.*来源.*[：:]$/.test(t));
+    const value=inline?.replace(/^.*?(?:必需输入|输入字段|必要输入)\s*[:：|]\s*/,'').replace(/\|$/,'')||
+      (index>=0?lines[index+1]:card.inputs);
+    if(typeof value==='string'&&!/^(?:来源\/回执|无$|未拆出|—|待补)/.test(value.trim()))add(value.trim());
+  }
+  references.delete(card.id);
+  if(!inputs.length)return;
+  const summary=inputs.join('；');
+  return {inputs:summary.length>240?summary.slice(0,238)+'…':summary,...(references.size?{references:[...references]}:{})};
+}
+
+// A frozen engineering baseline may describe scope in prose, even on tasks
+// predating the current workflow. Never promote keyword hints, question text,
+// an unconfirmed input or a depth preset into an engineering obligation.
+function scopeFacts(baseline) {
+  const facts = [];
+  function add(source, value, direct) {
+    if (typeof value !== 'string') return;
+    for (const clause of value.split(/[，。；,;!?！？\n]|但(?:仍|需|要)?|而是/)) {
+      const text = clause.trim();
+      if (!text || /^(?:full|lite)$/i.test(text)) continue;
+      // Preserve an entire negative enumeration, e.g. 不含视觉、测温和寿命校核.
+      const neg = text.search(/无需|不(?:用|必|需|要|含|做|涉及|考虑|校核|包含|采用|要求|设计|适用|使用)|不在.*范围|排除|取消|禁止|无(?:明显|显著|额外|任何)?(?:冲击|载荷突变|定位|精度|疲劳|振动)|未(?:要求|确定)|是否|待定/);
+      if (neg !== 0) facts.push({ source, text: neg < 0 ? text : text.slice(0, neg), direct });
+      if (neg >= 0) facts.push({ source, text: text.slice(neg), direct, negative: true });
+    }
+  }
+  for (const [key, input] of Object.entries(baseline.inputs ?? {})) {
+    if (input?.source?.messageId && input.unit === 'text') add('inputs.' + key, input.value, true);
+  }
+  add('requirement', baseline.requirement?.text, true);
+  for (const key of ['acceptance', 'operatingConditions', 'functions', 'boundaries', 'depth']) {
+    const values = baseline[key];
+    for (const text of Array.isArray(values) ? values : [values]) add(key, text, false);
+  }
+  return facts;
+}
+
+// A method ID is an exact mapping to a reviewed catalogue entry. Conditional
+// leads are offered for reading only, never counted as a match or auto-selected.
+function engineeringRequirements(baseline, plan) {
+  const facts = scopeFacts(baseline);
+  const find = pattern => {
+    const fact = facts.find(f => (f.direct || !f.negative) && pattern.test(f.text));
+    if (!fact || fact.negative) return null;
+    // Preserve the matched fragment even when it occurs late in a long list.
+    const offset = Math.max(0, fact.text.search(pattern) - 32);
+    return {source: fact.source, text: fact.text.slice(offset, offset + 100)};
+  };
+  const requirements = [];
+  const add = (id, goal, fact, checks, methods = [], leads = []) => {
+    if (!fact) return;
+    requirements.push({ id, goal, source: fact.source, evidence: fact.text.slice(0, 100),
+      suggestedChecks: checks, methods, leads });
+  };
+  const arm = find(/机械臂|机械手|机器人手臂|机器人关节|robot(?:ic)? arm|manipulator/i);
+  const shaft = find(/传动轴|转轴|关节轴|轴系|轴强度/);
+  const impact = find(/冲击(?:载荷|负荷|工况|或突变|下|力)|(?:载荷|负荷|负载).{0,6}(?:冲击|突变|突增|骤变)|重复冲击|单次冲击|冲击$/);
+  const variable = find(/变幅|分级载荷|多级载荷/);
+  const repeated = find(/重复冲击|反复冲击|冲击次数/);
+  const rod = find(/杆件|杆结构|连杆|梁结构/);
+  const motor = find(/电机|电动机|电驱动/);
+  const servo = find(/交流伺服/);
+  const electric = motor || !find(/气动|液压|气缸|油缸|手动驱动|纯机械驱动/);
+  add('impact', '冲击峰值与载荷谱', impact,
+    ['区分单次冲击与重复冲击，核对作用点、方向、峰值、持续时间与频次来源', '把最不利载荷传给受力件和驱动校核', '受冲击的接合面若采用螺栓连接，一并核对螺栓组载荷、预紧力、强度和防松措施'],
+    [], [repeated && 'D05-C05', rod && 'A06-004', 'V7-J02-R3-01-008']);
+  if (!impact) add('duty', '动载荷与工作循环', find(/载荷谱|负载谱|反复启停|频繁换向|动载荷|循环载荷/),
+    ['核对载荷历程、工作循环、采样与换算依据'], ['V7-J02-R3-01-008']);
+  add('strength', '危险截面与强度校核', find(/(?<!疲劳|抗拉|屈服|材料)强度|危险截面|承受冲击|应力校核|承载能力校核/),
+    ['从作用点追溯受力路径和危险截面', '用截面尺寸、材料许用值与峰值应力给出裕量，说明适用的强度准则'],
+    [], [shaft && 'V3-L02-006', 'V1-A05-005']);
+  add('life', '疲劳与寿命校核', find(/疲劳|(?<!磨损|润滑)寿命(?:校核|验算|计算|要求|目标|设计|评估|验证)|循环寿命|耐久性/),
+    ['核对循环次数和载荷谱，区分疲劳、磨损和额定寿命', '依据材料或部件数据核验寿命与安全裕量'],
+    [], [variable && 'D03-04', repeated && 'D05-C05', 'D01-01']);
+  add('drive', '驱动与传动匹配', find(/驱动(?:器|与传动|选型|系统|方案|匹配|与结构)|传动(?:与驱动|选型|方案|系统|匹配)|电机选型|电动机选型|减速器选型/),
+    ['从工作循环、运动和负载推导峰值与持续需求', '按实际驱动形式核对速比、效率、惯量与额定能力，选型结果回算负载',
+      '按实有部件逐级核对电机、减速器、联轴器与关节轴的接口和验收依据。先初算轴径再选轴承，选定后回代校核'],
+    [], [arm && electric && 'V5-C04-005', servo && 'V5-B04-018', motor && 'V5-A05-002', find(/减速器|减速机/) && 'V5-B04-031']);
+  add('accuracy', '定位精度与误差预算', find(/定位精度|重复定位|一般定位|精密定位|绝对定位|定位能力|定位与承载|轮廓精度|误差预算|测量精度|定位误差|公差分配/),
+    ['区分准确度与重复性，核对基准、误差传递和验收方法', '涉及轴孔配合与形位公差时，统一要素清单、配合代号与基准，避免两题分别定值'], [], [arm && 'V5-C01-003', 'D03-012']);
+  add('stiffness', '刚度与变形校核', find(/刚度|挠度|变形校核/),
+    ['由载荷、支承边界和截面核对变形，传递至定位或接口验收'], [], [arm && 'V5-C01-016', rod && 'V1-A05-013']);
+  add('toolInterface', '工具接口与末端载荷', find(/带工具|工具接口|工具安装|末端接口|末端执行器接口|末端工具/),
+    ['核对安装基准、连接方式与工作净空', '工具质量、重心和作业反力须进入上游负载模型', '核对载荷路径中各安装座、座孔和法兰的实体归属及尺寸来源']);
+  const freeInterface=facts.some(f=>f.source==='inputs.scopeInterface'&&!f.negative&&/全新设计|接口可自定/.test(f.text));
+  add('interface', '安装接口与约束', find(freeInterface?/安装空间受限|安装空间有限|受限安装空间/:
+    /沿用现有|沿用既有|已有安装|安装孔位|安装空间受限|安装空间有限|受限安装空间/),
+    ['核实沿用条件、安装基准、外形净空与装配干涉']);
+  add('hold', '失电保持与防回驱', find(/失电.*保持|断电.*保持|断电制动|停机保持|防坠|防回驱|不允许回退/),
+    ['区分停车与保持，按实际载荷核对失电后的受力路径与保持能力'], [], ['V3-O06-001']);
+  add('wear', '磨损寿命与维护', find(/磨损寿命|磨损率|耐磨性/),
+    ['核对接触副、材料、润滑、工作循环与允许磨损量，明确检修判据']);
+  add('thermal', '温度监测与热边界', find(/温度监测|温度闭环|测温|温度报警|热变形校核/),
+    ['核对温度范围、测点、热源和验收条件，区分监测与闭环控制']);
+  add('contact', '接触限制与夹持', find(/非接触搬运|仅边缘接触|只能接触边缘|不能夹压/),
+    ['核对允许接触区、受力方向和工件损伤风险，按实际限制排除不适用的末端方案']);
+  add('freedom', '构型与自由度', find(/自由度|构型选择/),
+    ['按位置、姿态与约束核实所需独立运动'], ['V5-C01-006', 'V5-C02-004']);
+  add('reach', '工作空间与带载可达性', find(/工作空间|可达范围|可达性|作业半径/),
+    ['按实际作用点和工况区分几何可达、姿态与带载范围'], ['V5-C01-008']);
+
+  // Preserve checks already emitted by the scope and specialty rules. These
+  // are still review obligations, even where an index search returns a hit.
+  for (const key of plan.requiredChecks ?? []) {
+    if (requirements.some(r => r.source === 'inputs.' + key)) continue;
+    const input = baseline.inputs?.[key];
+    const answer = input?.source?.messageId ? input.value : null;
+    const goal = typeof answer === 'string' && answer.trim() ? answer.slice(0, 60) : key;
+    add(key, goal, { source: 'inputs.' + key, text: goal }, ['核对适用边界、验收指标与证据来源']);
+  }
+  for (const spec of plan.specialtyChecks ?? []) {
+    add('specialty.' + spec.subject, spec.subject, { source: 'specialtyChecks', text: spec.topic || spec.subject },
+      [spec.topic || '核对专项工况和验证办法']);
+  }
+  for (const [index, topic] of (plan.reviewTopics ?? []).entries()) {
+    if (!(plan.specialtyChecks ?? []).some(spec => spec.topic === topic))
+      add('review.' + index, topic, { source: 'reviewTopics', text: topic }, [topic]);
+  }
+  return requirements;
+}
+
+export function cardEligibility(plan, db, canInspect) {
+  const blocked = new Set([...(plan.pending ?? []), ...(plan.excluded ?? []), ...(plan.alternatives ?? [])].map(c => c.id));
+  return id => {
+    const card = db.cards.get(id);
+    return card && !blocked.has(id) && canInspect(id) && !db.paused.has(id) &&
+      !db.unresolved.has(id) && !db.cycles.has(id) && card.use !== '仅参考' &&
+      !(plan.negativeTerms ?? []).some(term => term && (id === term || card.title.includes(term)));
+  };
+}
+
+// A reference may be satisfied transitively or by a different method.
+// Surface missing links for review without imposing another approval step.
+export function inputSourceGaps(guide,rows,focus=rows) {
+  if(!guide)return [];
+  const byId=new Map(rows.map(c=>[c.id,c])),gaps=[];
+  for(const {id} of focus){
+    const refs=guide[id]?.references;
+    if(!refs?.length)continue;
+    const upstream=new Set([id]);
+    for(const key of upstream)for(const d of byId.get(key)?.dependencies??[])upstream.add(d.cardId);
+    const missing=refs.filter(ref=>!upstream.has(ref));
+    if(missing.length)gaps.push({id,missing,inputs:guide[id].inputs});
+  }
+  return gaps;
+}
+
+export function planEngineeringCoverage(baseline, plan, db, canInspect,topics=[]) {
+  const selected = new Map(plan.selected.map(card => [card.id, card]));
+  const eligible = cardEligibility(plan, db, canInspect);
+  const requirements = engineeringRequirements(baseline, plan).map(({ methods, leads, ...goal }) => {
+    const matchedIds = methods.filter(id => {
+      const card = selected.get(id);
+      return card?.sha256 && card.why && card.exclusionCheck && eligible(id);
+    });
+    const candidateIds = matchedIds.length ? [] : [...methods, ...leads].filter(id =>
+      id && !selected.has(id) && eligible(id)).slice(0, 2);
+    return { ...goal, matchedIds, candidateIds };
+  });
+  const selection = optimizeCardSelection({
+    goals: requirements.map(r => r.goal), requiredIds: [...selected.keys()],
+    candidates: [...selected.values()].map(card => ({
+      id: card.id, layer: card.layer, cost: card.layer === '按需设计' ? 1.2 : 1,
+      coverage: requirements.filter(r => r.matchedIds.includes(card.id)).map(r => r.goal)
+    }))
+  });
+  // Optimize the first read_cards batch separately. A card can help investigate
+  // several gaps, but its predicted utility must not become actual coverage.
+  const leads = new Map();
+  const sources=Object.entries(plan.inputGuide??{}).flatMap(([id,guide])=>{
+    const references=guide.references?.filter(ref=>!selected.has(ref)&&eligible(ref))??[];
+    return references.length?[{goal:id+' 的输入来源',candidateIds:references,priority:3}]:[];
+  });
+  for (const {candidateIds, goal,priority=1} of [...sources,...requirements,...topics]) {
+    for (const [rank, id] of candidateIds.entries()) {
+      if(selected.has(id)||!eligible(id))continue;
+      if (!leads.has(id)) leads.set(id, { id, coverage: [], priority: priority - rank });
+      const lead=leads.get(id);
+      lead.priority=Math.max(lead.priority,priority-rank);
+      if(!lead.coverage.includes(goal))lead.coverage.push(goal);
+    }
+  }
+  const optionalRecommendations = optimizeCardSelection({
+    goals: [...selection.uncovered,...sources.map(r=>r.goal),...topics.map(r=>r.goal)], candidates: [...leads.values()], maxCards: 4
+  }).selected;
+  const readingHints = optionalRecommendations.map(id => {
+    const {title, layer, trigger, exclude,up=[]} = db.cards.get(id);
+    const prerequisites=up.filter(ref=>!selected.has(ref));
+    return {id, title, layer, for:leads.get(id).coverage,trigger: trigger?.slice(0, 80), exclude: exclude?.slice(0, 80),
+      ...(prerequisites.length?{prerequisites}: {})};
+  });
+  return { ...selection, requirements, optionalRecommendations, readingHints,...(topics.length?{topics}:{}),
+    complete: selection.complete && !sources.length && !topics.length && plan.selected.some(card => card.layer === '按需设计') &&
+      !plan.questions?.length && !plan.pending?.length &&
+      !plan.alternatives?.length && !plan.requiredReview?.length && !plan.specialtySearchRequired };
+}

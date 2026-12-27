@@ -57,7 +57,7 @@ window.__ModuleLoader__.load({
     var ENG_LOCALE_NS = 'dsh-engineering-ui';
     var ENG_ZH = {
       nav: '工程模式',
-      catalogNav: '工程模型插件',
+      catalogNav: '工程模式专属插件页',
       title: '工程模式',
       subtitle: 'SolidWorks / CAD 机械设计工作流的专用设置',
       connectionGroup: '连接区',
@@ -121,7 +121,7 @@ window.__ModuleLoader__.load({
     };
     var ENG_EN = {
       nav: 'Engineering Mode',
-      catalogNav: 'Engineering plugins',
+      catalogNav: 'Engineering Mode Plugins',
       title: 'Engineering Mode',
       subtitle: 'SolidWorks / CAD mechanical design workflow settings',
       connectionGroup: 'Connections',
@@ -186,6 +186,237 @@ window.__ModuleLoader__.load({
     // 其余工程面板沿用旧组件，统一在 React 节点边界翻译常见 UI 文案。
     // 未收录的动态内容保持原文，避免改动用户输入、模型输出和文件内容。
     var ENG_RAW_EN = {
+      'lib/index.js（宿主） · lib/client.js（浏览器）': 'lib/index.js (host) · lib/client.js (browser)',
+      '见 tools/solidworks-modeling.md': 'See tools/solidworks-modeling.md',
+      'physics-in-loop 技能 · load_cases/*.json': 'physics-in-loop skill · load_cases/*.json',
+      'python "<根>\\tools\\sw_bridge.py" run <脚本>': 'python "<root>\\tools\\sw_bridge.py" run <script>',
+      'python "<根>\\tools\\part_registry.py" …': 'python "<root>\\tools\\part_registry.py" …',
+      'python "<根>\\tools\\defense_gate.py" check-room <房间>': 'python "<root>\\tools\\defense_gate.py" check-room <room>',
+      'python "<根>\\tools\\ac_validate.py" …': 'python "<root>\\tools\\ac_validate.py" …',
+      'python "<根>\\tools\\sw_monitor\\monitor.py"': 'python "<root>\\tools\\sw_monitor\\monitor.py"',
+      'python "<根>\\tools\\mode_gate.py" room-start <房间>': 'python "<root>\\tools\\mode_gate.py" room-start <room>',
+      'workflow_gate.py init "<任务>" --mode 1|2|3 · 模式 2 继续调用 engineering_analysis_step(taskId="当前任务 ID", action="start")': 'workflow_gate.py init "<task>" --mode 1|2|3 · For mode 2, continue with engineering_analysis_step(taskId="current task ID", action="start")',
+      // 工程目录（宿主下发的名称和说明）
+      '工程设计分析': 'Engineering design analysis',
+      '确认设计前提后，总控按项目需要编排求解和复核。': 'Once design inputs are confirmed, the coordinator schedules analysis and reviews for this project.',
+      '总控核对功能、工况、约束和验收，主对话收取真人答复。': 'The coordinator checks functions, operating conditions, constraints and acceptance criteria. The main conversation collects your answers.',
+      'Design 选卡后查漏，Math 计算，Coding 按已归档尺寸编写 SW 初版，Systems 在 4.1 独立终审。': 'Design checks the selected cards for gaps. Math calculates values. Coding drafts the SolidWorks model from recorded dimensions. Systems independently reviews it at step 4.1.',
+      '人工批准的当前版本才可登记建模规格。': 'Only the current version approved by a person can be used to register modeling specifications.',
+      '工程模式 → 工程流程及运行日志。': 'Engineering Mode → Workflow and run log.',
+      '开工确认、独立复核和人工签核': 'Kickoff confirmation, independent review and manual sign-off', '金鱼记忆': 'Goldfish memory',
+      '同一子代理每换一步，就从当前任务包开始。上一步的对话不会带入。': 'Each step starts with its own task package. The same sub-agent can continue without carrying over the previous conversation.',
+      '从 2.1 选卡到最后一道 3.x 工程题，每项任务单独建立模型上下文。': 'From card selection at 2.1 through the last 3.x engineering task, each task gets a separate model context.',
+      '同一步可以继续追问、补充输入或重试。切换步骤后，模型看不到旧对话、摘要和工具记录。': 'Follow-up questions, extra input and retries are available within a step. After a step change, the model no longer sees previous messages, summaries or tool records.',
+      '工程设计分析负责下发任务和必要依赖、接收结果及总结。原会话记录仍可查看。': 'Engineering design analysis sends the task and its dependencies, receives results and summarizes them. The original conversation stays accessible.',
+      '同时提供步骤记忆服务 engineeringStepMemory（步骤状态持久化、准入与工具守卫），供七阶段专家卡与本插件共用。': 'The shared engineeringStepMemory service persists step state and checks access and tool use for this plugin and the seven-stage expert cards.',
+      '工程模式专属插件页 → 专属插件 → 金鱼记忆': 'Engineering Mode Plugins → Dedicated plugins → Goldfish memory',
+      '仅限分析子代理。主对话、需求确认、最终复核和建模不启用金鱼记忆。': 'Only analysis sub-agents use it. The main conversation, requirements confirmation, final review and modeling are excluded.',
+      '工程工作台 UI': 'Engineering workbench UI',
+      '把上面这些全部接成看得见的界面：三栏工作区、运行日志、零件进度、设置页。': 'Provides the three-column workspace, run log, part progress and settings.',
+      '子代理三栏工作区（主对话 / 频道列表 / 实时工作区），右侧接管官方子代理页。': 'The sub-agent workspace shows the main conversation, channel list and live workspace. It manages the right panel.',
+      '会话页签「工程模式」：工程流程、日常使用、开发者使用（运行日志 + 诊断日志）。': 'The Engineering Mode conversation tab contains Workflow, Daily use and Developer, including run and diagnostic logs.',
+      '零件进度看板、运行日志、连接区、工程环境检查、模型自动接管 —— 都在设置页与面板里。': 'Panels and settings show part progress, logs, connections, environment checks and model fallback.',
+      '同时是宿主半：所有 /dsh-engineering-ui/* 端点（门禁、连接、防线签名、日志）都由它注册。': 'It also registers all /dsh-engineering-ui/* host endpoints for checks, connections, report signatures and logs.',
+      '左栏面板入口；会话页签「工程模式」；设置 → 工程模式；右列子代理工作区。': 'The sidebar, the Engineering Mode tab, Settings → Engineering Mode and the sub-agent workspace on the right.',
+      '—（它是通道，不是门）': '— Display and communication only', 'SolidWorks 桥接': 'SolidWorks bridge',
+      'Python win32com 驱动 SolidWorks 2018~2025，单位统一 mm。': 'Drives SolidWorks 2018–2025 with Python win32com. Dimensions use millimeters.',
+      '建模脚本只能通过它落到 SW：run / save / show / status / doctor。': 'Modeling scripts use the bridge for run, save, show, status and doctor commands.',
+      '连接只用 Dispatch（SW 不注册 ROT），失败按「常见SW启动失败问题.md」逐条排查。': 'Connections use Dispatch because SolidWorks does not register in the ROT. For errors, see 常见SW启动失败问题.md.',
+      'SW 是进程级单实例：并发驱动会串写，所以谁在用由外部监控器发许可、FIFO 排队。': 'The external monitor grants access in FIFO order so simultaneous operations cannot write to the same SolidWorks instance.',
+      '终端（python sw_bridge.py …）；设置页「连接区」的 SOLIDWORKS 连接状态。': 'Run python sw_bridge.py in a terminal or check SOLIDWORKS under Connections in Settings.',
+      'sw_guard（房间锁 / 单实例复用 / 命令许可）': 'sw_guard checks room locks, instance reuse and command permissions',
+      '建模 API 层（swapi）': 'Modeling API (swapi)',
+      '建模脚本真正调用的一层：草图、拉伸、切除、圆角、阵列、装配配合。': 'Scripts use this layer for sketches, extrusions, cuts, fillets, patterns and assembly mates.',
+      '把 SW COM 的细碎调用封成「一步一件事」，脚本出错能定位到具体特征。': 'It groups SolidWorks COM calls by operation so each error can be traced to a feature.',
+      '统一的单位与容差在这里，脚本里不再出现英寸/毫米换算。': 'Centralized units and tolerances keep inch-to-millimeter conversions out of scripts.',
+      '终端；建模脚本内部。': 'In the terminal and inside modeling scripts.', '零件台账': 'Part registry',
+      '「这个零件是不是已经建过了」的唯一判据，带任务归属与 SHA-256 指纹。': 'Records which parts exist, their tasks and SHA-256 fingerprints.',
+      '建模前查重：台账有记录 + 文件真在磁盘 + 尺寸/材料一致 → 判 reuse，禁止再建同名件。': 'Before modeling, reuse a registered part when the file exists and its dimensions and material match. Do not rebuild a matching part with the same name.',
+      '建模后自动登记：每个 .sldprt 取 sha256，材料与包围盒从旁挂文件读。': 'After modeling, register the SHA-256 of each .sldprt and read the material and bounding box from its sidecar file.',
+      '缺可比字段一律判 unknown，绝不折叠成「已建好」；审计时重算指纹，不一致即 tampered。': 'Missing comparison data gives unknown. Audits recalculate fingerprints and flag mismatches as tampered.',
+      '零件进度看板（左栏红线下方 / 开发者使用页）。': 'Part progress in the sidebar and Developer view.',
+      '查重闸（同名同规格不得重建）': 'Prevents duplicate parts with the same name and specifications', '三大防线': 'Engineering checks',
+      '材料 / 物理 / 领域三道代码级硬门禁，凭据必须宿主签名（HMAC 仅内存）。': 'The host signs evidence for material, physical and domain checks. The HMAC key stays in memory.',
+      '① 材料：.sldprt 必须带 <零件>.material.json，禁缺失、禁密度 1000（水）、禁跨标准替代。': 'Material checks require a <part>.material.json file for each .sldprt. Missing data, water density (1000) and substitutions across standards are rejected.',
+      '② 物理：每个房间必须出 reports/<房间>.physics.json，FAIL 或寿命不足直接拒 room-end。': 'Each room needs reports/<room>.physics.json. A FAIL or insufficient service life blocks room-end.',
+      '③ 领域：每个房间必须出 reports/<房间>.domain.json，有 CRITICAL 拒绝 room-end。': 'Each room needs reports/<room>.domain.json. A CRITICAL finding blocks room-end.',
+      '改报告文件必验签失败并进 .defense/quarantine —— 这就是「不许自己写合格证」。': 'Edited reports fail signature verification and go to .defense/quarantine.',
+      '设置页「工程环境检查」；房间结束时的阻断信息；reports/ 下的凭据文件。': 'Environment check, room completion messages and evidence in reports/.',
+      '材料 / 物理 / 领域（fail-closed：宿主不可用即不通过）': 'Material, physical and domain checks require an available host',
+      '物理仿真（FEA / 疲劳）': 'Physical simulation (FEA / fatigue)',
+      '纯 Python + numpy 的有限元（2D CST / 3D CTE）与 Basquin+Miner 疲劳校核。': 'Python and NumPy finite elements (2D CST and 3D CTE) with Basquin and Miner fatigue checks.',
+      '从载荷工况 JSON 出发：网格 → 求解 → 应力/位移 → 安全系数 → 迭代。': 'Start with load case JSON, then mesh, solve, check stress and displacement, evaluate safety factors and iterate.',
+      '材料取 GB 库（E-ν-σy-σb-ρ），疲劳按 Marin 修正 + Miner 累积损伤，默认 30 年寿命。': 'Uses GB material data (E, ν, σy, σb and ρ), Marin corrections and Miner cumulative damage. The default service life is 30 years.',
+      '可选接 Gmsh / CalculiX / Code_Aster / SW Simulation，没有也能跑纯 Python 那条路。': 'Optional solvers include Gmsh, CalculiX, Code_Aster and SW Simulation. The Python solver can run independently.',
+      'reports/<房间>.physics.json；运行日志的物理校核记录。': 'See reports/<room>.physics.json and the physical checks in the run log.',
+      '物理防线（安全系数 / 位移 / 寿命）': 'Safety factor, displacement and service life',
+      'CAD 出图与几何校验（CADX）': 'CAD drawings and checks (CADX)',
+      'AutoCAD 侧出图（DWG/DXF/PDF）+ CADX 七项几何检查。': 'AutoCAD drawing export (DWG, DXF and PDF) and seven CADX geometry checks.',
+      '三视图 + 等轴测 → .SLDDRW / .DWG / .DXF / .PDF，按 GB/T 排版规范。': 'Exports three standard views and an isometric view as SLDDRW, DWG, DXF or PDF with GB/T layouts.',
+      'CADX 七项：图层、图幅、线型、重叠、尺寸链、标注完整性、视图一致性。': 'CADX checks layers, sheet size, line types, overlap, dimension chains, annotation completeness and view consistency.',
+      '几何对不上就不算交付 —— 这是「出图」与「真出图」的分界线。': 'Delivery requires matching geometry.',
+      '交付目录 output/；运行日志的图纸校验记录。': 'The output/ directory and the drawing checks in the run log.',
+      'CADX 七项几何检查': 'Seven CADX geometry checks', 'SW 外部监控器': 'External SolidWorks monitor',
+      '进程外的独立服务：谁拿到 SolidWorks、排第几、建到哪一步，都由它裁决。': 'An independent service tracks who has SolidWorks access, queue position and modeling progress.',
+      'SW 是单实例，多小屋同时建模会串写。监控器发许可、FIFO 排队，等待的房间是 waiting_sw。': 'SolidWorks has a single instance. The monitor grants access in FIFO order and marks queued rooms as waiting_sw.',
+      '逐零件看板：part-saved 对同一路径做 FILE_ALREADY_ASSIGNED 互斥认领。': 'The part-saved event prevents two parts claiming the same file path with FILE_ALREADY_ASSIGNED.',
+      '诊断日志（monitor_diagnostics）记录接管被拒、COM 失败、验收阻断，面板直接读它。': 'The panel reads monitor_diagnostics for denied requests, COM errors and blocked acceptance checks.',
+      '设置页「连接区」下方状态；开发者使用页的「诊断日志」；零件进度看板。': 'Status below Connections, Developer diagnostics and part progress.',
+      'SW 使用权（房间锁 + 命令许可）': 'Room locks and command permissions for SolidWorks', '工作流门禁': 'Workflow checks',
+      '主会话在这里登记和恢复任务。只有「AI自主设计机械任务」进入工程分析。': 'The main session registers and resumes tasks here. Only autonomous mechanical design runs engineering analysis.',
+      '模式 1 和 3 用 init "<任务>" --mode 1 或 --mode 3 登记，主会话直接绘图或建模，核对交付物后用 finish-direct 收尾。': 'Modes 1 and 3 use init "<task>" --mode 1 or --mode 3. The main session creates drawings or models, checks deliverables and runs finish-direct.',
+      '模式 2 用 init 登记任务后，主会话调用 engineering_analysis_step 的 start，直接进入 1.1 确认工程需求。': 'In mode 2, the main session registers the task with init, then calls engineering_analysis_step with start to confirm requirements at 1.1.',
+      '独立任务可以交给子代理并行处理。有依赖的任务等上游结果确认后再启动。': 'Independent tasks can run on parallel sub-agents. Dependent tasks wait for confirmed upstream results.',
+      '编排命令只许根会话调用；子代理调用一律拒绝（ROOT_SESSION_REQUIRED）。': 'Only the root session can call orchestration commands. Sub-agents receive ROOT_SESSION_REQUIRED.',
+      '会话页签「工程模式」→ 工程流程（当前阶段高亮）。': 'Engineering Mode → Workflow, with the active stage highlighted.',
+      '模式 2 建模前核对已批准的设计方案与房间编制': 'Mode 2 checks the approved design and room assignments before modeling',
+      '房间门禁（多屋协作）': 'Room checks (multi-room work)',
+      '模式 2 将批准的方案拆成「房间」，每间小屋独立建模、独立验收、独立下线。': 'Mode 2 divides the approved design into rooms. Each room models, validates and finishes independently.',
+      'room-start / room-end / room-fail 记录房间生命周期；外购件房间走 purchased 类型豁免建模。': 'room-start, room-end and room-fail track each room. Purchased parts use the purchased type and skip modeling.',
+      'C 模式（步步确认）是代码强制的：每个零件单独提问、单独答复、单独发授权令牌。': 'Mode C requires a separate question, answer and authorization token for each part.',
+      '看板九态：只有 done/failed/dead 允许重启；waiting_sw（排队等 SW）严禁判死。': 'Of the nine states, only done, failed and dead allow restart. A room in waiting_sw is queued for SolidWorks and must remain active.',
+      '左栏子代理列表；零件进度看板；运行日志的房间记录。': 'Sub-agent list, part progress and room entries in the run log.',
+      '房间验收（缺报告不许 room-end）': 'Room acceptance blocks room-end if a report is missing',
+      '技能目录 <DSH_HOME>/skills/sw-design/SKILL.md': 'Skill file <DSH_HOME>/skills/sw-design/SKILL.md',
+      'sw-design（SolidWorks 设计）': 'sw-design (SolidWorks design)',
+      '三维建模、装配、出图、GB/T 规范、CADX 校验的总技能。': 'Covers 3D modeling, assembly, drawings, GB/T standards and CADX checks.',
+      '进入建模阶段先加载它：它给出这一步的建模顺序、检查项与出图要求。': 'Load at the start of modeling for the order of operations, checks and drawing requirements.',
+      '技能目录 <DSH_HOME>/skills/cad-workflow/SKILL.md': 'Skill file <DSH_HOME>/skills/cad-workflow/SKILL.md',
+      'cad-workflow（CAD 工作流）': 'cad-workflow (CAD workflow)',
+      'AutoCAD 二维图纸设计与 DXF 几何验证。': 'Designs 2D AutoCAD drawings and verifies DXF geometry.',
+      '需要出 AutoCAD 图纸或做 DXF 几何验证时加载。': 'Use for AutoCAD drawings or DXF geometry checks.',
+      '技能目录 <DSH_HOME>/skills/solidworks-bridge/SKILL.md': 'Skill file <DSH_HOME>/skills/solidworks-bridge/SKILL.md',
+      'solidworks-bridge（桥接用法）': 'solidworks-bridge (bridge usage)',
+      'sw_bridge.py 的命令、返回码与排障。': 'Commands, return codes and troubleshooting for sw_bridge.py.',
+      '连接失败、脚本报错、SW 起不来时先看它。': 'Start here for connection, script or SolidWorks startup failures.',
+      '技能目录 <DSH_HOME>/skills/sw-to-cad/SKILL.md': 'Skill file <DSH_HOME>/skills/sw-to-cad/SKILL.md',
+      'sw-to-cad（零件转工程图）': 'sw-to-cad (part drawings)',
+      '从 .sldprt 一键生成标准三视图并导出 DWG/PDF。': 'Generates three standard views from a .sldprt and exports DWG or PDF.',
+      '单件出图的标准路径，出图前会走 CADX 校验。': 'For single-part drawings. Runs CADX checks before export.',
+      '技能目录 <DSH_HOME>/skills/physics-in-loop/SKILL.md': 'Skill file <DSH_HOME>/skills/physics-in-loop/SKILL.md',
+      'physics-in-loop（物理闭环）': 'physics-in-loop (validation)',
+      '从载荷工况到 FEA 验证、迭代优化，直到满足安全系数。': 'Iterates from load cases through FEA until the safety factor is met.',
+      '要做强度/寿命校核、拓扑优化时加载。': 'Use for strength, service life or topology optimization.',
+      '技能目录 <DSH_HOME>/skills/assembly-orchestration/SKILL.md': 'Skill file <DSH_HOME>/skills/assembly-orchestration/SKILL.md',
+      'assembly-orchestration（多屋协作）': 'assembly-orchestration (multi-room work)',
+      '主对话编排多个子代理（小屋）串行/并行，结果压缩传递。': 'The main conversation coordinates sequential or parallel sub-agents and sends condensed results.',
+      '模式 2 通过方案审核后，编排零件建模与总装。': 'In mode 2, schedules part modeling and final assembly after design review.',
+      '技能目录 <DSH_HOME>/skills/mode-selection/SKILL.md': 'Skill file <DSH_HOME>/skills/mode-selection/SKILL.md',
+      'mode-selection（模式选择）': 'mode-selection (task routing)',
+      'Agent 根据图纸、方案完整度和设计需求选择建模工具。': 'The agent chooses tools based on drawings, design completeness and requirements.',
+      '1 · 直接画图型任务。收到 CAD 三视图，主会话按需用 cad-workflow 和 ac_bridge.py 绘制二维图，用 sw-design 和 engineering_direct_part 重建三维模型。': '1 · Direct drawing. Given three CAD views, use cad-workflow and ac_bridge.py for 2D or sw-design and engineering_direct_part for 3D reconstruction.',
+      '2 · AI自主设计机械任务。需要设计方案或推导参数时，使用 engineering_analysis_step 分析、复核，再按批准的方案建模。': '2 · Autonomous mechanical design. For new solutions or derived parameters, use engineering_analysis_step for analysis and review. Model the approved design.',
+      '3 · 完备方案下的直接建模任务。主会话用 sw-design 和 engineering_direct_part 逐件建模，需要装配时再用支持装配的 SolidWorks 工具核对配合与干涉。': '3 · Direct modeling. Use sw-design and engineering_direct_part to build each part, then use SolidWorks assembly tools to check mates and interference when needed.',
+      '技能目录 <DSH_HOME>/skills/webots-simulation/SKILL.md': 'Skill file <DSH_HOME>/skills/webots-simulation/SKILL.md',
+      'webots-simulation（仿真）': 'webots-simulation (simulation)',
+      'Webots 场景、机器人驱动、传感器实验与碰撞证据。': 'Webots scenes, robot drives, sensor experiments and collision evidence.',
+      '仿真开启后先做 FEA 和疲劳校核。仅在仍需运动或碰撞验证且本次校核允许时加载 Webots。': 'With simulation enabled, run FEA and fatigue checks first. Load Webots only for outstanding motion or collision checks when the current results permit it.',
+      '现场与边界': 'Site', '设备装在哪、跟什么对接': 'Installation site and external interfaces', '工件与工艺': 'Workpiece',
+      '实际处理什么对象': 'Workpiece and process', '需求与验收': 'Requirements',
+      '哪些指标必须达到': 'Required performance and acceptance criteria', '功能与路线': 'Approach',
+      '需要哪些功能、有哪些方案': 'Functions and possible approaches', '骨架与接口': 'Interfaces',
+      '载荷、运动、基准与接口': 'Loads, motion, datums and interfaces', '零件与连接': 'Parts', '零件怎么实现功能': 'Parts and connections',
+      '整机集成': 'Integration', '装配、制造、维护怎么配合': 'Assembly, manufacturing and maintenance', '七阶段流程定位': 'Seven workflow stages',
+      '阶段：': 'Stage: ', '本项主要作用于 ': 'Main stage: ', '2.1 至最后一个 3.x': '2.1 through the last 3.x step',
+      '覆盖 2.1 总控选卡、2.4 方案审核及 3.x 设计与计算。清单和计划核定由插件完成。': 'Covers coordinator card selection at 2.1, design review at 2.4, and design and calculations at 3.x. The plugin verifies the list and plan.',
+      '物理防线': 'Physical checks', '按任务内容自动选择工具，无需用户选择模式': 'Tools are selected automatically for each task.',
+      '物理门（physical_gate）': 'Physical check (physical_gate)',
+      '主会话在这里登记任务、恢复工程进度并校验建模交接。': 'The main session registers tasks, resumes progress and checks the handoff to modeling.',
+      'init 登记任务后，主会话调用 engineering_analysis_step 的 start，直接进入 1.1 确认工程需求。': 'After registering the task with init, the main session calls engineering_analysis_step with start to confirm requirements at 1.1.',
+      '建模前核对已批准的设计方案与房间编制': 'Check the approved design and room assignments before modeling.',
+      '多零件任务拆成「房间」，每间小屋独立建模、独立验收、独立下线。': 'Multi-part tasks are split into rooms. Each room models, validates and finishes independently.',
+      '多零件 / 机构 / 传动系统的总装编排。': 'Coordinates assembly for multi-part products, mechanisms and transmission systems.',
+      '任务开工前的第一道关：判定模式 1 / 2 / 3 并声明。': 'Select and declare task mode 1, 2 or 3 before starting.',
+      '每个设计任务都必须先过它，漏做算失败。': 'Each design task must complete this check before starting.',
+      '模式声明（[MODE SELECTED]）': 'Mode declaration ([MODE SELECTED])',
+      // 设计过程优化
+      '额度/限流耗尽时按列表顺序换下一个模型（含子代理）。': 'When a model hits a limit, switch to the next one in order, including for sub-agents.',
+      '并行子代理上限（默认 3）+ 只回收工作集、不杀进程。': 'Limit concurrent sub-agents (default 3). Trim working sets while keeping processes running.',
+      '工程会话先使用所选模型，遇到限流、额度耗尽等故障时按优先级接管。': 'Engineering sessions start with the selected model. On rate limits, exhausted quota or other failures, alternatives take over in priority order.',
+      '已关闭': 'Off', '待配置备用模型': 'No fallback models configured', '配置读取失败': 'Could not load settings',
+      '正在读取配置…': 'Loading settings…', '启用自动接管': 'Enable fallback', '接管后自动续跑': 'Resume automatically after switching',
+      '提供商': 'Provider', '备用模型': 'Fallback model', '思考档位': 'Reasoning effort', '窗口 / tokens': 'Context (tokens)',
+      '窗口': 'Context', '— 选择 provider —': 'Select provider', '— 先选 provider —': 'Choose a provider first',
+      '— 选择模型 —': 'Select model', '— 该 provider 无广告模型，请「手填」—': 'No listed models. Enter one manually.', '上移': 'Move up',
+      '下移': 'Move down', '选择模型': 'Choose model', '选择 provider': 'Choose provider', '手填': 'Manual', '下拉': 'List',
+      '改回下拉选择': 'Choose from list', '目录里没有？手动填写': 'Enter an unlisted model manually', '删除这一行': 'Remove row',
+      '＋ 添加模型': '+ Add model', '保存配置': 'Save settings', '刷新目录': 'Refresh list', '清空并关闭': 'Clear and disable',
+      '并行子代理上限': 'Concurrent sub-agent limit', '优先级': 'Priority', '自动接管配置': 'Model fallback settings',
+      '正在读取模型目录…': 'Loading models…',
+      '模型目录读取失败 · 可手动填写提供商和模型': 'Could not load the list. Enter the provider and model manually.',
+      '上下文窗口（token）。留空=未知。填了就能避免切到装不下的小窗口模型': 'Context length in tokens. If known, enter it to avoid switching to a model with too little context.',
+      '思考档位（留空=模型默认）': 'Reasoning effort. Leave blank for the model default.',
+      '内存占用超阈值时只调用 EmptyWorkingSet 回收工作集，不杀进程': 'Trim working sets above the memory threshold. Processes keep running.',
+      '立刻回收内存': 'Reclaim memory now', '设定': 'Setting', '说明': 'Description', '最多同时': 'Maximum at once', '处理中…': 'Working…',
+      '有未保存的更改': 'Unsaved changes',
+      '当前没有待观察批次；整批收工后自动回收一次': 'No active batch. Memory is reclaimed when each batch finishes.',
+      '这段文字会在【工程模式】的新一轮请求开始时作为提示词发给模型。留空则不发送。修改后从下一轮对话起生效，无需重启。': 'Engineering Mode sends this text as a prompt at the start of each turn. Leave it blank to send nothing. Changes take effect on the next turn.',
+      '当前为空（不发送人设）': 'Empty. No persona will be sent.', '已保存': 'Saved', '保存失败': 'Save failed', '读取失败': 'Could not load',
+      '请添加备用模型': 'Add a fallback model',
+      '例如：\n你是一位资深机械结构工程师，沟通简洁、先给结论再给依据。\n所有尺寸默认单位 mm；不确定的参数必须先问我，不要自行假设。': 'Example\nYou are a senior mechanical engineer. Give the conclusion first, then the evidence.\nUse millimeters by default and ask about uncertain parameters before proceeding.',
+      '默认': 'Default', '如 raccoon': 'e.g. raccoon', '如 sn-sensenova-6-8-flash': 'e.g. sn-sensenova-6-8-flash',
+      '内存：': 'Memory: ', '回收阈值 ': 'Reclaim at ', '最小间隔 ': 'Minimum interval ', '宿主默认模型 · ': 'DSH default model · ',
+      '（目录外）': ' (unlisted)', '模型目录为空': 'No models found', '未保存的更改': 'Unsaved changes',
+      // 专家卡界面
+      '子目录 · 专家卡': 'Expert card library', '专家卡子目录': 'Expert card library', '打开 ': 'Open ',
+      '七卷分类总表 · 原文投屏 · 可改可归档': 'Seven-volume index · Read, edit or archive',
+      '按七卷分类总表检索，查看原文，编辑草稿、归档或恢复卡片。': 'Search all seven volumes, read originals, edit drafts, archive or restore cards.',
+      '在「层级」筛选企业可替换的标准卡，查看可改项并导出清单。原卡只读。': 'Use Level to find standards that can be replaced with company cards, review editable fields and export the list. Originals are read-only.',
+      ' 张': ' cards', '当前列表 ': 'Showing ', '分类：七卷分类总表': 'Source: seven-volume index',
+      '分类：索引字段（未用总表）': 'Source: index fields', '已回退到索引同名字段': 'Using the corresponding index fields',
+      '刷新专家卡': 'Refresh expert cards', '正在刷新专家卡': 'Refreshing cards', '重新读取列表与当前卡': 'Reload the list and the selected card',
+      '专家卡目录暂时读不到：宿主还没有加载 /expert-cards 端点。请完全退出并重开 DSH 后再试。': 'Quit and reopen DSH to load the expert card library.',
+      '请在工程模式首次启动弹窗第 2 步下载专家卡；下载完成后这里才会显示卡片。': 'Download expert cards in step 2 of the Engineering Mode setup to see them here.',
+      '搜索专家卡：关键词、卡号、标题': 'Search by keyword, card ID or title', '卷别': 'Volume', '层级': 'Level', '领域': 'Domain', '性质': 'Type',
+      '约束': 'Rule', '排序': 'Sort', '自动（有关键词按召回）': 'Automatic', '召回相关度优先': 'Relevance', '索引原顺序': 'Index order',
+      '在库 ': 'Available ', '已归档 ': 'Archived ', '按归档状态筛选': 'Filter by archive status',
+      '企业可改范围': 'Company customization scope', '快捷检索词': 'Quick search', '流程试查': 'Try a search', '齿轮怎么放': 'Gear placement',
+      '轴毂连接': 'Shaft-hub joint', '外啮合': 'External meshing', '硬度换算': 'Hardness conversion', '密封': 'Seals',
+      '轴承 寿命': 'Bearing life', '· 关键词召回候选，不替代签发/放行': '· Search results still require review and approval.',
+      '在库卡片点「归档」后会出现在这里': 'Cards appear here when archived.', '换个关键词，或清空筛选再试': 'Try other keywords or reset the filters.',
+      '已改': 'Edited', '已归档卡片': 'Archived cards', '检索结果': 'Results', '卡片目录': 'Cards', '上一页专家卡': 'Previous page of cards',
+      '下一页专家卡': 'Next page of cards', '没有可显示的卡片': 'No cards to show',
+      '选中一张在库卡片，点「归档」后可以在「已归档」里恢复。': 'Archive an available card to restore it here later.',
+      '调整搜索词或筛选条件后再试。': 'Try changing the search or filters.', '这张卡的原文暂时读不到': 'Could not load the original card',
+      '正在读取原文…': 'Loading original…', '卡片标题': 'Card title', '编辑专家卡文字': 'Edit card text',
+      '在这里修改卡片文字…': 'Edit card text here…', '专家卡文字展示屏': 'Card reader', '专家卡草稿文字': 'Card draft', '专家卡原文排版': 'Original card',
+      '专家卡原文': 'Original card text', '（原文为空）': 'No original text', '保存于 ': 'Saved ', '原文修改 ': 'Modified ',
+      '原文修改时间 ': 'Last modified ', '草稿保存时间': 'Draft saved', '原文文件修改时间': 'Original file modified', '你的草稿': 'Your draft',
+      '替换企业卡': 'Replace with company card', '管理企业卡': 'Manage company card',
+      '企业卡说明与可改范围': 'Company cards and editable fields',
+      '修改这张卡的文字（保存到草稿层，不改原始文件）': 'Edit a draft without changing the original',
+      '丢弃草稿里的修改，恢复为索引原文': 'Discard the draft and restore the original text', '已恢复到在库卡片': 'Card restored',
+      '已归档，可在「已归档」里恢复': 'Card archived. Restore it under Archived.', '已还原为索引原文': 'Original text restored',
+      '内容较长，已截取到显示上限；完整内容请查看原文件。': 'Preview truncated. Open the original file for the full text.',
+      '可对标替换': 'Equivalent replacement', '可设企业默认': 'Company default allowed', '仅补充或收严': 'Supplement or tighten only',
+      '仅换核实数据': 'Verified data only', '全部可改': 'All editable', '派题时核对': 'Check at assignment', '仅资料库': 'Reference only',
+      '按需设计': 'Design as needed', '基础原则': 'Basic principles', '推荐方法': 'Recommended method', '条件规则': 'Conditional rule',
+      '计算或查表': 'Calculation or lookup', '仅参考': 'Reference only', '强制候选，待核依据': 'Potential requirement, pending verification',
+      '方法与原理': 'Methods and principles', '结构与制造': 'Structure and manufacturing', '方案与选型': 'Design and selection',
+      '计算与分析': 'Calculation and analysis', '基础规范': 'Basic standards', '校核与验收': 'Verification and acceptance',
+      '适用性判断': 'Applicability', '流程与交付': 'Process and delivery', '标准与查表': 'Standards and lookup', '案例参考': 'Examples',
+      '资料核对': 'Data verification', '保留号': 'Reserved ID',
+      // 专家卡分类名称
+      '机械工程材料': 'Mechanical materials', '液压传动与控制': 'Hydraulic drives and control', '气压传动与控制': 'Pneumatic drives and control',
+      '机械零部件结构设计': 'Mechanical component design', '制图': 'Technical drawing', '液力传动': 'Hydrodynamic transmissions',
+      '机械状态监测与故障诊断技术': 'Condition monitoring and fault diagnosis', '机器人与机器人装备': 'Robots and robotic equipment',
+      '机电一体化技术及设计': 'Mechatronics and design', '微机电系统及设计': 'MEMS and design', '机构设计': 'Mechanism design',
+      '齿轮传动': 'Gear drives', '系统化设计理论与方法': 'Systematic design methods', '机电系统控制': 'Electromechanical control',
+      '常用设计资料和数据': 'Design references and data', '连接与紧固': 'Joints and fasteners', '滚动轴承': 'Rolling bearings',
+      '激光及其在机械工程中的应用': 'Laser applications in mechanical engineering', '减速器和变速器': 'Reducers and gearboxes',
+      '数控技术': 'Numerical control', '联轴器、离合器与制动器': 'Couplings, clutches and brakes', '绿色设计与和谐设计': 'Sustainable design',
+      '电动机、电器与常用传感器': 'Motors, electrical devices and sensors', '轮系': 'Gear trains', '滑动轴承': 'Plain bearings',
+      '带传动和链传动': 'Belt and chain drives', '润滑': 'Lubrication', '工业通信网络': 'Industrial communication networks',
+      '机架、箱体与导轨': 'Frames, housings and guides', '互联网上的合作设计': 'Collaborative online design',
+      '起重运输机械零部件': 'Lifting and conveying components', '机械系统的振动设计及噪声控制': 'Vibration and noise control', '弹簧': 'Springs',
+      '智能设计': 'Intelligent design', '3D 打印设计与制造技术': '3D printing and manufacturing', '仿生机械设计': 'Biomimetic design',
+      '疲劳强度设计': 'Fatigue strength design', '面向机械工程领域的大数据、云计算与物联网技术': 'Big data, cloud and IoT for mechanical engineering',
+      '摩擦轮与螺旋传动': 'Friction and screw drives', '轴系零件': 'Shaft components',
+      '创新原理、思维、方法与应用': 'Innovation principles and methods', '机械结构的有限元设计': 'Structural finite element design',
+      '机械可靠性设计': 'Mechanical reliability', '工业设计与人机工程': 'Industrial design and ergonomics',
+      '机械系统概念设计': 'Conceptual mechanical design', '摩擦学设计': 'Tribology', '顶层设计原理、方法与应用': 'Top-level design',
+      '优化设计': 'Design optimization', '创新设计方法论': 'Design innovation methodology', '数字化设计': 'Digital design',
+      '试验优化设计': 'Experimental optimization', '现代设计理论与方法综述': 'Modern design methods', '机械创新设计概论': 'Mechanical innovation',
       '工程模式': 'Engineering Mode', '工程模式标记': 'Engineering Mode marker',
       'SolidWorks / CAD 机械设计工作流的专用设置': 'SolidWorks / CAD mechanical design workflow settings',
       '连接区': 'Connections', '连接外部设计工具，状态会自动刷新。': 'Connect external design tools. Status refreshes automatically.',
@@ -214,7 +445,43 @@ window.__ModuleLoader__.load({
       '重试': 'Retry', '提示': 'Notice', '发给子代理': 'Sent to sub-agent', '需要你确认': 'Needs your confirmation',
       '点击收起这一段': 'Click to collapse this section', '点击展开这一段': 'Click to expand this section',
       '模式说明': 'Mode guide', '如何使用': 'How to use', '示例任务': 'Example task',
-      '工程模型插件': 'Engineering plugins', '工程插件目录读取失败：': 'Engineering plugin catalog failed to load: ',
+      '专属插件': 'Dedicated plugins', '可更改的': 'Editable', '引擎与工具链': 'Engines & tools', '工程技能': 'Engineering skills',
+      '管理专家卡、优化设计过程、安排工程流程，查看专属插件、引擎与技能。': 'Manage expert cards, design settings and workflows. Browse dedicated plugins, engines and skills.',
+      '设计过程优化': 'Design optimization', '工程人设': 'Engineering persona', '流程安排设计': 'Workflow design', '可更改': 'Editable',
+      '查看原文，编辑草稿、归档或恢复卡片。': 'Read originals, edit drafts, archive or restore cards.',
+      '模型自动接管、内存与并发、工程人设。': 'Model fallback, memory, concurrency and engineering persona.',
+      '按任务类型设置仿真。': 'Set up simulation by task type.',
+      '任务仿真': 'Task simulation', '已开启': 'On',
+      '更改从下一个新任务生效，当前任务不受影响。': 'Changes apply to new tasks only. The current task is unaffected.',
+      '直接画图型任务': 'Direct drafting', '将 CAD 三视图转为 CAD 图纸或 SOLIDWORKS 模型。': 'Convert three CAD views into a CAD drawing or SOLIDWORKS model.',
+      'AI自主设计机械任务': 'AI mechanical design', '由 AI 设计机械结构，原称「多部件装配」。': 'Let AI design the mechanism. Formerly called Multi-part assembly.',
+      '完备方案下的直接建模任务': 'Direct modeling from a complete design', '按完整方案直接在 SOLIDWORKS 中建模。': 'Build a SOLIDWORKS model from a fully specified design.',
+      '校核顺序': 'Simulation checks',
+      '开启仿真后，先进行有限元分析（FEA）和疲劳校核。': 'Simulation starts with finite element analysis (FEA) and fatigue checks.',
+      '只有仍需验证运动或碰撞，且任务记录允许时，才会考虑 Webots。其结果不能覆盖强度或疲劳校核失败的结论。': 'Webots is considered only if motion or collision checks are still needed and the task record permits it. It cannot override a failed strength or fatigue check.',
+      '无法读取仿真设置。': 'Could not load simulation settings.',
+      '请完全退出并重新打开 DSH，加载仿真设置。': 'Quit and reopen DSH to load simulation settings.',
+      '保存失败，请重试或刷新确认。': 'Save failed. Try again or refresh to check the setting.',
+      '设置工程模式使用的提示词。': 'Set the prompt for Engineering Mode.',
+      '可直接在这里修改并保存': 'Edit and save here', '可更改的项目': 'Editable item',
+      '同一页面只统计一次。': 'Pages shared across categories are counted once.',
+      '目录': 'Directory', '目录概览': 'Catalog overview', '目录读取中…': 'Loading catalog…', '目录是空的': 'Catalog is empty',
+      '共 ': 'Total ', ' 项': ' items', '已安装 ': 'Installed ', '可更改 ': 'Editable ', '仅在仓库 ': 'Source only ', '未找到 ': 'Missing ',
+      '已安装': 'Installed', '仅在仓库': 'Source only', '安装状态：': 'Installation status: ',
+      '正在刷新目录': 'Refreshing catalog', '刷新工程插件目录': 'Refresh engineering catalog', '刷新中…': 'Refreshing…',
+      '按类型筛选': 'Category', '搜索当前分类': 'Search this category', '搜索名称、功能或入口…': 'Search by name, feature or entry point…',
+      '没有匹配的条目': 'No matching entries', '此分类暂无条目': 'No entries in this category',
+      '正在读取工程插件目录…': 'Loading engineering catalog…', '从宿主读取真实安装状态与版本号，请稍候。': 'Checking installation status and versions in DSH.',
+      '工程插件目录读取失败': 'Could not load the engineering catalog', '工程插件目录读取失败：': 'Could not load the engineering catalog: ',
+      '请完全退出并重新打开 DSH，加载工程插件目录。': 'Quit and reopen DSH to load the engineering catalog.',
+      '仍可打开「可更改的」使用编辑功能。': 'You can still open Editable to make changes.',
+      '左侧选一个插件，这里显示它干什么、在哪一步起作用。': 'Select an entry to see how it works.',
+      '插件': 'Plugin', '引擎': 'Engine', '技能': 'Skill', '贯穿全程': 'All stages', '贯穿全程 · 七阶段都参与': 'All seven stages',
+      '在流程里的位置': 'Workflow stage', '它做什么': 'What it does', '它守的门': 'Checks', '在哪能看到它': 'Where to find it',
+      '技术信息': 'Technical details', '入口': 'Entry point', '路径': 'Path', '说明文档': 'Documentation', '复制': 'Copy',
+      '复制入口': 'Copy entry point', '复制路径': 'Copy path', '复制说明文档路径': 'Copy documentation path',
+      '只读目录 · 仅展示工程模式随附的插件、引擎与技能，不会安装、卸载或修改配置': 'Read-only view. Installation and settings are unchanged.',
+      '模型自动接管': 'Model fallback', '内存与并发': 'Memory and concurrency', '设计过程优化可更改项': 'Design optimization settings',
       '工程流程': 'Engineering workflow', '交付资料': 'Deliverables', '栏目入口': 'Sections',
       '开发者使用': 'Developer', '开发者目录': 'Developer directory', '分析运行日志': 'Analysis run log',
       '外部监控插件（SW / COM）': 'External monitor plugin (SW / COM)', '← 栏目首页': '← Sections',
@@ -284,7 +551,7 @@ window.__ModuleLoader__.load({
     function engIsEnglish() { return engResolvedLanguage() === 'en'; }
     function engTranslateRaw(value) {
       if (!engIsEnglish() || typeof value !== 'string') return value;
-      if (ENG_RAW_EN[value] !== undefined) return ENG_RAW_EN[value];
+      if (Object.prototype.hasOwnProperty.call(ENG_RAW_EN, value)) return ENG_RAW_EN[value];
       var m = value.match(/^发送失败：(.*)$/); if (m) return 'Send failed: ' + m[1];
       m = value.match(/^探测失败：(.*)$/); if (m) return 'Check failed: ' + m[1];
       m = value.match(/^启动失败：(.*)$/); if (m) return 'Start failed: ' + m[1];
@@ -1300,6 +1567,10 @@ window.__ModuleLoader__.load({
       '.eng-chip.off .eng-chip-dot{background:#94a3b8}',
       '.eng-chip.idle{background:rgba(148,163,184,.12);color:#8b95a3}',
       '.eng-chip.idle .eng-chip-dot{background:#cbd5e1}',
+      '.eng-settings .eng-chip:is(.off,.idle){color:var(--dsw-alias-label-secondary,#536175)}',
+      '[data-ds-dark-theme] .eng-settings .eng-chip.on{color:#67e8ab}',
+      '[data-ds-dark-theme] .eng-settings .eng-settings-badge{color:#93c5fd}',
+      '.eng-settings .eng-conn-block+.eng-conn-block{border-top:1px solid var(--dsw-alias-border-l1,#e5e7eb)}',
       '.eng-conn-btn{background:var(--dsw-alias-button-primary-fill,#2563eb);border:0;border-radius:7px;color:#fff;cursor:pointer;flex:none;font-size:11.5px;font-weight:600;padding:5px 14px;transition:opacity .15s ease}',
       '.eng-conn-btn:hover{opacity:.88}',
       '.eng-conn-btn:active{opacity:.76}',
@@ -1960,7 +2231,7 @@ window.__ModuleLoader__.load({
         '.eng-persona-in{background:#22262e;border-color:#3a4048;color:#e5e7eb}' +
       '}',
 
-      // ══ 【工程模型插件 · v2 重设计】目录页 ═══════════════════════════════════
+      // ══ 【工程模式专属插件页 · v2 重设计】目录页 ═══════════════════════════════════
       // 设计目标：
       //   ① 可读性优先：页面自带不透明渐变底 + 完整设计令牌，不再让壁纸从文字底下透出；
       //   ② 信息架构：页头（标题 / 状态概览 / 刷新）→ 筛选工具栏（类型页签 + 搜索）
@@ -2132,7 +2403,7 @@ window.__ModuleLoader__.load({
 
       /* ── 工具栏：类型分段 + 搜索 ──────────────────────────────────────── */
       .eng-cat-toolbar{align-items:center;display:flex;flex:none;flex-wrap:wrap;gap:10px 14px;justify-content:space-between}
-      .eng-cat-tabs{align-items:center;background:var(--cat-tabs-bg);border:1px solid var(--cat-border);border-radius:11px;display:inline-flex;gap:2px;padding:3px}
+      .eng-cat-tabs{align-items:center;background:var(--cat-tabs-bg);border:1px solid var(--cat-border);border-radius:11px;display:inline-flex;flex-wrap:wrap;gap:2px;max-width:100%;padding:3px}
       .eng-cat-tab{align-items:center;background:transparent;border:1px solid transparent;border-radius:8px;color:var(--cat-text-3);cursor:pointer;display:inline-flex;font:inherit;font-size:12.5px;font-weight:550;gap:6px;height:30px;line-height:1;padding:0 12px;transition:background-color .13s ease,color .13s ease,border-color .13s ease;white-space:nowrap}
       .eng-cat-tab:hover{color:var(--cat-text)}
       .eng-cat-tab:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
@@ -2163,6 +2434,8 @@ window.__ModuleLoader__.load({
       .eng-cat-grp-mark.engine{background:var(--cat-kind-engine-text)}
       .eng-cat-grp-mark.skill{background:var(--cat-kind-skill-text)}
       .eng-cat-grp-n{font-variant-numeric:tabular-nums;font-weight:550;letter-spacing:0;margin-left:auto;opacity:.78}
+      .eng-cat-grp-mark.editable{background:var(--cat-accent)}
+      .eng-cat-ico.editable{background:var(--cat-accent-soft);border-color:var(--cat-accent-border);color:var(--cat-accent-text)}
       .eng-cat-item{align-items:center;background:transparent;border:0;border-radius:10px;color:inherit;cursor:pointer;display:flex;font:inherit;gap:11px;min-width:0;padding:8px 10px;position:relative;text-align:left;transition:background-color .13s ease;width:100%}
       .eng-cat-item + .eng-cat-item{margin-top:1px}
       .eng-cat-item:hover{background:var(--cat-item-hover)}
@@ -2186,8 +2459,9 @@ window.__ModuleLoader__.load({
 
       /* ── 详情面板 ─────────────────────────────────────────────────────── */
       .eng-cat-detail{-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);background-color:var(--cat-panel);background-image:radial-gradient(560px 190px at 0% 0%,var(--cat-detail-glow),transparent 72%);background-repeat:no-repeat;border:1px solid var(--cat-border);border-radius:16px;box-shadow:var(--cat-shadow);display:flex;flex-direction:column;gap:16px;min-height:0;min-width:0;overflow-y:auto;padding:24px 26px 16px;position:relative;scrollbar-color:var(--cat-scroll-thumb) transparent;scrollbar-width:thin}
-      .eng-cat-detail-wrap{display:flex;flex-direction:column;min-height:0;min-width:0}
+      .eng-cat-detail-wrap{container:engdetail / inline-size;display:flex;flex-direction:column;min-height:0;min-width:0}
       .eng-cat-detail-wrap>.eng-cat-detail{flex:1 1 auto;min-height:0}
+      .eng-cat-detail-wrap.is-cards{overflow-y:auto;scrollbar-width:thin}
       .eng-cat-hero{align-items:flex-start;display:flex;flex:none;gap:16px;min-width:0}
       .eng-cat-hero-ico{align-items:center;border:1px solid transparent;border-radius:15px;display:inline-flex;flex:none;height:56px;justify-content:center;width:56px}
       .eng-cat-hero-ico.k-plugin{background:var(--cat-kind-plugin-bg);border-color:var(--cat-kind-plugin-border);color:var(--cat-kind-plugin-text)}
@@ -2241,7 +2515,7 @@ window.__ModuleLoader__.load({
       /* 技术信息 */
       .eng-cat-tech{background:var(--cat-inset);border:1px solid var(--cat-border);border-radius:12px;flex:none;padding:14px 16px 5px}
       .eng-cat-tech-list{display:flex;flex-direction:column;margin:0}
-      .eng-cat-tech-row{align-items:center;border-top:1px solid var(--cat-divider);display:grid;gap:3px 14px;grid-template-columns:66px minmax(0,1fr) auto;min-height:40px;padding:8px 0}
+      .eng-cat-tech-row{align-items:center;border-top:1px solid var(--cat-divider);display:grid;gap:3px 14px;grid-template-columns:90px minmax(0,1fr) auto;min-height:40px;padding:8px 0}
       .eng-cat-tech-row dt{color:var(--cat-text-3);font-size:11.5px;font-weight:550;line-height:18px;margin:0}
       .eng-cat-tech-row dd{color:var(--cat-text-2);font-family:var(--cat-font-mono);font-size:12px;line-height:1.65;margin:0;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;word-break:break-word}
       .eng-cat-copy{align-items:center;background:transparent;border:1px solid transparent;border-radius:7px;color:var(--cat-text-3);cursor:pointer;display:inline-flex;font:inherit;font-family:inherit;font-size:11px;font-weight:550;gap:4px;height:26px;line-height:1;padding:0 8px;transition:background-color .13s ease,color .13s ease,border-color .13s ease;white-space:nowrap}
@@ -2268,7 +2542,6 @@ window.__ModuleLoader__.load({
       .eng-cat-noresult{align-items:center;display:flex;flex-direction:column;gap:5px;padding:38px 14px 30px;text-align:center}
       .eng-cat-noresult-ico{align-items:center;background:var(--cat-raised);border:1px solid var(--cat-border);border-radius:12px;color:var(--cat-text-3);display:inline-flex;height:38px;justify-content:center;margin-bottom:4px;width:38px}
       .eng-cat-noresult-t{color:var(--cat-text);font-size:13px;font-weight:650;line-height:20px}
-      .eng-cat-noresult-s{color:var(--cat-text-3);font-size:11.5px;line-height:18px}
       .eng-cat-linkbtn{background:transparent;border:1px solid var(--cat-accent-border);border-radius:8px;color:var(--cat-accent-text);cursor:pointer;font:inherit;font-size:12px;font-weight:550;height:28px;margin-top:8px;padding:0 12px;transition:background-color .13s ease}
       .eng-cat-linkbtn:hover{background:var(--cat-accent-soft)}
       .eng-cat-linkbtn:focus-visible{outline:2px solid var(--cat-accent);outline-offset:1px}
@@ -2280,7 +2553,7 @@ window.__ModuleLoader__.load({
         .eng-cat-list-panel{flex:none;max-height:310px}
         .eng-cat-detail-wrap>.eng-cat-detail{flex:none;min-height:280px;overflow:visible}
       }
-      @container engcat (max-width:780px){
+      @container engdetail (max-width:870px){
         .eng-cat-stages{grid-template-columns:repeat(4,minmax(0,1fr))}
         .eng-cat-cols{grid-template-columns:minmax(0,1fr)}
       }
@@ -2288,8 +2561,9 @@ window.__ModuleLoader__.load({
         .eng-cat-top{flex-wrap:wrap}
         .eng-cat-top-actions{padding-top:0}
         .eng-cat-search{flex:1 1 100%;min-width:0}
-        .eng-cat-tabs{display:flex;flex-wrap:wrap;width:100%}
-        .eng-cat-tab{flex:1 1 auto;justify-content:center}
+        .eng-cat-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+        .eng-cat-tab{height:auto;justify-content:center;line-height:1.25;min-height:32px;padding:4px;white-space:normal}
+        .eng-cat-manage .eng-row.sw{flex-wrap:wrap}
         .eng-cat-stages{grid-template-columns:repeat(2,minmax(0,1fr))}
         .eng-cat-detail{padding:18px 16px 14px}
         .eng-cat-hero-ico{border-radius:12px;height:46px;width:46px}
@@ -2303,7 +2577,6 @@ window.__ModuleLoader__.load({
         .eng-cat-refresh-ico.spin{animation:none}
       }
 
-      /* ══ 【工程模型插件 · 专家卡图鉴】库切换 + 索引目录 + 详情 ═══════════════ */
       /* 工程设计分析 → 子目录「专家卡」 */
       .eng-cat-subitem{margin-left:18px;position:relative;width:calc(100% - 18px)}
       .eng-cat-subitem::after{background:var(--cat-divider);content:"";height:22px;left:-10px;position:absolute;top:50%;transform:translateY(-50%);width:1px}
@@ -2319,8 +2592,6 @@ window.__ModuleLoader__.load({
       .eng-cat-subdir-t{color:var(--cat-text);font-size:13px;font-weight:650;line-height:20px}
       .eng-cat-subdir-s{color:var(--cat-text-2);font-size:11.5px;line-height:18px;overflow-wrap:anywhere}
       .eng-cat-subdir-go{align-items:center;color:var(--cat-accent-text);display:inline-flex;flex:none;font-size:12px;font-weight:600;gap:3px;white-space:nowrap}
-      .eng-cat-detail-wrap.is-cards{min-height:0;min-width:0}
-      /* ── 专家卡 · 工程设计分析的子目录（嵌在目录右栏）─────────────────────── */
       .eng-cards-root{display:flex;flex:1 1 auto;flex-direction:column;gap:10px;min-height:0;min-width:0}
       .eng-cards-head{align-items:flex-start;display:flex;flex:none;flex-wrap:wrap;gap:8px 12px;justify-content:space-between;min-width:0}
       .eng-cards-head-main{min-width:0}
@@ -2385,7 +2656,7 @@ window.__ModuleLoader__.load({
       .eng-cards-flash.warn{background:var(--cat-amber-soft);border-color:var(--cat-amber-border);color:var(--cat-amber)}
       .eng-cards-flash.bad{background:var(--cat-red-soft);border-color:var(--cat-red-border);color:var(--cat-red)}
 
-      .eng-cards-main{display:grid;flex:1 1 auto;gap:12px;grid-template-columns:minmax(230px,296px) minmax(0,1fr);min-height:0;min-width:0}
+      .eng-cards-main{display:grid;flex:1 1 auto;gap:12px;grid-template-columns:minmax(230px,296px) minmax(0,1fr);min-height:320px;min-width:0}
       .eng-cards-list-panel{-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);background:var(--cat-panel);border:1px solid var(--cat-border);border-radius:14px;box-shadow:var(--cat-shadow);display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
       .eng-cards-list-head{align-items:center;border-bottom:1px solid var(--cat-divider);display:flex;flex:none;gap:8px;justify-content:space-between;min-height:40px;padding:0 12px}
       .eng-cards-list-title{color:var(--cat-text);font-size:12px;font-weight:650;letter-spacing:.03em;line-height:18px;white-space:nowrap}
@@ -2520,11 +2791,7 @@ window.__ModuleLoader__.load({
       .eng-cards-noresult-t{color:var(--cat-text);font-size:13px;font-weight:650;line-height:20px}
       .eng-cards-noresult-s{color:var(--cat-text-3);font-size:11.5px;line-height:18px}
 
-      /* ══ 【工程模型插件 · 可更改设置项】「设计过程优化」「工程人设」═══════════ */
-      /* 2026-12-19：按用户要求把这两项从「设置 → 工程模式」整体平移到本页的    */
-      /* 「引擎与工具链」最上面，名字后面带蓝色「可更改」标；右栏直接挂原设置    */
-      /* 组件。以下样式全部限定在 .eng-cat 作用域内，颜色只用 --cat-* 令牌，       */
-      /* 所以亮色 / 深色主题、壁纸背景都与目录其它部分一致。                     */
+      /* 「可更改的」入口和编辑面板共用目录主题。 */
       .eng-cat-edit-tag{align-items:center;background:var(--cat-accent-soft);border:1px solid var(--cat-accent-border);border-radius:6px;color:var(--cat-accent-text);display:inline-flex;flex:none;font-size:10.5px;font-weight:650;gap:4px;height:19px;letter-spacing:.02em;line-height:1;padding:0 7px;white-space:nowrap}
       .eng-cat-edit-tag::before{background:var(--cat-accent);border-radius:999px;content:"";flex:none;height:5px;width:5px}
       .eng-cat-badges .eng-cat-edit-tag{font-size:11px;height:22px;padding:0 8px}
@@ -2535,8 +2802,19 @@ window.__ModuleLoader__.load({
 
       /* 右栏外壳：沿用 .eng-cat-detail 的玻璃底 / 圆角 / 滚动，只加内部排版 */
       .eng-cat-manage{gap:14px}
+      .eng-sim-row{align-items:center;display:flex;gap:12px;padding:16px 12px}
+      .eng-sim-row + .eng-sim-row{border-top:1px solid var(--cat-divider)}
+      .eng-sim-row .eng-sw:disabled{cursor:progress;opacity:.65}
+      .eng-sim-row .eng-sw:focus-visible{outline:2px solid var(--cat-accent);outline-offset:3px}
+      .eng-sim-state{color:var(--cat-text-2);font-size:12px;line-height:20px}
+      .eng-sim-state.on{color:var(--cat-accent-text)}
+      .eng-sim-state.saved{color:var(--cat-green)}
+      .eng-sim-error{color:var(--cat-red);font-size:12px;line-height:1.6}
+      @container engdetail (max-width:480px){
+        .eng-sim-row{gap:8px;padding:12px 6px}
+        .eng-sim-row .eng-cat-role-idx{display:none}
+      }
       .eng-cat-manage-card{background:var(--cat-inset);border:1px solid var(--cat-border);border-radius:12px;min-width:0;padding:6px}
-      .eng-cat-manage-persona{padding:14px 16px}
       .eng-cat-manage-sec + .eng-cat-manage-sec{border-top:1px solid var(--cat-divider);margin-top:2px;padding-top:2px}
       .eng-cat-manage-toggle{align-items:center;background:transparent;border:1px solid transparent;border-radius:10px;color:inherit;cursor:pointer;display:flex;font:inherit;gap:10px;padding:10px 10px;text-align:left;transition:background-color .13s ease;width:100%}
       .eng-cat-manage-toggle:hover{background:var(--cat-item-hover)}
@@ -2573,6 +2851,8 @@ window.__ModuleLoader__.load({
       .eng-cat-manage .eng-mc-head .eng-mc-idx{line-height:17px!important}
       .eng-cat-manage .eng-mc-ops .eng-conn-btn.tiny{font-size:10.5px!important;padding:2px 7px!important}      .eng-cat-manage .eng-mc-status{align-items:center;display:flex;flex-wrap:wrap;gap:6px 9px;margin:0 0 10px}
       .eng-cat-manage .eng-mc-table{border-top-color:var(--cat-divider);margin-top:8px;padding-top:8px}
+      .eng-cat-manage .eng-mc-table>.eng-mc-head,.eng-cat-manage .eng-mc-table>.eng-mc-row{min-width:0}
+      .eng-cat-manage .eng-mc-cover .eng-mc-row,.eng-cat-manage .eng-mc-cover .eng-mc-head{min-width:600px}
       .eng-cat-manage .eng-mc-head{color:var(--cat-text-3);font-size:10.5px}
       .eng-cat-manage .eng-mc-idx{color:var(--cat-text-3)}
       .eng-cat-manage .eng-mc-settings{color:var(--cat-text-2);font-size:12px;gap:8px 16px}
@@ -2609,12 +2889,12 @@ window.__ModuleLoader__.load({
       body[data-ds-dark-theme] .eng-cat .eng-cat-manage select,
       html[data-ds-dark-theme] .eng-cat .eng-cat-manage select{color-scheme:dark}
 
-      @container engcat (max-width:900px){
+      @container engdetail (max-width:740px){
         .eng-cards-main{display:flex;flex:0 0 auto;flex-direction:column}
         .eng-cards-list-panel{flex:none;max-height:270px}
         .eng-cards-screen-panel{flex:none;min-height:360px;max-height:70vh}
       }
-      @container engcat (max-width:620px){
+      @container engdetail (max-width:620px){
         .eng-cards-search{flex-basis:100%;max-width:none}
         .eng-cards-select{max-width:none}
         .eng-cards-screenbar{padding:6px 8px 6px 12px}
@@ -6254,17 +6534,16 @@ window.__ModuleLoader__.load({
       var stages = data && data.stages || [];
       var expert = data && data.expert;
       var execution = data && data.execution;
+      var showSteps = execution && (execution.hasWorkflow || expert);
       var active = execution && execution.stages.filter(function (stage) {
         return ['active', 'waiting', 'blocked', 'revisit'].includes(stage.status);
       });
-      // 【2026-12-10 · 七阶段下线】状态行只剩专家卡一套说法。
-      //   以前这里按 expert / 七阶段分叉，两套词表并存；七阶段已删除，
-      //   没有侧车时一律说"尚未开始分析"，不再暗示还有第二种分析引擎。
       var EXPERT_PHASE_LABEL = {
         startup_review: '等待开工审核', solving: '正在求解工程问题', closing: '正在保存分析记录',
         independent_review: '系统工程师正在独立复核',
         ready_for_review: '待发起人工审核', final_review: '等待人工审核', approved: '人工审核已通过',
-        returned: '分析结果已退回', blocked: '等待补充工程条件', dispatch_failed: '工程分析派题失败'
+        returned: '分析结果已退回', blocked: '等待补充工程条件', dispatch_failed: '工程分析派题失败',
+        paused: (current ? current.id + ' · ' : '') + '已暂停，等待手动继续'
       };
       var status = state && state.error ? '流程更新失败 · ' + state.error
         : execution && execution.finished ? '工程任务已归档'
@@ -6273,7 +6552,7 @@ window.__ModuleLoader__.load({
             (current ? '正在处理 · ' + current.id + ' ' + current.title : '工程设计分析'))
         : current ? (current.waiting ? '等待补充 · ' : '正在分析 · ') + current.id + ' ' + current.title
         : active && active.length ? active.map(function (stage) { return stage.title + ' · ' + workflowLabels[stage.status]; }).join(' / ')
-        : data ? (execution && execution.hasWorkflow ? '工程任务已登记' : '等待工程任务登记')
+        : data ? (execution && execution.hasWorkflow ? '工程任务已登记' : '可发送 CAD 三视图、完整方案或机械设计需求。')
           : '正在读取工程流程…';
 
       function executionStage(stage, number) {
@@ -6384,10 +6663,12 @@ window.__ModuleLoader__.load({
           }) : null));
 
       return h(React.Fragment, null,
-        h('section', { className: 'eng-sv-box', 'aria-label': '工程流程' }, h('h2', null, '工程流程'),
+        h('section', { className: 'eng-sv-box', 'aria-label': '工程流程' },
+          h('h2', null, '工程流程', execution && execution.modeName ? ' · ' + execution.modeName : null),
           h('div', { className: 'eng-flow' }, h('div', { className: 'eng-flow-meta', role: 'status' }, h('strong', null, status)),
-            execution ? executionStage(execution.stages[0], 1) : null, analysis,
-            execution ? execution.stages.slice(1).map(function (stage, i) { return executionStage(stage, i + 3); }) : null,
+            showSteps ? executionStage(execution.stages[0], 1) : null,
+            showSteps && !execution.direct ? analysis : null,
+            showSteps ? execution.stages.slice(1).map(function (stage, i) { return executionStage(stage, i + 3); }) : null,
             execution && execution.monitor ? h('p', null, execution.monitor) : null)),
         h('section', { className: 'eng-sv-box', 'aria-label': '交付资料' }, h('h2', null, '交付资料'),
           execution && execution.files.length ? h('ul', { className: 'eng-flow-files' }, execution.files.map(function (name) {
@@ -6582,34 +6863,27 @@ window.__ModuleLoader__.load({
     // ══════════════════════════════════════════════════════════════════════
     var ENG_GUIDE = {
       name: '工程模式',
-      intro: '新建任务时选择「工程模式」，说明要设计什么零件或装配体，'
-           + '并给出关键尺寸、材料与工况；不确定的参数会被逐一确认。',
+      intro: '发送 CAD 三视图、完整设计方案，或描述要解决的机械设计问题。Agent 会据此选择工具。',
       explanation: [
         '### 工作方式',
-        'Agent 通过 Python win32com 直接驱动 SolidWorks 建模、用 AutoCAD 出图，'
-        + '并在本地做有限元与疲劳校核（纯 Python + numpy，无需外部 FEA 软件）。'
-        + '整个流程围绕「完成工图」推进：分析 → 设计 → 验证，'
-        + '由 Python 门禁脚本在关键节点强制校验，不合格不放行。'
-        + '大型装配体会拆成若干"房间"，由子 Agent 串行或并行建模，'
-        + '再统一总装与出图。',
+        '只发一张 CAD 三视图也可以。Agent 根据视图和尺寸直接绘图。'
+        + '已有完整设计方案时，Agent 直接用 SolidWorks 建模，即使包含多个零件也无需重新设计。'
+        + '需要 AI 确定结构或推导设计参数时，先分析工况、设计和复核，待你批准后再分工建模。',
         '### 什么时候选',
         '需要真正产出三维模型与工程图（.sldprt / .slddrw / DWG / DXF）时选它；'
         + '需要三维建模、二维制图或强度校核时选它。'
         + '如果只是写代码、处理文件或整理资料，用「标准模式」即可。'
       ].join('\n\n'),
       usage: [
-        '### 画一个零件并出图',
-        '> 帮我画一个长 11mm 的正方形，材料 Q235，然后转成 CAD 图纸。',
-        '预期产出：DSH_正方形.sldprt 零件文件、三视图工程图（.slddrw）、'
-        + '可直接用 AutoCAD 打开的 DWG，以及一张截图供验收。',
-        '### 设计一个多零件机构',
+        '### 直接画图型任务',
+        '> 按这张 CAD 三视图画出二维图和 SolidWorks 模型。',
+        '预期产出为可编辑的 CAD 图纸和与三视图尺寸一致的三维模型。',
+        '### AI自主设计机械任务',
         '> 帮我设计一个三自由度机械臂，负载 5kg，臂展 400mm。',
-        '预期产出：拆分为结构件 / 传动机构 / 壳体机架等房间，逐房间建模并做'
-        + '干涉检查与强度校核，最后总装并输出全套工程图与校核报告。',
-        '### 校核一个已有设计的强度',
-        '> 校核这个大臂的强度，材料 6061-T6，末端载荷 10kg。',
-        '预期产出：静力 FEA 结果（应力 / 位移 / 安全系数）、疲劳寿命校核，'
-        + '以及是否满足目标安全系数的判定结论。'
+        '预期产出包括设计方案、经复核的关键参数、装配模型和校核报告。',
+        '### 完备方案下的直接建模任务',
+        '> 按附件中的零件尺寸、材料表和装配关系，用 SolidWorks 建好这套夹具。',
+        '预期产出为按方案建立的零件、装配体和配合检查结果。'
       ].join('\n\n'),
       modeExplanation: '模式说明',
       howToUse: '如何使用',
@@ -6617,23 +6891,23 @@ window.__ModuleLoader__.load({
     };
     var ENG_GUIDE_EN = {
       name: 'Engineering Mode',
-      intro: 'Choose Engineering Mode for a new task, describe the part or assembly, and provide key dimensions, materials, and operating conditions. Uncertain parameters are confirmed one by one.',
+      intro: 'Send a three-view CAD drawing, a complete design, or a mechanical design brief. The agent selects tools based on your input.',
       explanation: [
         '### How it works',
-        'The agent drives SolidWorks through Python win32com, creates drawings in AutoCAD, and performs local finite-element and fatigue checks with Python and numpy. The workflow is organized around completing the engineering drawing: analysis → design → verification. Python gate scripts validate key checkpoints, and incomplete work is not released. Large assemblies are split into rooms, modeled by sub-agents in sequence or in parallel, then assembled and documented together.',
+        'A three-view CAD drawing alone is enough to start drafting. If you supply a complete design, the agent models it directly in SolidWorks, including multi-part assemblies. If you need a new design, the agent analyzes the requirements and calculates and reviews the design parameters before asking for your approval to start modeling.',
         '### When to choose it',
         'Choose it when you need a real 3D model and engineering drawings (.sldprt / .slddrw / DWG / DXF), 3D modeling, 2D drafting, or strength verification. Use Standard Mode for code, file handling, or document organization.'
       ].join('\n\n'),
       usage: [
-        '### Create a part and drawing',
-        '> Draw a 11 mm square made of Q235 and turn it into a CAD drawing.',
-        'Expected output: a DSH_square.sldprt part, a three-view engineering drawing (.slddrw), a DWG that AutoCAD can open directly, and a screenshot for acceptance.',
-        '### Design a multi-part mechanism',
+        '### Direct drawing',
+        '> Reproduce this three-view drawing in CAD and build the matching SolidWorks model.',
+        'You get an editable CAD drawing and a 3D model matching the supplied dimensions.',
+        '### AI-led mechanical design',
         '> Design a three-degree-of-freedom robotic arm with a 5 kg payload and a 400 mm reach.',
-        'Expected output: rooms for structural parts, transmission, and housing, modeled room by room with interference and strength checks, followed by final assembly and a complete drawing and verification report.',
-        '### Check the strength of an existing design',
-        '> Check the strength of this arm using 6061-T6 material and a 10 kg end load.',
-        'Expected output: static FEA results for stress, displacement, and safety factor, a fatigue-life check, and a conclusion on whether the target safety factor is met.'
+        'You get a design, reviewed parameters, an assembly model, and a verification report.',
+        '### Direct modeling from a complete design',
+        '> Model this fixture in SolidWorks using the attached part dimensions, material list, and assembly constraints.',
+        'You get the parts, assembly, and mating checks for the supplied design.'
       ].join('\n\n'),
       modeExplanation: 'Mode guide',
       howToUse: 'How to use',
@@ -7047,16 +7321,11 @@ window.__ModuleLoader__.load({
       }
 
       function apply(state) {
-        if (!mounted.current) return;
-        // 占位项不走状态机（没有后端 target），保持"预留"文案
-        if (isPlaceholder) {
-          patch({
-            phase: 'idle',
-            data: { state: 'idle', title: t('placeholder', _td.name) },
-            note: t('placeholderHint')
-          });
-          return;
-        }
+        patch({ phase: 'idle', data: { snapshot: state }, note: null });
+      }
+
+      // 保留原始连接快照，切换语言时重新生成提示，无需发起探测。
+      function connectionData(state) {
         var entry = state && state[reqTarget] ? state[reqTarget] : null;
         var connected = !!(entry && entry.connected);
         var running = entry ? entry.running : null;
@@ -7098,30 +7367,14 @@ window.__ModuleLoader__.load({
         if (state && state.stale && connected) {
           n = (n || '') + t('stale');
         }
-        patch({
-          phase: 'idle',
-          data: {
-            state: connected ? 'on' : (entry && entry.checked_at ? 'off' : 'idle'),
-            title: n
-          },
-          note: n
-        });
+        return { state: connected ? 'on' : (entry && entry.checked_at ? 'off' : 'idle'), title: n };
       }
 
       function refresh() {
-        // ── 【占位模式】不发任何请求：占位项没有后端 target，
-        //   轮询只会拿到 undefined 并显示误导性的"无法读取连接状态"。
-        if (isPlaceholder) {
-          patch({
-            phase: 'idle',
-            data: { state: 'idle', title: t('placeholder', _td.name) },
-            note: t('placeholderHint')
-          });
-          return;
-        }
+        if (isPlaceholder) return;
         fetchConnState(function (s) {
           if (!mounted.current) return;
-          if (!s) { patch({ phase: 'idle', data: null, note: t('cannotRead') }); return; }
+          if (!s) { patch({ phase: 'idle', data: { errorKey: 'cannotRead' }, note: null }); return; }
           apply(s);
         });
       }
@@ -7157,16 +7410,27 @@ window.__ModuleLoader__.load({
 
       var busy = (S.phase === 'busy');
       var busyLaunch = (S.phase === 'launching');
+      var info = S.data && S.data.snapshot ? connectionData(S.data.snapshot) : S.data;
+      var note = S.note || (info && info.title);
+      if (isPlaceholder) {
+        info = { state: 'idle', title: t(S.manual ? 'launchReserved' : 'placeholder', _td.name) };
+        note = S.manual ? t('manualLaunch', _td.name) : t('placeholderHint');
+      } else if (busy || busyLaunch) {
+        note = busy ? t('probing') : t('starting', _td.name);
+      } else if (info && info.errorKey) {
+        note = t(info.errorKey, info.error || t('unknownError'));
+        info = { state: info.errorKey === 'cannotRead' ? 'idle' : 'off', title: note };
+      }
 
       return h('div', { className: 'eng-conn-block' },
         h('div', { className: 'eng-row conn' },
           h('div', { className: 'eng-row-txt' },
             h('div', { className: 'eng-row-label' }, label),
-            S.note ? h('div', { className: 'eng-row-hint' }, S.note) : null),
+            note ? h('div', { className: 'eng-row-hint' }, note) : null),
           h(EngStatusChip, {
-            state: (busy || busyLaunch) ? 'busy' : ((S.data && S.data.state) || 'idle'),
-            label: reqTarget === 'webots' && !busy && !busyLaunch && S.data && S.data.state === 'on' ? t('webotsOnLabel') : undefined,
-            title: (S.data && S.data.title) || '连接状态（读取 connection_state.json）',
+            state: (busy || busyLaunch) ? 'busy' : ((info && info.state) || 'idle'),
+            label: reqTarget === 'webots' && !busy && !busyLaunch && info && info.state === 'on' ? t('webotsOnLabel') : undefined,
+            title: (info && info.title) || '连接状态（读取 connection_state.json）',
           }),
           h('button', {
             className: 'eng-conn-btn',
@@ -7179,14 +7443,10 @@ window.__ModuleLoader__.load({
               if (busy || busyLaunch) return;
               // 占位项：只更新说明文字，绝不发探测请求
               if (isPlaceholder) {
-                patch({
-                  phase: 'idle',
-                   data: { state: 'idle', title: t('placeholder', _td.name) },
-                   note: t('placeholderHint')
-                });
+                patch({ manual: false });
                 return;
               }
-              patch({ phase: 'busy', note: '正在探测…', sent: null });
+              patch({ phase: 'busy', note: null, sent: null });
               probeConn(reqTarget, function (r) {
                 if (!mounted.current) return;
                 if (r && r.ok && r.state) {
@@ -7194,8 +7454,7 @@ window.__ModuleLoader__.load({
                 } else {
                   patch({
                     phase: 'idle',
-                     data: { state: 'off', title: (r && r.error) || t('probeFailed', t('unknownError')) },
-                     note: t('probeFailed', (r && r.error) || t('unknownError'))
+                    data: { errorKey: 'probeFailed', error: r && r.error }
                   });
                 }
               });
@@ -7211,24 +7470,15 @@ window.__ModuleLoader__.load({
             //   那只对 SolidWorks 成立；CAD/Webots 没有这套窗口处理。
             title: isPlaceholder
               ? t('launchReserved', _td.name)
-              : (reqTarget === 'sw'
-                  ? t('starting', _td.name)
-                  : t('starting', _td.name)),
+              : t('starting', _td.name),
             onClick: function () {
               if (busy || busyLaunch) return;
               // 占位项：不拉起任何进程，只给出说明
               if (isPlaceholder) {
-                patch({
-                  phase: 'idle',
-                   data: { state: 'idle', title: t('launchReserved', _td.name) },
-                   note: t('manualLaunch', _td.name)
-                });
+                patch({ manual: true });
                 return;
               }
-              patch({
-                phase: 'launching', sent: null, logOpen: true,
-                 note: t('starting', _td.name)
-              });
+              patch({ phase: 'launching', sent: null, logOpen: true, note: null });
               launchConn(reqTarget, function (r) {
                 if (!mounted.current) return;
                 var txt = (r && r.log_text) || null;
@@ -7244,8 +7494,7 @@ window.__ModuleLoader__.load({
                     phase: 'idle',
                     logText: txt,
                     logOpen: true,
-                     data: { state: 'off', title: t('startFailed', (r && r.error) || t('unknownError')) },
-                     note: t('startFailed', (r && r.error) || t('unknownError'))
+                    data: { errorKey: 'startFailed', error: r && r.error }
                   });
                 }
               });
@@ -7538,6 +7787,7 @@ window.__ModuleLoader__.load({
         className: 'eng-sw' + (on ? ' on' : ''),
         type: 'button',
         role: 'switch',
+        disabled: !!props.disabled,
         'aria-checked': on ? 'true' : 'false',
         'aria-label': props.label,
         title: props.label,
@@ -7630,7 +7880,8 @@ window.__ModuleLoader__.load({
       };
       var mem = (S.data && S.data.memory) || null;
       var memText = (mem && mem.ok && typeof mem.load === 'number')
-        ? (mem.load + '%（可用 ' + mem.free_mb + ' MB / 共 ' + mem.total_mb + ' MB）')
+        ? (engIsEnglish() ? mem.load + '% (' + mem.free_mb + ' MB free of ' + mem.total_mb + ' MB)'
+          : mem.load + '%（可用 ' + mem.free_mb + ' MB / 共 ' + mem.total_mb + ' MB）')
         : '读取中…';
       // ── 回收时机（用户要求原文）────────────────────────────────────────
       // 「这个清理内存是每三个子代理都干完了，然后主对话自己清理的」
@@ -7638,15 +7889,16 @@ window.__ModuleLoader__.load({
       //     避免用户以为"刚 fork 就该清一次"。
       var batches = (S.data && Array.isArray(S.data.pending_batches)) ? S.data.pending_batches : [];
       var timing = batches.length
-        ? ('当前有 ' + batches.length + ' 批子代理在跑；整批收工后自动回收一次')
+        ? (engIsEnglish() ? 'Active batches: ' + batches.length + '. Memory is reclaimed after each batch.'
+          : '当前有 ' + batches.length + ' 批子代理在跑；整批收工后自动回收一次')
         : '当前没有待观察批次；整批收工后自动回收一次';
       var head = h('div', { className: 'eng-row sw' },
         h('div', { className: 'eng-row-txt' },
           h('div', { className: 'eng-row-label' }, '并行子代理上限'),
           h('div', { className: 'eng-row-hint' },
-            '当前上限 ' + S.limit + ' 个（默认 3）。同时开太多会把内存打爆；'
-            + '超限的 subagent / subagent_fork 会被直接拒绝，并提示先等一个屋收工。'
-            + ' 内存回收在【整批子代理都收工后】自动做一次（只回收工作集，不杀进程）。')),
+            engIsEnglish()
+              ? 'Current limit: ' + S.limit + ' (default 3). Wait for a sub-agent to finish before starting another at the limit. DSH trims working sets when the batch ends and keeps processes running.'
+              : '当前上限 ' + S.limit + ' 个（默认 3）。达到上限后，请等一个子代理完成再启动新的子代理。整批完成后自动回收工作集，保留进程。')),
         h('div', { className: 'eng-mc-ft' },
           h('button', {
             className: 'eng-conn-btn tiny', type: 'button',
@@ -7675,13 +7927,13 @@ window.__ModuleLoader__.load({
                 disabled: S.saving,
                 onChange: function (ev) { save(Number(ev.target.value) || 3); },
               }, [1, 2, 3, 4, 5, 6, 8, 10, 12].map(function (n) {
-                return h('option', { key: 'n' + n, value: String(n) }, n + ' 个');
+                return h('option', { key: 'n' + n, value: String(n) }, engIsEnglish() ? String(n) : n + ' 个');
               }))))),
         h('div', { className: 'eng-mc-ft' },
-          h('span', { className: 'eng-row-hint' }, '内存：' + memText),
+          h('span', { className: 'eng-row-hint' }, '内存：', memText),
           h('span', { className: 'eng-row-hint' },
-            '回收阈值 ' + ((S.data && S.data.reclaim_threshold_pct) || '-') + '% · '
-            + '最小间隔 ' + Math.round(((S.data && S.data.reclaim_interval_ms) || 0) / 1000) + 's'),
+            '回收阈值 ', (S.data && S.data.reclaim_threshold_pct) || '-', '% · ',
+            '最小间隔 ', Math.round(((S.data && S.data.reclaim_interval_ms) || 0) / 1000) + 's'),
           h('span', { className: 'eng-row-hint' }, timing),
           S.saved ? h('span', { className: 'eng-mc-ok' }, '\u2713 ' + S.saved) : null,
           S.err ? h('span', { className: 'eng-mc-err' }, S.err) : null)) : null;
@@ -8049,7 +8301,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'eng-mc-status' },
           h('span', { className: 'eng-chip ' + (enabled ? 'on' : 'off'), role: 'status' },
             !S.loaded ? (S.error ? '配置读取失败' : '正在读取配置…')
-              : enabled ? '已启用 · ' + S.savedCount + ' 个备用模型'
+              : enabled ? (engIsEnglish() ? 'Enabled · Fallback models: ' + S.savedCount : '已启用 · ' + S.savedCount + ' 个备用模型')
               : S.savedEnabled ? '待配置备用模型' : '已关闭'),
           h('span', { className: 'eng-row-hint' }, '工程会话先使用所选模型，遇到限流、额度耗尽等故障时按优先级接管。'),
           !S.loaded && S.error ? h('button', { className: 'eng-conn-btn tiny', type: 'button', onClick: load }, '重新读取') : null),
@@ -8058,7 +8310,7 @@ window.__ModuleLoader__.load({
           onClick: function () { patch({ open: !S.open }); }
         }, (S.open ? '▾ ' : '▸ ') + '备用模型 · ' + summary) : null,
         S.hostDefault ? h('div', { className: 'eng-mc-empty' },
-          '宿主默认模型 · ' + S.hostDefault.provider + ' / ' + S.hostDefault.model
+          '宿主默认模型 · ', S.hostDefault.provider + ' / ' + S.hostDefault.model
             + (S.hostDefault.reasoningEffort ? ' · ' + S.hostDefault.reasoningEffort : '')) : null,
         S.open && S.catError ? h('div', { className: 'eng-mc-empty' },
           '模型目录读取失败 · 可手动填写提供商和模型') : null,
@@ -8091,26 +8343,13 @@ window.__ModuleLoader__.load({
             h('button', { className: 'eng-conn-btn tiny alt', type: 'button',
               disabled: !S.savedCount && !S.dirty, onClick: clearAll }, '清空并关闭'),
             h('span', { className: 'eng-row-hint' },
-              S.catLoading ? '正在读取模型目录…' : totalModels + ' 个可选模型'),
+              S.catLoading ? '正在读取模型目录…' : engIsEnglish() ? 'Available models: ' + totalModels : totalModels + ' 个可选模型'),
             S.saved ? h('span', { className: 'eng-mc-ok', role: 'status' }, '✓ ' + S.saved) : null,
             S.dirty ? h('span', { className: 'eng-row-hint' }, '有未保存的更改') : null)) : null,
         S.error ? h('p', { className: 'eng-mc-err', role: 'alert' }, S.error) : null);
     }
     /* ══════════════════════════════════════════════════════════════════
-     * 【工程模型插件】EngPluginCatalog — 左栏「工程模型插件」整页
-     * ══════════════════════════════════════════════════════════════════
-     * 用户需求（2026-12-11，原文）：
-     *   「我还想再加一个『工程模型插件』，就是把那个插件给展示出来，类似于
-     *     图一（DSH 官方「插件」页）的效果，然后在图二的红框那里（左栏
-     *     导航：面板 / 自动化任务 / Jet Hub / 更多）。就是可以展示出来的
-     *     插件，然后每一个插件点开都有对应的解释是干什么的，在哪里发挥作用的」
-     *
-     * 落点（两条都是官方一等机制，对照 asar 里 ui-plugin-manager 的 plugins 页
-     *   与 ui-schedule 的 schedules 页 —— 它们走的是同一对槽，不是 hack）：
-     *   · 左栏导航 = 官方 sidebar.panellist（root 作用域的全局面板图标列）；
-     *   · 整页正文 = 官方 main 键控槽，key 与本条目 id 相同 ——
-     *     点左栏那行，宿主 layout.selectPanel(id) 就把这个 main 显示出来。
-     *
+     * 工程模式专属插件页。页签、列表和计数共用同一组分类。
      * 数据：GET /dsh-engineering-ui/engineering-plugins（只读）。
      *   目录条目 + 磁盘上的真实安装态由宿主算好下发；浏览器不猜路径。
      *   ⚠️ 失败时必须说「目录读取失败」，绝不渲染空表假装「没有插件」
@@ -8120,7 +8359,8 @@ window.__ModuleLoader__.load({
 
     /** 目录里每条的分组标题（kind → 中文）。 */
     var ENG_CATALOG_GROUPS = [
-      ['plugin', '运行时插件'],
+      ['editable', '可更改的'],
+      ['plugin', '专属插件'],
       ['engine', '引擎与工具链'],
       ['skill', '工程技能'],
     ];
@@ -8132,48 +8372,29 @@ window.__ModuleLoader__.load({
     };
     var ENG_CATALOG_KIND = { plugin: '插件', engine: '引擎', skill: '技能' };
 
-    /**
-     * 【可更改设置项】从「设置 → 工程模式」整体平移到本页的两项（用户要求 2026-12-19）：
-     *   「将图一中的『设计过程优化』和『工程人设』移到图二的『引擎与工具链』的最上面，
-     *     并且在文字后面加上一个『可更改』的蓝标。设置页面也就都去掉即可。
-     *     就是将显示内容整体平移到『工程模式插件』这里去」
-     * 落点：目录左栏「引擎与工具链」分组的最上面两条；名字后带蓝色「可更改」标；
-     *   点开后右栏直接挂原设置面板（EngModelChainPanel / EngMemGuardPanel /
-     *   EngPersonaEditor），读写端点与生效方式完全不变 —— 只是换了显示位置。
-     *   kind 固定为 'engine'（归在引擎与工具链下），editable=true 用于区别于只读插件。
-     */
+    // 本地编辑入口独立于只读安装目录，目录请求失败时也能打开。
     var ENG_CATALOG_EDIT = [
       {
-        id: 'edit-process', kind: 'engine', editable: true, key: 'process', icon: 'sliders',
-        name: '设计过程优化',
-        summary: '模型自动接管 + 内存与并发：备用模型按序接管、并行上限、工作集回收。',
-        desc: '模型自动接管：额度/限流耗尽时按列表顺序换下一个模型（含子代理）。内存与并发：并行子代理上限（默认 3），整批收工后只回收工作集、不杀进程。',
-        hint: '可直接更改模型顺序、启用状态、并行上限等。',
+        id: 'edit-workflow', kind: 'editable', alsoIn: 'engine', editable: true, key: 'workflow', icon: 'workflow',
+        name: '流程安排设计',
+        summary: '按任务类型设置仿真。',
+        keywords: '直接画图 三视图 AI自主设计机械 多部件装配 直接建模 强度 疲劳 FEA Webots simulation CAD SW SOLIDWORKS drafting modeling fatigue',
       },
       {
-        id: 'edit-persona', kind: 'engine', editable: true, key: 'persona', icon: 'person',
-        name: '工程人设',
-        summary: '发给工程模式的提示词人设：新一轮请求开始时发送，留空则不发送。',
-        desc: '这段文字会在【工程模式】的新一轮请求开始时作为提示词发给模型；只在工程模式会话里注入。留空则不发送，修改后从下一轮对话起生效，无需重启。',
-        hint: '可直接填写或修改人设文字并保存。',
+        id: 'edit-process', kind: 'editable', editable: true, key: 'process', icon: 'sliders',
+        name: '设计过程优化',
+        summary: '模型自动接管、内存与并发、工程人设。',
+        keywords: '备用模型 限流 工作集回收 并行上限 提示词 fallback prompt concurrency',
       },
-    ];
-
-    /**
-     * 目录页可选筛选项（v2）。'all' = 不按 kind 过滤。
-     * 文案保持「运行时插件 / 引擎与工具链 / 工程技能」，与分组标题一致。
-     */
-    var ENG_CATALOG_FILTERS = [
-      ['all', '全部'],
-      ['plugin', '插件'],
-      ['engine', '引擎'],
-      ['skill', '技能'],
     ];
 
     /** 搜索索引：名称 + 摘要 + 职责 + 落点 + 门禁 + 入口（全小写）。 */
     function engCatalogHaystack(e) {
       var parts = [e.name, e.summary, e.where, e.gate, e.entry, e.id, e.skill, e.pkg];
       if (Array.isArray(e.role)) parts = parts.concat(e.role);
+      if (e.editable) parts.push(e.keywords, '可更改的');
+      if (e.id === 'seven-stage') parts.push('专家卡');
+      if (engIsEnglish()) parts = parts.concat(parts.map(engTranslateRaw));
       return parts.filter(function (x) { return x !== null && x !== undefined; })
         .join('\n').toLowerCase();
     }
@@ -8219,7 +8440,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 左栏「工程模型插件」行的图标。
+     * 左栏「工程模式专属插件页」行的图标。
      * 官方 PanelIcon 把这个渲染结果【直接】放进 glyph 槽，所以必须返回 svg
      *   本身，不能再包 span（包了会变成行盒基线，图标被抬高一截 ——
      *   见 ui-schedule/TaskManagerIcon.tsx 的注释）。
@@ -8246,7 +8467,7 @@ window.__ModuleLoader__.load({
       var common = { viewBox: '0 0 16 16', width: gs, height: gs, 'aria-hidden': true,
         fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
         strokeLinejoin: 'round', strokeLinecap: 'round' };
-      if (kind === 'sliders' || kind === 'person' || kind === 'caret') {
+      if (kind === 'sliders' || kind === 'workflow' || kind === 'caret') {
         return EngCatalogIcon({ name: kind, size: gs });
       }
       if (kind === 'skill') {
@@ -8315,17 +8536,18 @@ window.__ModuleLoader__.load({
           return h('svg', common,
             h('path', { d: 'M2.4 3.2c1.9-.5 3.8-.2 5.6.9 1.8-1.1 3.7-1.4 5.6-.9v9.3c-1.9-.5-3.8-.2-5.6.9-1.8-1.1-3.7-1.4-5.6-.9z' }),
             h('path', { d: 'M8 4.1v9.3' }));
-        // 【可更改设置项】图标：滑杆（设计过程优化）/ 人像（工程人设）/ 展开箭头
+        // 可更改项目的图标
         case 'sliders':
           return h('svg', common,
             h('path', { d: 'M2.4 4.6h6.2M11.4 4.6h2.2M2.4 8h1.8M6.8 8h6.8M2.4 11.4h6.8M11.8 11.4h1.8' }),
             h('circle', { cx: 10, cy: 4.6, r: 1.4 }),
             h('circle', { cx: 5.4, cy: 8, r: 1.4 }),
             h('circle', { cx: 10.4, cy: 11.4, r: 1.4 }));
-        case 'person':
+        case 'workflow':
           return h('svg', common,
-            h('circle', { cx: 8, cy: 5.3, r: 2.5 }),
-            h('path', { d: 'M3.1 13.4c.5-2.4 2.5-3.7 4.9-3.7s4.4 1.3 4.9 3.7' }));
+            h('rect', { x: 1.5, y: 2, width: 5, height: 4, rx: 1 }),
+            h('rect', { x: 9.5, y: 10, width: 5, height: 4, rx: 1 }),
+            h('path', { d: 'M4 6v4a2 2 0 0 0 2 2h3.5M8 4h2a2 2 0 0 1 2 2v2' }));
         case 'caret':
           return h('svg', common, h('path', { d: 'M6 3.4 10.8 8 6 12.6' }));
         default:
@@ -8342,72 +8564,116 @@ window.__ModuleLoader__.load({
     function EngCatalogEditableTag(props) {
       return h('span', {
         className: 'eng-cat-edit-tag' + (props && props.badge ? ' as-badge' : ''),
-        title: (props && props.title) || '可直接在右侧修改并保存',
+        title: (props && props.title) || '可更改的项目',
       }, '可更改');
     }
-    /** 可更改设置项的目录索引（搜索用）。 */
-    function engCatalogEditableHaystack(e) {
-      var base = engCatalogHaystack(e);
-      return base + '\n' + [e.desc, e.hint, '可更改'].filter(Boolean).join('\n').toLowerCase();
+
+    var ENG_SIMULATION_MODES = [
+      { id: '1', name: '直接画图型任务', hint: '将 CAD 三视图转为 CAD 图纸或 SOLIDWORKS 模型。' },
+      { id: '2', name: 'AI自主设计机械任务', hint: '由 AI 设计机械结构，原称「多部件装配」。' },
+      { id: '3', name: '完备方案下的直接建模任务', hint: '按完整方案直接在 SOLIDWORKS 中建模。' },
+    ];
+    // 两个目录入口和刷新后的页面都要等上次保存完成，再读取宿主的实际值。
+    var simulationWrite = Promise.resolve();
+    async function simulationSettings(id, enabled) {
+      var error = id ? '保存失败，请重试或刷新确认。' : '无法读取仿真设置。';
+      try {
+        var res = await fetch('/dsh-engineering-ui/settings', id ? {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key: 'simulation_by_mode', value: { [id]: enabled } }),
+        } : { cache: 'no-store' });
+        var data = await res.json();
+        var modes = data && data.simulation_by_mode;
+        if (res.ok && data && data.ok === true && modes && !Array.isArray(modes) &&
+            ENG_SIMULATION_MODES.every(function (mode) { return typeof modes[mode.id] === 'boolean'; }) &&
+            (!id || modes[id] === enabled)) return { modes: modes };
+        if (data && ((data.ok && !modes) || (Array.isArray(data.allowed) && !data.allowed.includes('simulation_by_mode')))) {
+          error = '请完全退出并重新打开 DSH，加载仿真设置。';
+        }
+      } catch (_) { /* 连接中断或响应无效，保留上次确认的值。 */ }
+      return { error: error };
     }
 
-    /**
-     * 【可更改设置项】右栏详情：标题（名字 + 蓝色「可更改」标）+ 说明 + 原设置面板。
-     *   key='process' → 设计过程优化：模型自动接管 + 内存与并发（可折叠，默认展开）；
-     *   key='persona' → 工程人设：原 EngPersonaEditor（读取 / 保存 /persona）。
-     * 不改任何读写逻辑，只换显示位置；所有 hooks 在分支之前无条件调用。
-     */
-    function EngCatalogEditableDetail(props) {
-      var e = props && props.entry ? props.entry : {};
-      var key = String(e.key || '');
-      var openSt = useState({ model: true, mem: true });
-      var open = openSt[0];
-      var setOpen = openSt[1];
-      var toggle = function (name) {
-        setOpen(function (prev) {
-          var next = {};
-          for (var k in prev) if (Object.prototype.hasOwnProperty.call(prev, k)) next[k] = prev[k];
-          next[name] = !prev[name];
-          return next;
+    function EngSimulationSettings(props) {
+      var state = useState(null);
+      var report = state[0], setReport = state[1];
+      var status = useState({});
+      useEffect(function () {
+        var alive = true;
+        simulationWrite.then(function () { return simulationSettings(); }).then(function (result) {
+          if (alive) setReport(result);
         });
-      };
-      var hero = h('div', { className: 'eng-cat-hero' },
-        h('span', { className: 'eng-cat-hero-ico k-engine' }, h(EngCatalogGlyph, { kind: String(e.icon || 'sliders'), size: 24 })),
-        h('div', { className: 'eng-cat-hero-body' },
-          h('div', { className: 'eng-cat-title-row' },
-            h('h2', { className: 'eng-cat-dt' }, String(e.name || '')),
-            h(EngCatalogEditableTag, { badge: true, title: '可直接在这里修改并保存' })),
-          h('p', { className: 'eng-cat-ds' }, String(e.desc || e.summary || '')),
-          e.hint ? h('p', { className: 'eng-cat-flow-note', style: { margin: '4px 0 0' } }, String(e.hint)) : null));
-      if (key === 'persona') {
-        return h('div', { className: 'eng-cat-detail eng-cat-manage', 'data-entry': String(e.id || '') },
-          hero,
-          h('section', { className: 'eng-cat-manage-card eng-cat-manage-persona', 'aria-label': '工程人设' },
-            h(EngPersonaEditor, {})));
+        return function () { alive = false; };
+      }, []);
+      function save(id, enabled) {
+        function mark(value) {
+          status[1](function (prev) { return Object.assign({}, prev, { [id]: value }); });
+        }
+        mark({ saving: true });
+        simulationWrite = simulationWrite.then(function () { return simulationSettings(id, enabled); }).then(function (result) {
+          if (result.modes) setReport(result);
+          mark(result.error ? { error: result.error } : { saved: true });
+        });
       }
-      var secModel = h('section', { key: 'sec-model', className: 'eng-cat-manage-sec' + (open.model ? ' open' : '') },
-        h('button', {
-          type: 'button', className: 'eng-cat-manage-toggle', 'aria-expanded': open.model ? 'true' : 'false',
-          onClick: function () { toggle('model'); },
-        },
-          h('span', { className: 'eng-cat-manage-caret', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'caret', size: 14 })),
-          h('span', { className: 'eng-cat-manage-txt' },
-            h('span', { className: 'eng-cat-manage-t' }, '模型自动接管'),
-            h('span', { className: 'eng-cat-manage-s' }, '额度/限流耗尽时按列表顺序换下一个模型（含子代理）。'))),
-        open.model ? h('div', { className: 'eng-cat-manage-body' }, h(EngModelChainPanel, { embedded: true })) : null);
-      var secMem = h('section', { key: 'sec-mem', className: 'eng-cat-manage-sec' + (open.mem ? ' open' : '') },
-        h('button', {
-          type: 'button', className: 'eng-cat-manage-toggle', 'aria-expanded': open.mem ? 'true' : 'false',
-          onClick: function () { toggle('mem'); },
-        },
-          h('span', { className: 'eng-cat-manage-caret', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'caret', size: 14 })),
-          h('span', { className: 'eng-cat-manage-txt' },
-            h('span', { className: 'eng-cat-manage-t' }, '内存与并发'),
-            h('span', { className: 'eng-cat-manage-s' }, '并行子代理上限（默认 3）+ 只回收工作集、不杀进程。'))),
-        open.mem ? h('div', { className: 'eng-cat-manage-body' }, h(EngMemGuardPanel, { embedded: true })) : null);
-      return h('div', { className: 'eng-cat-detail eng-cat-manage', 'data-entry': String(e.id || '') },
-        hero,
-        h('div', { className: 'eng-cat-manage-card', role: 'group', 'aria-label': '设计过程优化可更改项' }, secModel, secMem));
+      if (!report) return h('div', { className: 'eng-cat-manage-s', role: 'status' }, '加载中…');
+      if (report.error) return h('div', { className: 'eng-cat-card' },
+        h('div', { className: 'eng-sim-error', role: 'alert' }, report.error),
+        h('button', { type: 'button', className: 'eng-cat-state-btn', onClick: props.onReload }, '重试'));
+      return h(React.Fragment, null,
+        h('div', null,
+          h('h3', { className: 'eng-cat-sec-h' }, '任务仿真'),
+          h('div', { className: 'eng-cat-manage-s' }, '更改从下一个新任务生效，当前任务不受影响。')),
+        h('div', { className: 'eng-cat-manage-card', role: 'group', 'aria-label': '任务仿真' },
+          ENG_SIMULATION_MODES.map(function (mode) {
+            var id = mode.id, on = report.modes[id], row = status[0][id] || {};
+            return h('div', { className: 'eng-sim-row', key: id, 'data-mode': id },
+              h('span', { className: 'eng-cat-role-idx', 'aria-hidden': true }, '0' + id),
+              h('div', { className: 'eng-cat-manage-txt' },
+                h('span', { className: 'eng-cat-manage-t' }, mode.name),
+                h('span', { className: 'eng-cat-manage-s' }, mode.hint),
+                row.error ? h('span', { className: 'eng-sim-error', role: 'alert' }, row.error) : null),
+              h('span', { className: 'eng-sim-state' + (row.saved ? ' saved' : on ? ' on' : ''), role: 'status' },
+                row.saving ? '保存中…' : row.saved ? '已保存' : on ? '已开启' : '已关闭'),
+              h(EngSwitch, { bare: true, checked: on, disabled: row.saving, label: mode.name,
+                onChange: function (next) { save(id, next); } }));
+          })),
+        h('div', { className: 'eng-cat-card' },
+          h('div', { className: 'eng-cat-card-head' },
+            h('span', { className: 'eng-cat-card-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'gate', size: 15 })),
+            h('h3', { className: 'eng-cat-sec-h' }, '校核顺序')),
+          h('div', { className: 'eng-cat-manage-s' }, '开启仿真后，先进行有限元分析（FEA）和疲劳校核。'),
+          h('div', { className: 'eng-cat-manage-s' }, '只有仍需验证运动或碰撞，且任务记录允许时，才会考虑 Webots。其结果不能覆盖强度或疲劳校核失败的结论。')));
+    }
+
+    /** 流程安排设计在两个分类中复用同一页，设计过程优化包含工程人设。 */
+    function EngCatalogEditableDetail(props) {
+      var e = props.entry;
+      var openSt = useState({ model: true, mem: true, persona: true });
+      // 折叠时保留组件和未保存的输入。
+      function section(id, title, summary, panel) {
+        var open = openSt[0][id];
+        return h('section', { className: 'eng-cat-manage-sec' + (open ? ' open' : ''), 'aria-label': title },
+          h('button', {
+            type: 'button', className: 'eng-cat-manage-toggle', 'aria-expanded': open ? 'true' : 'false',
+            onClick: function () {
+              openSt[1](function (prev) { return Object.assign({}, prev, { [id]: !prev[id] }); });
+            },
+          },
+            h('span', { className: 'eng-cat-manage-caret', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'caret', size: 14 })),
+            h('span', { className: 'eng-cat-manage-txt' },
+              h('span', { className: 'eng-cat-manage-t' }, title),
+              open ? null : h('span', { className: 'eng-cat-manage-s' }, summary))),
+          h('div', { className: 'eng-cat-manage-body', hidden: !open }, panel));
+      }
+      return h('div', { className: 'eng-cat-detail eng-cat-manage', 'data-entry': e.id },
+        h('div', { className: 'eng-cat-title-row' },
+          h('h2', { className: 'eng-cat-dt' }, e.name),
+          h(EngCatalogEditableTag, { badge: true, title: '可直接在这里修改并保存' })),
+        e.key === 'workflow' ? h(EngSimulationSettings, { key: props.reloadSeq, onReload: props.onReload }) :
+        h('div', { className: 'eng-cat-manage-card', role: 'group', 'aria-label': '设计过程优化可更改项' },
+          section('model', '模型自动接管', '额度/限流耗尽时按列表顺序换下一个模型（含子代理）。', h(EngModelChainPanel, { embedded: true })),
+          section('mem', '内存与并发', '并行子代理上限（默认 3）+ 只回收工作集、不杀进程。', h(EngMemGuardPanel, { embedded: true })),
+          section('persona', '工程人设', '设置工程模式使用的提示词。', h(EngPersonaEditor, {}))));
     }
     /**
      * 一条目录的详情（右侧）。
@@ -8451,7 +8717,7 @@ window.__ModuleLoader__.load({
         : h('p', { className: 'eng-cat-p' }, '贯穿全程');
       var flowNote = e.stepRange ? '工程设计分析' : isAll
         ? '贯穿全程 · 七阶段都参与'
-        : (stageLabel ? '本项主要作用于 ' + stageLabel : '');
+        : (stageLabel ? engTranslateRaw('本项主要作用于 ') + engTranslateRaw(stageLabel) : '');
       var role = Array.isArray(e.role) ? e.role : (e.role ? [String(e.role)] : []);
       var gateText = String(e.gate || '—');
       var gateLabel = gateText.replace(/^—+$/, '');
@@ -8482,10 +8748,10 @@ window.__ModuleLoader__.load({
               h('span', { className: 'eng-cat-badges' },
                 h('span', { className: 'eng-cat-tag status-' + status },
                   h('span', { className: 'eng-cat-dot ' + status, 'aria-hidden': true }),
-                  statusLabel + (e.version ? ' · v' + e.version : '')),
+                  engTranslateRaw(statusLabel) + (e.version ? ' · v' + e.version : '')),
                 h('span', { className: 'eng-cat-tag k-' + kind }, kindLabel),
                 stageId
-                  ? h('span', { className: 'eng-cat-tag stage' }, e.stepRange || (isAll ? '贯穿全程' : '阶段：' + (stageLabel || stageId)))
+                  ? h('span', { className: 'eng-cat-tag stage' }, e.stepRange || (isAll ? '贯穿全程' : engTranslateRaw('阶段：') + engTranslateRaw(stageLabel || stageId)))
                   : null)),
             e.summary ? h('p', { className: 'eng-cat-ds' }, String(e.summary)) : null)),
 
@@ -8539,22 +8805,7 @@ window.__ModuleLoader__.load({
           h('span', null, '只读目录 · 仅展示工程模式随附的插件、引擎与技能，不会安装、卸载或修改配置')));
     }
 
-    /* ══ 【2026-12-22 · 修复「工程模型插件」闪现只显示 2 项】══════════════════════
-     * 现场：点左栏「工程模型插件」先看到「共 2 项 / 插件 0 / 引擎 2 / 技能 0」，
-     *   只有「设计过程优化」「工程人设」两个内置可更改项，随后才跳成完整 24 项。
-     * 根因：EngPluginCatalog 每次挂载都从 { stage:'loading', data:null } 起步，
-     *   首帧把 ENG_CATALOG_EDIT（2 项）当成完整目录渲染并统计 KPI；fetch 回来
-     *   才补上服务端只读条目。卸载重进还会重演一次。
-     * 修法：
-     *   ① 模块级缓存完整目录快照（成功响应才写入，失败不污染）；
-     *   ② 面板挂载前就预取：apply(ctx) 启动时 + 侧栏注册时各触发一次，
-     *      并发请求复用同一个 Promise；
-     *   ③ 组件初始 state 优先取缓存快照 → 点开第一帧就是完整条目，刷新期间
-     *      保留旧快照（stage:'ready' + 后台刷新标记），不再退回 2 项；
-     *   ④ 首次尚未拿到目录（无缓存）时只列 2 个可更改项并明确标「目录读取中」，
-     *      KPI 总数 / 类型计数不把 2 项冒充成完整目录总数；
-     *   ⑤ 端点失败/未就绪的降级语义不变：两个可更改项始终可用，并给出说明条。
-     * ══════════════════════════════════════════════════════════════════════════ */
+    // 预取和挂载共享请求。只缓存成功的目录，刷新期间保留上一份完整快照。
     var engCatalogCache = { data: null, fetchedAt: 0 };
     var engCatalogInflight = null;
 
@@ -8608,7 +8859,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 左栏「工程模型插件」整页（v2）。
+     * 左栏「工程模式专属插件页」整页（v2）。
      * hooks 必须写在任何早退分支之前（本仓库踩过两次：hook 数量跳变 →
      *   整个面板被 React 卸掉）。
      * 交互：类型筛选 + 搜索（标题/摘要/职责/落点/门禁/入口），纯前端过滤；
@@ -8631,8 +8882,8 @@ window.__ModuleLoader__.load({
       var setPicked = pickSt[1];
       var selSt = useState(0);
       var reloadSeq = selSt[0];
-      var bump = selSt[1];
-      var fSt = useState('all');
+      function reload() { selSt[1](function (n) { return n + 1; }); }
+      var fSt = useState(ENG_CATALOG_GROUPS[0][0]);
       var filter = fSt[0];
       var setFilter = fSt[1];
       var qSt = useState('');
@@ -8644,6 +8895,7 @@ window.__ModuleLoader__.load({
       var detailRef = useRef(null);
       var listRef = useRef(null);
       var copyTimer = useRef(null);
+      var t = useEngLocale();
       useEffect(function () {
         return function () { if (copyTimer.current) clearTimeout(copyTimer.current); };
       }, []);
@@ -8681,50 +8933,29 @@ window.__ModuleLoader__.load({
 
       var data = S.data || {};
       var serverEntries = Array.isArray(data.entries) ? data.entries : [];
-      // 【可更改设置项】始终排在最前面：先两项本机可改设置，再是服务端的只读目录。
-      //   不依赖目录端点是否已返回 —— 即使目录还在加载 / 读取失败，这两项也照常可用。
-      var entries = ENG_CATALOG_EDIT.concat(serverEntries);
       var stages = Array.isArray(data.stages) ? data.stages : [];
       var sum = data.summary || {};
-      // 【2026-12-22】catalogReady 只认「已拿到服务端目录」。首次未拿到前，
-      //   2 个可更改项照常可用，但总数/分类计数不能把它们冒充成完整目录。
-      var catalogReady = S.stage === 'ready' && serverEntries.length > 0;
-      var counts = { all: catalogReady ? entries.length : ENG_CATALOG_EDIT.length, plugin: 0, engine: 0, skill: 0 };
-      for (var ci = 0; ci < (catalogReady ? entries.length : ENG_CATALOG_EDIT.length); ci++) {
-        var ck = String(entries[ci].kind || '');
-        if (Object.prototype.hasOwnProperty.call(counts, ck) && ck !== 'all') counts[ck]++;
-      }
-      // 服务端只统计了只读目录条目；本页总数 / 引擎数要把前面两项「可更改」设置也算上。
-      var totalCount = entries.length;
-      var installedCount = (Number(sum.installed) || 0) + ENG_CATALOG_EDIT.length;
-      var needle = String(query == null ? '' : query).trim().toLowerCase();
-      var terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
-      var visible = entries.filter(function (e) {
-        if (filter !== 'all' && String(e.kind || '') !== filter) return false;
-        if (!terms.length) return true;
-        var hay = e && e.editable ? engCatalogEditableHaystack(e) : engCatalogHaystack(e);
-        for (var ti = 0; ti < terms.length; ti++) if (hay.indexOf(terms[ti]) < 0) return false;
-        return true;
+      var catalogReady = S.stage === 'ready';
+      // 同一条目可以有多个入口。总数按条目计，页签按各自可见的入口计。
+      var entries = ENG_CATALOG_EDIT.concat(serverEntries);
+      var groups = ENG_CATALOG_GROUPS.map(function (pair) {
+        return { key: pair[0], name: pair[1], items: entries.filter(function (e) {
+          return e.kind === pair[0] || e.alsoIn === pair[0];
+        }) };
       });
-      // 显示顺序 = 分组顺序（运行时插件 → 引擎与工具链 → 工程技能）；默认选中
-      //   第一个实际显示的行（仍是原来的「工程设计分析」），不因新增可更改项改变默认落点。
-      var ordered = [];
-      for (var og = 0; og < ENG_CATALOG_GROUPS.length; og++) {
-        var okind = ENG_CATALOG_GROUPS[og][0];
-        for (var ov = 0; ov < visible.length; ov++) {
-          if (String(visible[ov].kind) === okind) ordered.push(visible[ov]);
-        }
-      }
-      var current = null;
-      for (var i = 0; i < visible.length; i++) {
-        if (String(visible[i].id) === picked) { current = visible[i]; break; }
-      }
-      if (!current && ordered.length) current = ordered[0];
-      var filtering = filter !== 'all' || terms.length > 0;
+      var category = groups.find(function (g) { return g.key === filter; });
+      var installedCount = Number(sum.installed) || 0;
+      var terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      var visible = category.items.filter(function (e) {
+        if (!terms.length) return true;
+        var hay = engCatalogHaystack(e);
+        return terms.every(function (term) { return hay.indexOf(term) !== -1; });
+      });
+      var cardsId = 'seven-stage/expert-cards';
+      var selectedId = picked === cardsId ? 'seven-stage' : picked;
+      var current = visible.find(function (e) { return e.id === selectedId; }) || visible[0];
+      var showCards = picked === cardsId && current && current.id === 'seven-stage';
       var loading = S.stage === 'loading' || !!S.refreshing;
-      var subSt = useState(false);
-      var subOpen = subSt[0];
-      var setSubOpen = subSt[1];
 
       var doCopy = function (key, label, text) {
         engCatalogCopy(text).then(function (ok) {
@@ -8735,14 +8966,12 @@ window.__ModuleLoader__.load({
         });
       };
       var onCopy = function (key, label) {
-        var text = key === 'entry' ? String((current && current.entry) || '—')
+        var text = key === 'entry' ? engTranslateRaw(String((current && current.entry) || '—'))
           : key === 'path' ? String((current && (current.path || current.sourcePath)) || '—')
           : key === 'docs' ? String((current && current.docsPath) || '') : '';
         if (text) doCopy(key, label, text);
       };
-      var resetFilters = function () { setFilter('all'); setQuery(''); };
       var pickEntry = function (id) {
-        if (String(id) !== 'seven-stage') setSubOpen(false);
         setPicked(String(id));
         // 窄屏堆叠布局下，详情在目录下方：选中后把它滚进视野（宽屏时无操作）。
         try {
@@ -8752,90 +8981,71 @@ window.__ModuleLoader__.load({
         } catch (e) { /* 忽略：滚动只是增强 */ }
       };
 
-      var listRows = [];
-      for (var g = 0; g < ENG_CATALOG_GROUPS.length; g++) {
-        var kind = ENG_CATALOG_GROUPS[g][0];
-        var rows = [];
-        for (var r = 0; r < visible.length; r++) {
-          if (String(visible[r].kind) === kind) rows.push(visible[r]);
-        }
-        if (!rows.length) continue;
-        listRows.push(h('div', { key: 'g-' + kind, className: 'eng-cat-grp', role: 'presentation' },
-          h('span', { className: 'eng-cat-grp-mark ' + kind, 'aria-hidden': true }),
-          h('span', null, ENG_CATALOG_GROUPS[g][1]),
-          h('span', { className: 'eng-cat-grp-n' }, String(rows.length))));
-        // ⚠️ 必须用 IIFE 固化 e：var 在循环里是同一个绑定，直接写 onClick
-        //   会让所有行都指向最后一个条目（点哪行都跳最后一项）。
-        rows.forEach(function (row) {
-          var on = !!(current && String(current.id) === String(row.id));
-          var stKey = String(row.status || 'missing');
-          var editable = !!row.editable;
-          // 可更改设置项：名字后面紧跟蓝色「可更改」标，右端是「可改 ›」；
-          // 其余只读条目保持原样（安装状态圆点）。
-          listRows.push(h('button', {
-            key: 'i-' + row.id, type: 'button',
-            className: 'eng-cat-item' + (on ? ' on' : '') + (editable ? ' is-editable' : ''),
-            'aria-pressed': on ? 'true' : 'false',
-            'data-id': String(row.id),
-            'data-editable': editable ? 'true' : undefined,
-            title: editable ? (String(row.name || '') + ' · 可更改：点击在右侧修改') : undefined,
-            onClick: function () { pickEntry(row.id); },
-          },
-            h('span', { className: 'eng-cat-ico ' + String(row.kind || 'plugin') }, h(EngCatalogGlyph, { kind: engCatalogEntryGlyphName(row), size: 17 })),
-            h('span', { className: 'eng-cat-txt' },
-              editable
-                ? h('span', { className: 'eng-cat-name-wrap' },
-                    h('span', { className: 'eng-cat-name' }, String(row.name || row.id)),
-                    h(EngCatalogEditableTag, {}))
-                : h('span', { className: 'eng-cat-name' }, String(row.name || row.id)),
-              h('span', { className: 'eng-cat-sub' }, String(row.summary || ''))),
-            h('span', { className: 'eng-cat-item-end' },
-              editable
-                ? h('span', { className: 'eng-cat-item-end-edit', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'caret', size: 13 }))
-                : h('span', {
-                    className: 'eng-cat-dot ' + stKey,
-                    role: 'img',
-                    'aria-label': '安装状态：' + (ENG_CATALOG_STATUS[stKey] || stKey),
-                    title: ENG_CATALOG_STATUS[stKey] || stKey,
-                  }))));
-          // 「工程设计分析」的子目录：专家卡（点击后在右侧打开专家卡目录）
-          if (String(row.id) === 'seven-stage') {
-            var subOn = !!(current && String(current.id) === 'seven-stage' && subOpen);
-            listRows.push(h('button', {
-              key: 'sub-expert-cards', type: 'button',
-              className: 'eng-cat-item eng-cat-subitem' + (subOn ? ' on' : ''),
-              'aria-pressed': subOn ? 'true' : 'false',
-              'data-id': 'seven-stage/expert-cards',
-              title: '工程设计分析的子目录：专家卡（只读原文，可编辑草稿、归档、恢复）',
-              onClick: function () { setPicked('seven-stage'); setSubOpen(true); },
-            },
-              h('span', { className: 'eng-cat-subitem-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'book', size: 15 })),
-              h('span', { className: 'eng-cat-txt' },
-                h('span', { className: 'eng-cat-name' }, '专家卡'),
-                h('span', { className: 'eng-cat-sub' }, '七卷分类总表 · 原文投屏 · 可改可归档')),
-              h('span', { className: 'eng-cat-item-end' },
-                h('span', { className: 'eng-cat-subitem-n' }, '7,781'))));
-          }
-        });
-      }
+      var listRows = visible.map(function (row) {
+        var on = !showCards && current === row;
+        var stKey = String(row.status || 'missing');
+        var editable = !!row.editable;
+        // 可更改设置项：名字后面紧跟蓝色「可更改」标，右端是「可改 ›」；
+        // 其余只读条目保持原样（安装状态圆点）。
+        var item = h('button', {
+          key: 'i-' + row.id, type: 'button',
+          className: 'eng-cat-item' + (on ? ' on' : '') + (editable ? ' is-editable' : ''),
+          'aria-pressed': on ? 'true' : 'false',
+          'data-id': String(row.id),
+          'data-editable': editable ? 'true' : undefined,
+          title: editable ? engTranslateRaw(row.name) + ' · ' + engTranslateRaw(row.summary) : undefined,
+          onClick: function () { pickEntry(row.id); },
+        },
+          h('span', { className: 'eng-cat-ico ' + String(row.kind || 'plugin') }, h(EngCatalogGlyph, { kind: engCatalogEntryGlyphName(row), size: 17 })),
+          h('span', { className: 'eng-cat-txt' },
+            editable
+              ? h('span', { className: 'eng-cat-name-wrap' },
+                  h('span', { className: 'eng-cat-name' }, String(row.name || row.id)),
+                  h(EngCatalogEditableTag, {}))
+              : h('span', { className: 'eng-cat-name' }, String(row.name || row.id)),
+            h('span', { className: 'eng-cat-sub' }, String(row.summary || ''))),
+          h('span', { className: 'eng-cat-item-end' },
+            editable
+              ? h('span', { className: 'eng-cat-item-end-edit', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'caret', size: 13 }))
+              : h('span', {
+                  className: 'eng-cat-dot ' + stKey,
+                  role: 'img',
+                  'aria-label': engTranslateRaw('安装状态：') + engTranslateRaw(ENG_CATALOG_STATUS[stKey] || stKey),
+                  title: ENG_CATALOG_STATUS[stKey] || stKey,
+                })));
+        if (row.id !== 'seven-stage') return item;
+        return [item, h('button', {
+          key: cardsId, type: 'button',
+          className: 'eng-cat-item eng-cat-subitem' + (showCards ? ' on' : ''),
+          'aria-pressed': showCards ? 'true' : 'false', 'data-id': cardsId,
+          title: '查看原文，编辑草稿、归档或恢复卡片。',
+          onClick: function () { pickEntry(cardsId); },
+        },
+          h('span', { className: 'eng-cat-subitem-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'book', size: 15 })),
+          h('span', { className: 'eng-cat-txt' },
+            h('span', { className: 'eng-cat-name' }, '专家卡'),
+            h('span', { className: 'eng-cat-sub' }, '七卷分类总表 · 原文投屏 · 可改可归档')),
+          h('span', { className: 'eng-cat-item-end' },
+            h('span', { className: 'eng-cat-subitem-n' }, '7,781')))];
+      });
 
       /* 页头：标题 + 一句话说明 + 概览（只在有数据时出现）。
          刷新按钮始终存在（失败状态下也可重试）。 */
       var header = h('header', { className: 'eng-cat-top' },
         h('div', { className: 'eng-cat-heading' },
           h('div', { className: 'eng-cat-eyebrow' }, 'ENGINEERING · CATALOG'),
-          h('h1', { className: 'eng-cat-hd-t' }, '工程模型插件'),
+          h('h1', { className: 'eng-cat-hd-t' }, t('catalogNav')),
           h('p', { className: 'eng-cat-hd-s' },
-            '工程模式随附的插件、引擎与技能：看它做什么、在哪一步起作用、守哪道门。'),
+            '管理专家卡、优化设计过程、安排工程流程，查看专属插件、引擎与技能。'),
           h('div', { className: 'eng-cat-hd-b', 'aria-label': '目录概览' },
             catalogReady
-              ? h('span', { className: 'eng-cat-kpi total' }, '共 ', h('b', null, String(totalCount)), ' 项')
-              : h('span', { className: 'eng-cat-kpi total loading', role: 'status', 'aria-live': 'polite' }, '目录读取中…'),
+              ? h('span', { className: 'eng-cat-kpi total', title: '同一页面只统计一次。' }, '共 ', h('b', null, String(entries.length)), ' 项')
+              : h('span', { className: 'eng-cat-kpi total loading', role: 'status', 'aria-live': 'polite' }, S.stage === 'failed' ? '工程插件目录读取失败' : '目录读取中…'),
             catalogReady
               ? h('span', { className: 'eng-cat-kpi installed' },
                   h('span', { className: 'eng-cat-dot installed', 'aria-hidden': true }), '已安装 ', h('b', null, String(installedCount)))
               : null,
-            h('span', { className: 'eng-cat-kpi editable', title: '设计过程优化、工程人设可直接在这里修改' }, '可更改 ', h('b', null, String(ENG_CATALOG_EDIT.length))),
+            h('span', { className: 'eng-cat-kpi editable', title: ENG_CATALOG_EDIT.map(function (e) { return engTranslateRaw(e.name); }).join(' · ') }, '可更改 ', h('b', null, String(ENG_CATALOG_EDIT.length))),
             catalogReady && sum.source
               ? h('span', { className: 'eng-cat-kpi source' },
                   h('span', { className: 'eng-cat-dot source', 'aria-hidden': true }), '仅在仓库 ', h('b', null, String(sum.source))) : null,
@@ -8847,62 +9057,61 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button', className: 'eng-cat-refresh', disabled: loading,
             'aria-label': loading ? '正在刷新目录' : '刷新工程插件目录',
-            onClick: function () { bump(function (n) { return n + 1; }); },
+            onClick: reload,
           },
             h('span', { className: 'eng-cat-refresh-ico' + (loading ? ' spin' : ''), 'aria-hidden': true }, h(EngCatalogIcon, { name: 'refresh', size: 14 })),
             h('span', null, loading && S.data ? '刷新中…' : '刷新'))));
 
-      /* 工具栏：拿到服务端目录后才显示。计数始终来自完整目录（不是过滤后的）；
-         首次未拿到前不显示分类页签，避免把「引擎 2」误当成完整分类计数。 */
-      var toolbar = catalogReady
-        ? h('div', { className: 'eng-cat-toolbar' },
-            h('div', { className: 'eng-cat-tabs', role: 'group', 'aria-label': '按类型筛选' },
-              ENG_CATALOG_FILTERS.map(function (f) {
-                var fk = f[0];
-                var on = filter === fk;
-                return h('button', {
-                  key: 'tab-' + fk, type: 'button', className: 'eng-cat-tab',
-                  'aria-pressed': on ? 'true' : 'false',
-                  'data-filter': fk,
-                  onClick: function () { setFilter(fk); },
-                },
-                  f[1],
-                  h('span', { className: 'eng-cat-tab-n' }, String(counts[fk])));
-              })),
-            h('label', { className: 'eng-cat-search' },
-              h('span', { className: 'eng-cat-search-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'search', size: 15 })),
-              h('input', {
-                type: 'search', className: 'eng-cat-search-in',
-                value: query, 'aria-label': '搜索工程插件',
-                placeholder: '搜索名称、功能、阶段或入口…',
-                autoComplete: 'off', spellCheck: false,
-                onChange: function (ev) { setQuery(String((ev && ev.target && ev.target.value) || '')); },
-              }),
-              query
-                ? h('button', {
-                    type: 'button', className: 'eng-cat-search-x', 'aria-label': '清空搜索', title: '清空搜索',
-                    onClick: function () { setQuery(''); },
-                  }, '×')
-                : null))
-        : null;
+      // 本地编辑入口始终可用，服务端返回前不显示只读分类的数量。
+      var toolbar = h('div', { className: 'eng-cat-toolbar' },
+        h('div', { className: 'eng-cat-tabs', role: 'group', 'aria-label': '按类型筛选' },
+          groups.map(function (group) {
+            var fk = group.key;
+            var on = filter === fk;
+            return h('button', {
+              key: 'tab-' + fk, type: 'button', className: 'eng-cat-tab',
+              'aria-pressed': on ? 'true' : 'false',
+              'data-filter': fk,
+              onClick: function () {
+                if (on) return;
+                setFilter(fk);
+                setQuery('');
+                setPicked('');
+                setCopiedKey('');
+              },
+            },
+              group.name,
+              h('span', { className: 'eng-cat-tab-n' }, catalogReady || fk === 'editable' ? String(group.items.length) : '—'));
+          })),
+        h('label', { className: 'eng-cat-search' },
+          h('span', { className: 'eng-cat-search-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'search', size: 15 })),
+          h('input', {
+            type: 'search', className: 'eng-cat-search-in',
+            value: query, 'aria-label': '搜索当前分类',
+            placeholder: '搜索名称、功能或入口…',
+            autoComplete: 'off', spellCheck: false,
+            onChange: function (ev) { setQuery(String((ev && ev.target && ev.target.value) || '')); },
+          }),
+          query
+            ? h('button', {
+                type: 'button', className: 'eng-cat-search-x', 'aria-label': '清空搜索', title: '清空搜索',
+                onClick: function () { setQuery(''); },
+              }, '×')
+            : null));
 
-      /* 目录主体：左栏始终有内容 —— 最上面两项「可更改」设置先列；服务端只读目录
-         的加载 / 失败 / 空态只在下方对应位置说明，绝不因为端点未就绪就整页空白。 */
       var listHead = h('div', { className: 'eng-cat-list-head' },
         h('span', { className: 'eng-cat-list-title' }, '目录'),
         h('span', { className: 'eng-cat-list-meta', 'aria-live': 'polite' },
-          !catalogReady
-            ? (S.stage === 'loading' || S.stage === 'ready' ? '读取中…' : '仅可更改项')
-            : (filtering ? '筛选 ' + visible.length + ' / ' + entries.length + ' 项' : entries.length + ' 项')));
-      var listInner = visible.length
-        ? listRows
-        : h('div', { className: 'eng-cat-noresult' },
+          terms.length ? visible.length + ' / ' + category.items.length : String(category.items.length), ' 项'));
+      var groupHead = h('div', { className: 'eng-cat-grp', role: 'presentation' },
+        h('span', { className: 'eng-cat-grp-mark ' + filter, 'aria-hidden': true }),
+        h('span', null, category.name),
+        h('span', { className: 'eng-cat-grp-n' }, String(visible.length)));
+      var listInner = visible.length ? listRows
+        : h('div', { className: 'eng-cat-noresult', role: 'status' },
             h('span', { className: 'eng-cat-noresult-ico' }, h(EngCatalogIcon, { name: 'search', size: 18 })),
-            h('span', { className: 'eng-cat-noresult-t' }, '没有匹配的条目'),
-            h('span', { className: 'eng-cat-noresult-s' }, '换个关键词，或清空筛选后重试'),
-            h('button', { type: 'button', className: 'eng-cat-linkbtn', onClick: resetFilters }, '清空筛选'));
-      // 状态说明条：仅在服务端只读目录尚未就绪时显示在列表下方 / 右栏。
-      var notice = null;
+            h('span', { className: 'eng-cat-noresult-t' }, terms.length ? '没有匹配的条目' : '此分类暂无条目'),
+            terms.length ? h('button', { type: 'button', className: 'eng-cat-linkbtn', onClick: function () { setQuery(''); } }, '清空搜索') : null);
       var stateBox = null;
       if (S.stage === 'loading') {
         stateBox = h('div', { className: 'eng-cat-state eng-cat-state-loading', role: 'status', 'aria-live': 'polite' },
@@ -8915,69 +9124,46 @@ window.__ModuleLoader__.load({
           h('p', { className: 'eng-cat-state-title' }, '工程插件目录读取失败'),
           h('p', { className: 'eng-cat-state-text' },
             S.code === 'HOST_NOT_RELOADED'
-              ? '工程插件目录暂时读不到：宿主还没加载这个端点。插件代码已更新，但宿主半是进程级的 —— 完全退出并重开 DSH 之后这里就会有内容。'
-              : '工程插件目录读取失败：' + (S.err || '未知原因')),
-          h('button', { type: 'button', className: 'eng-cat-state-btn', onClick: function () { bump(function (n) { return n + 1; }); } },
+              ? '请完全退出并重新打开 DSH，加载工程插件目录。'
+              : engTranslateRaw('工程插件目录读取失败：') + (S.err || '未知原因')),
+          h('p', { className: 'eng-cat-state-text' }, '仍可打开「可更改的」使用编辑功能。'),
+          h('button', { type: 'button', className: 'eng-cat-state-btn', onClick: reload },
             h(EngCatalogIcon, { name: 'refresh', size: 14 }), '重新读取'));
       } else if (serverEntries.length === 0) {
         stateBox = h('div', { className: 'eng-cat-state', role: 'status' },
           h('span', { className: 'eng-cat-state-ico' }, h(EngCatalogIcon, { name: 'inbox', size: 22 })),
           h('p', { className: 'eng-cat-state-title' }, '目录是空的'),
-          h('p', { className: 'eng-cat-state-text' }, '宿主返回了 0 条 —— 这是空目录，而不是读取失败。'));
+          h('p', { className: 'eng-cat-state-text' }, '仍可打开「可更改的」使用编辑功能。'));
       }
-      var editableNotice = function () {
-        // 已拿到服务端目录（含后台刷新中保留的旧快照）→ 不再显示降级说明。
-        if (S.stage === 'ready' && serverEntries.length > 0) return null;
-        var busy = S.stage === 'loading';
-        var text = S.stage === 'failed'
-          ? '只读插件目录暂时读取失败，上方「可更改」设置项仍可正常使用；点右上角「刷新」重试。'
-          : (busy ? '正在读取只读插件目录…「可更改」设置项已可用。' : '只读插件目录为空（宿主返回 0 条）；「可更改」设置项不受影响。');
-        return h('div', { className: 'eng-cat-list-note' + (busy ? ' loading' : ''), role: 'status' },
-          busy ? h('span', { className: 'eng-cat-spinner', 'aria-hidden': true }) : h(EngCatalogIcon, { name: 'layers', size: 13 }),
-          h('span', null, text));
-      };
-      var isEditableCurrent = !!(current && current.editable);
+      var cardLink = current && current.id === 'seven-stage' && !showCards
+        ? h('button', { type: 'button', className: 'eng-cat-subdir-card', onClick: function () { pickEntry(cardsId); } },
+            h('span', { className: 'eng-cat-subdir-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'book', size: 18 })),
+            h('span', { className: 'eng-cat-subdir-txt' },
+              h('span', { className: 'eng-cat-subdir-t' }, '子目录 · 专家卡'),
+              h('span', { className: 'eng-cat-subdir-s' }, '按七卷分类总表检索，查看原文，编辑草稿、归档或恢复卡片。')),
+            h('span', { className: 'eng-cat-subdir-go', 'aria-hidden': true }, '打开 ', h(EngCatalogIcon, { name: 'right', size: 13 })))
+        : null;
       var detailNode;
-      if (isEditableCurrent) {
-        detailNode = h(EngCatalogEditableDetail, { key: 'edit-' + String(current.id), entry: current });
-      } else if (subOpen && current && String(current.id) === 'seven-stage') {
-        detailNode = h(EngExpertCards, { active: true, onBack: function () { setSubOpen(false); } });
-      } else if (current) {
-        detailNode = h(React.Fragment, null,
-          String(current.id) === 'seven-stage'
-            ? h('button', { type: 'button', className: 'eng-cat-subdir-card', onClick: function () { setSubOpen(true); } },
-                h('span', { className: 'eng-cat-subdir-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'book', size: 18 })),
-                h('span', { className: 'eng-cat-subdir-txt' },
-                  h('span', { className: 'eng-cat-subdir-t' }, '子目录 · 专家卡'),
-                  h('span', { className: 'eng-cat-subdir-s' }, '7,781 张七卷专家卡：按分类总表检索，右侧直接读原文；文字可改、可归档、可恢复。')),
-                h('span', { className: 'eng-cat-subdir-go', 'aria-hidden': true }, '打开 ', h(EngCatalogIcon, { name: 'right', size: 13 })))
-            : null,
-          h(EngCatalogDetail, { entry: current, stages: stages, copiedKey: copiedKey, onCopy: onCopy }));
+      if (showCards) {
+        detailNode = h(EngExpertCards, { active: true });
+      } else if (current && current.editable) {
+        detailNode = h(EngCatalogEditableDetail, { key: current.id, entry: current, reloadSeq: reloadSeq, onReload: reload });
       } else {
-        detailNode = stateBox || h(EngCatalogDetail, { entry: null, stages: stages });
+        detailNode = h(EngCatalogDetail, { entry: current, stages: stages, copiedKey: copiedKey, onCopy: onCopy });
       }
-      var body = h('div', { className: 'eng-cat-main' },
-        h('div', { className: 'eng-cat-list-panel' },
-          listHead,
-          h('div', { className: 'eng-cat-list', role: 'group', 'aria-label': '工程模式插件目录', ref: listRef }, listInner),
-          editableNotice()),
-        h('div', { className: 'eng-cat-detail-wrap' + ((subOpen && current && String(current.id) === 'seven-stage') ? ' is-cards' : ''), ref: detailRef },
-          detailNode));
+      var body = !category.items.length && stateBox ? stateBox
+        : h('div', { className: 'eng-cat-main' },
+            h('div', { className: 'eng-cat-list-panel' },
+              listHead,
+              h('div', { className: 'eng-cat-list', role: 'group', 'aria-label': category.name, ref: listRef }, groupHead, listInner)),
+            h('div', { className: 'eng-cat-detail-wrap' + (showCards ? ' is-cards' : ''), ref: detailRef }, cardLink, detailNode));
 
       return h('div', { className: 'eng-cat' },
-        h('div', { className: 'eng-cat-shell' + (subOpen && current && String(current.id) === 'seven-stage' ? ' is-cards' : '') },
-          h('div', { key: 'cat-head', style: { display: 'contents' } }, header, toolbar, body)));
+        h('div', { className: 'eng-cat-shell' }, header, toolbar, body));
     }
 
     /* ══════════════════════════════════════════════════════════════════════
-     * 【专家卡图鉴】EngExpertCards — 「工程模型插件」页的第二个内容库
-     * ══════════════════════════════════════════════════════════════════════
-     * 用户需求（2026-12-17）：
-     *   「把那个文件里面的 7000+ 多张卡片也做成一个插件显示目录……每一个卡片
-     *    都在『工程模式插件』中都是卡片详细页看到那个卡片的具体内容。最好还能
-     *    在插件页展示一下其相关插件的关系，和修改时间」
-     *
-     * 落点：不改左栏入口、不新增导航——直接在「工程模型插件」整页内切库。
+     * 专家卡（专属插件 → 工程设计分析 → 专家卡）
      * 数据：只读端点 GET /dsh-engineering-ui/expert-cards（宿主侧读桌面
      *   「机械设计专家卡_7781张_分类与依赖/数据与核对」的 全卡.jsonl + 关系.jsonl，
      *   原文只读 Z:/可）。浏览器不猜路径，也绝不把「读不到」渲染成「没有卡」。
@@ -9201,6 +9387,8 @@ window.__ModuleLoader__.load({
 
     /** 行内渲染：先切出 `代码`、$公式$ 作为原子，再在普通片段里处理粗体/斜体/删除线/行内小标签。 */
     function engCardInline(text, keyPrefix, depth) {
+      // 专家卡正文是资料，语言切换只影响界面。
+      var h = _reactCreateElement;
       var s = String(text == null ? '' : text);
       if (!s) return [];
       var out = [];
@@ -9325,6 +9513,7 @@ window.__ModuleLoader__.load({
 
     /** 解析专家卡 Markdown → React 节点树。blocks 只描述显示结构，不修改输入字符串。 */
     function engRenderCardDoc(src, keyPrefix, opts) {
+      var h = _reactCreateElement;
       var text = String(src == null ? '' : src).replace(/\r\n?/g, '\n');
       var kp = keyPrefix || 'carddoc';
       var seq = 0;
@@ -10136,16 +10325,17 @@ window.__ModuleLoader__.load({
 
       var selectHtml = function (label, value, onChange, options, numeric, withAll) {
         var opts = (options || []).map(function (f) {
-          return [String(f.value), f.label ? String(f.label) : (numeric ? '第 ' + f.value + ' 卷' : String(f.value)) + '（' + f.count + '）'];
+          var caption = numeric ? (engIsEnglish() ? 'Volume ' + f.value : '第 ' + f.value + ' 卷') : engTranslateRaw(String(f.value));
+          return [String(f.value), f.label ? String(f.label) : caption + (engIsEnglish() ? ' (' + f.count + ')' : '（' + f.count + '）')];
         });
         if (withAll !== false) opts = [['', '全部']].concat(opts);
         return h('label', { className: 'eng-cards-select' },
           h('span', null, label),
-          h('select', { value: value, 'aria-label': '按' + label + '筛选', onChange: onChange },
+          h('select', { value: value, 'aria-label': engIsEnglish() ? engTranslateRaw(label) : '按' + label + '筛选', onChange: onChange },
             opts.map(function (o) { return h('option', { key: label + '-' + o[0], value: o[0] }, o[1]); })));
       };
 
-      // ── 头部：面包屑 + 标题 + 说明 + KPI + 刷新 ──
+      // ── 头部：标题 + 说明 + KPI + 刷新 ──
       var header = h('div', { className: 'eng-cards-head' },
         h('div', { className: 'eng-cards-head-main' },
           h('div', { className: 'eng-cards-crumb' }, h('span', null, '工程设计分析'), h('i', { 'aria-hidden': true }, '/'), h('b', null, '专家卡子目录')),
@@ -10195,7 +10385,7 @@ window.__ModuleLoader__.load({
             h('p', { className: 'eng-cat-state-text' }, '请在工程模式首次启动弹窗第 2 步下载专家卡；下载完成后这里才会显示卡片。'),
             h('button', { type: 'button', className: 'eng-cards-btn primary', onClick: bumpReload }, h(EngCatalogIcon, { name: 'refresh', size: 13 }), '重新读取')));
       } else if (listData) {
-        var toolbar = h('div', { className: 'eng-cards-toolbar' },
+        var toolbar = h('div', { key: 'toolbar', className: 'eng-cards-toolbar' },
           h('label', { className: 'eng-cards-search' },
             h('span', { className: 'eng-cat-search-ico', 'aria-hidden': true }, h(EngCatalogIcon, { name: 'search', size: 14 })),
             h('input', {
@@ -10205,7 +10395,7 @@ window.__ModuleLoader__.load({
             }),
             query ? h('button', { type: 'button', className: 'eng-cat-search-x', 'aria-label': '清空搜索', title: '清空搜索', onClick: function () { setQuery(''); setDq(''); setPage(0); setPicked(''); } }, '×') : null),
           selectHtml('卷别', vol, onVol, facets.vols, true),
-          selectHtml('层级', layer, onLayer, (facets.layers||[]).concat([{value:'enterprise',label:'企业可替换的标准卡（'+(meta.eligible||0)+'）'}]), false),
+          selectHtml('层级', layer, onLayer, (facets.layers||[]).concat([{value:'enterprise',label:engIsEnglish() ? 'Company replacements (' + (meta.eligible || 0) + ')' : '企业可替换的标准卡（'+(meta.eligible||0)+'）'}]), false),
           selectHtml('领域', domain, onDomain, facets.domains, false),
           selectHtml('性质', kind, onKind, facets.kinds, false),
           selectHtml('约束', force, onForce, facets.forces, false),
@@ -10251,11 +10441,11 @@ window.__ModuleLoader__.load({
             },
               h('span', { className: 'eng-cards-item-top' },
                 h('span', { className: 'eng-cards-item-id' }, String(it.id)),
-                it.vol ? h('span', { className: 'eng-cards-item-vol' }, '第' + String(it.vol) + '卷') : null,
+                it.vol ? h('span', { className: 'eng-cards-item-vol' }, engIsEnglish() ? 'Vol. ' + it.vol : '第' + it.vol + '卷') : null,
                 it.edited ? h('span', { className: 'eng-cards-tag edited' }, '已改') : null,
                 it.archived ? h('span', { className: 'eng-cards-tag archived' }, '已归档') : null,
                 (dq && it.recall) ? h('span', { className: 'eng-cards-tag recall', title: '关键词召回命中：' + it.recall.matches.join('、') + '（' + it.recall.reason + '）' }, '召回 ' + it.recall.score) : null),
-              h('span', { className: 'eng-cards-item-title' }, String(it.title || it.id)),
+              _reactCreateElement('span', { className: 'eng-cards-item-title' }, String(it.title || it.id)),
               it.standard?h('span',{className:'eng-cards-change'},h('strong',null,it.standard.decision),' · ',it.standard.candidate,
                 layer==='enterprise'&&it.standard.codes.length?h('span',{title:it.standard.codes.join('、')},' · ',it.standard.codes.slice(0,2).join('、'),
                   it.standard.codes.length>2?' 等 '+it.standard.codes.length+' 项':''):null):null,
@@ -10263,10 +10453,12 @@ window.__ModuleLoader__.load({
                 it.layer ? h('span', null, String(it.layer)) : null,
                 it.layer && it.domain ? h('i', { 'aria-hidden': true }) : null,
                 it.domain ? h('span', null, String(it.domain)) : null,
-                it.mtime ? h('span', { className: 't', title: '原文修改时间 ' + engCardFmtTime(it.mtime) }, engCardFmtShort(it.mtime) || engCardFmtTime(it.mtime)) : null));
+                it.mtime ? h('span', { className: 't', title: engTranslateRaw('原文修改时间 ') + engCardFmtTime(it.mtime) }, engCardFmtShort(it.mtime) || engCardFmtTime(it.mtime)) : null));
           });
         }
-        var listMetaText = total
+        var listMetaText = engIsEnglish()
+          ? Number(total).toLocaleString('en-US') + ' cards' + (dq && meta.recallCount ? ' · Matched ' + meta.recallCount : '') + (total ? ' · ' + Math.min(page + 1, pageCount) + '/' + pageCount : '')
+          : total
           ? '共 ' + Number(total).toLocaleString('en-US') + ' 张' + (dq && meta.recallCount ? ' · 召回 ' + meta.recallCount : '') + ' · ' + Math.min(page + 1, pageCount) + '/' + pageCount + ' 页'
           : '0 张';
         var listPanel = h('div', { className: 'eng-cards-list-panel' },
@@ -10312,7 +10504,7 @@ window.__ModuleLoader__.load({
               onChange: function (ev) { setED(function (prev) { return Object.assign({}, prev, { text: String((ev && ev.target && ev.target.value) || ''), dirty: true }); }); },
             }),
             h('div', { key: 'bar2', className: 'eng-cards-editbar' },
-              h('span', null, '编辑中 · ' + ED.text.length.toLocaleString('en-US') + ' / 200,000 字符'),
+              h('span', null, engIsEnglish() ? 'Editing · ' + ED.text.length.toLocaleString('en-US') + ' / 200,000 characters' : '编辑中 · ' + ED.text.length.toLocaleString('en-US') + ' / 200,000 字符'),
               ED.dirty ? h('span', { className: 'dirty' }, '● 有未保存的修改') : h('span', null, '尚未修改'),
               h('span', { style: { flex: '1 1 auto' } }),
               h('button', { type: 'button', className: 'eng-cards-btn', disabled: saving, onClick: cancelEdit }, '取消'),
@@ -10331,7 +10523,7 @@ window.__ModuleLoader__.load({
             : docMarkup
               ? h('div', { key: 'txt', className: 'eng-carddoc', tabIndex: 0, role: 'article', 'aria-label': isDraftText ? '专家卡草稿文字' : '专家卡原文排版' }, engRenderCardDoc(docText, 'card-' + sd.id))
               : h('pre', { key: 'txt', className: 'eng-carddoc-json', tabIndex: 0, 'aria-label': '专家卡原文' }, docText);
-          var timeText = isDraftText ? '保存于 ' + engCardFmtTime(sd.source.mtimeMs) : '原文修改 ' + engCardFmtTime(sd.source.mtimeMs);
+          var timeText = engTranslateRaw(isDraftText ? '保存于 ' : '原文修改 ') + engCardFmtTime(sd.source.mtimeMs);
           var fileText = isDraftText
             ? '你的草稿' + (sd.source.fileName ? ' · 原位置 ' + sd.source.fileName + (sd.source.line ? ' L' + sd.source.line : '') : '')
             : sd.source.fileName + ' · L' + sd.startLine + (sd.endLine !== sd.startLine ? '–' + sd.endLine : '');
@@ -10355,7 +10547,7 @@ window.__ModuleLoader__.load({
                 : null),
             sd.standard?h('div',{key:'scope',className:'eng-cards-srcnote',style:{padding:'8px 14px',margin:0,overflowWrap:'anywhere',maxHeight:'86px',overflow:'auto'}},
               company?h('strong',null,(sd.standard.expired?'已过期 · ':'企业版 · ')+company.title+' · '+company.doc+' / '+company.version+' · '+company.change+'　'):null,
-              sd.standard.lock||[sd.standard.decision,sd.standard.candidate,sd.standard.routed?'派题时核对':'仅资料库'].join(' · ')):null,
+              sd.standard.lock||[sd.standard.decision,sd.standard.candidate,sd.standard.routed?'派题时核对':'仅资料库'].map(engTranslateRaw).join(' · ')):null,
             enterpriseMode[0]?h(EnterpriseCard,{key:sd.id+enterpriseMode[0],source:sd,mode:enterpriseMode[0],
               close:function(){enterpriseMode[1](null);},open:function(){enterpriseMode[1]('edit');},
               done:function(message){enterpriseMode[1](null);showFlash('ok',message);bumpReload();}}):null,
@@ -10393,9 +10585,7 @@ window.__ModuleLoader__.load({
       //   · 只影响工程模式会话；非工程模式会话无论开关如何都没有该页签。
       // 默认 true：装上就能看见，不需要用户先去找开关。
       var showEngView = settings.showEngConversationView !== false;
-      // 【2026-12-19 迁移】「设计过程优化」（模型自动接管 / 内存与并发）与「工程人设」
-      //   已按用户要求整体平移到左栏「工程模型插件」页的「引擎与工具链」最上面（带蓝色
-      //   「可更改」标，点开右栏直接编辑），设置页不再保留这两块，相关 hooks 一并移除。
+      // 工程人设位于「工程模式专属插件页 → 可更改的 → 设计过程优化」。
       // 【2026-12-19 迁移】原红框内容（「打开首次启动弹窗」按钮 + 「工程环境检查」栏目）
       //   已按用户要求从设置页移除：环境自检现在在首次启动弹窗第一页自动执行，
       //   弹窗首次启动自动弹出，不走完流程不能关闭。EngEnvPanel 组件仍保留导出，
@@ -10499,10 +10689,6 @@ window.__ModuleLoader__.load({
                 }
               })))),
 
-          // ── 【2026-12-19 迁移】原主栏目「工程人设」已随「设计过程优化」一起移到
-          //   左栏「工程模型插件」→「引擎与工具链」最上面（可更改），此处不再显示。
-          //   注：组件 EngPersonaEditor 仍保留定义，由 EngCatalogEditableDetail 复用。
-
         close ? h('div', { className: 'eng-settings-ft' },
           h('button', { className: 'eng-settings-close', onClick: close }, t('close'))) : null
       );
@@ -10567,7 +10753,7 @@ window.__ModuleLoader__.load({
             !S.loaded ? '读取中…'
               : (S.err ? S.err
                 : (S.saved ? S.saved
-                  : (S.text.trim() ? ('当前 ' + S.text.trim().length + ' 字') : '当前为空（不发送人设）')))),
+                  : (S.text.trim() ? (engIsEnglish() ? 'Characters: ' + S.text.trim().length : '当前 ' + S.text.trim().length + ' 字') : '当前为空（不发送人设）')))),
           h('button', {
             className: 'eng-persona-save',
             type: 'button',
@@ -10829,11 +11015,9 @@ window.__ModuleLoader__.load({
         lines.push(String(parts.analysis).slice(0, 12000));
         lines.push('');
       }
-      lines.push('请基于以上内容开始建模工作：');
-      lines.push('1. 先提炼出关键设计参数与约束（尺寸、材料、载荷、接口条件）；');
-      lines.push('2. 列出仍需我确认的信息，一次问清，不要反复追问；');
-      lines.push('3. 然后调用相应工具（SolidWorks / CAD / 物理仿真）开始建模与验证；');
-      lines.push('4. 每一步给出可核对的中间结果。');
+      lines.push('请按 mode-selection 核对以上资料并选择建模工具。');
+      lines.push('按三视图直接绘图，有完整方案就用 SolidWorks 直接建模。需要自主设计时再进入工程分析。');
+      lines.push('仅在关键输入缺失或冲突时向我确认，每一步给出可核对的中间结果。');
       return lines.join('\n');
     }
 
@@ -11624,11 +11808,7 @@ window.__ModuleLoader__.load({
         uninstallSessionView();
       };
 
-      // ══ 【工程模型插件】左栏导航入口 + 整页正文（用户需求 2026-12-11）══════
-      // 需求原文：在左栏（面板 / 自动化任务 / Jet Hub / 更多）那一列再加一个
-      //   「工程模型插件」，点开能像官方「插件」页那样把工程模式的插件列出来，
-      //   每一条点开都有解释：干什么、在哪一步起作用。
-      //
+      // 工程模式专属插件页 · 左栏导航入口 + 整页正文
       // 落点（对照 asar 里 ui-plugin-manager / ui-schedule，两条都是官方一等机制）：
       //   ① ctx.slots.inject('sidebar.panellist') → 左栏那行图标按钮；
       //      register 的 id 就是面板标识，官方 SidebarRoot 点击即 selectPanel(id)。
@@ -11666,7 +11846,6 @@ window.__ModuleLoader__.load({
             id: ENG_CATALOG_PANEL_ID,
             // 排在官方「插件」页附近：工程模式这一组跟在面板类入口之后。
             order: 30,
-            // legacy label: '工程模型插件'
             label: function () { return engText('catalogNav'); },
             locale: ENG_LOCALE_NS,
           }, EngCatalogPanelIcon);
@@ -12428,7 +12607,7 @@ window.__ModuleLoader__.load({
     // 【2026-11-07】零件进度表（子代理面板红线下方）—— 导出便于单测直接渲染
     // 【布局 v12】EngCompactPanel → EngCompactPage（右列整页）；旧名保留别名，
     //   避免外部/测试还在按老名字取；真正的渲染入口只认 EngCompactPage。
-    // 【工程模型插件】左栏目录页（导出便于单测直接渲染 / 外部复用）
+    // 【工程模式专属插件页】左栏目录页（导出便于单测直接渲染 / 外部复用）
     exports.EngPluginCatalog = EngPluginCatalog;
     exports.EngExpertCards = EngExpertCards;
     exports.EngCatalogIcon = EngCatalogIcon;

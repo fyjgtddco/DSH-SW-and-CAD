@@ -23,7 +23,8 @@ r"""settings.py —— 工程模式【本机设置】单一事实源（跨机器
 
   · 交付目录     → paths.delivery_root
   · SW / CAD / Python 可执行文件 → paths.sw_exe / cad_exe / python_exe
-  · 全部设置都带【机器指纹】；指纹不匹配 = 这条设置来自别的电脑
+  · 仿真开关 → simulation_by_mode，按任务模式独立保存
+  · 路径设置都带【机器指纹】；指纹不匹配 = 这条设置来自别的电脑
     → 自动忽略（并在报告里明说"已忽略，因为来自另一台电脑"），
       绝不让别人的盘符在本机生效。
 
@@ -47,6 +48,7 @@ import time
 
 SCHEMA = "dsh-engineering-settings/1"
 FILE_NAME = "settings.json"
+SIMULATION_DEFAULTS = {"1": False, "2": True, "3": True}
 
 # 机器级设置的键（值只在本机有意义）
 MACHINE_KEYS = ("delivery_root", "sw_exe", "cad_exe", "python_exe",
@@ -282,6 +284,27 @@ def set_path(key, value):
 # 语义化读取（各模块统一调用这些，不要再各写各的默认值）
 # ══════════════════════════════════════════════════════════════════════════
 
+def simulation_by_mode(state=None):
+    """按模式读取布尔开关；缺失或无效的单项使用该模式默认值。"""
+    saved = (load() if state is None else state).get("simulation_by_mode")
+    if not isinstance(saved, dict):
+        saved = {}
+    return {mode: saved[mode] if isinstance(saved.get(mode), bool) else default
+            for mode, default in SIMULATION_DEFAULTS.items()}
+
+
+def set_simulation_by_mode(changes):
+    if not isinstance(changes, dict) or not changes or any(
+            mode not in SIMULATION_DEFAULTS or not isinstance(value, bool)
+            for mode, value in changes.items()):
+        return {"ok": False, "error": "仿真设置需要模式 1、2 或 3 对应的布尔值。"}
+    state = load()
+    state["simulation_by_mode"] = {**simulation_by_mode(state), **changes}
+    if not save(state):
+        return {"ok": False, "error": "无法保存仿真设置。"}
+    return {"ok": True, "simulation_by_mode": state["simulation_by_mode"]}
+
+
 def _tools_output_dir():
     return os.path.abspath(os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "..", "output"))
@@ -386,6 +409,7 @@ def report():
         "machine": machine_info(),
         "delivery_root": root,
         "delivery_root_source": root_src,
+        "simulation_by_mode": simulation_by_mode(state),
         "paths": rows,
         "env": {ENV_DELIVERY: os.environ.get(ENV_DELIVERY),
                 ENV_SW: os.environ.get(ENV_SW),
@@ -401,8 +425,17 @@ def _main(argv):
     if cmd == "report":
         print(json.dumps(report(), ensure_ascii=False, indent=2))
         return 0
-    if cmd == "set" and len(argv) >= 3:
+    if cmd == "set-simulation" and len(argv) == 2:
+        try:
+            changes = json.loads(argv[1])
+        except ValueError:
+            changes = None
+        r = set_simulation_by_mode(changes)
+    elif cmd == "set" and len(argv) >= 3:
         r = set_path(argv[1], argv[2])
+    else:
+        r = None
+    if r is not None:
         print(json.dumps(r, ensure_ascii=False, indent=2))
         return 0 if r.get("ok") else 1
     if cmd in ("delivery-root", "delivery_root"):
@@ -410,7 +443,7 @@ def _main(argv):
         print(json.dumps({"ok": True, "delivery_root": root, "source": src},
                          ensure_ascii=False))
         return 0
-    print(json.dumps({"ok": False, "error": "用法: settings.py report | set <key> <path> | delivery-root"},
+    print(json.dumps({"ok": False, "error": "用法: settings.py report | set <key> <path> | set-simulation <JSON> | delivery-root"},
                      ensure_ascii=False))
     return 2
 

@@ -151,6 +151,112 @@ def _handoff_mismatch(state, handoff):
     return state["results"]["dsh-cad-handoff"]["parameters"]["rooms"]["value"] != handoff["rooms"]
 
 
+def progress_snapshot(state):
+    """磁盘快照只报告已结算的结果，在线状态由宿主 status 核实。"""
+    phase = state["phase"]
+    items = (state.get("question") or {}).get("items") or []
+    closing = set((state.get("parallel") or {}).get("closing") or {})
+    pending = state.get("pendingClose") or {}
+    if pending:
+        closing.add(pending["identity"]["cardId"])
+    action = "status"
+    if phase == "approved":
+        action = "none"
+    elif state.get("stepLimit"):
+        action = "replan"
+    elif items:
+        action = "capture"
+    elif phase == "returned":
+        action = "replan"
+        if state.get("evidenceUnavailable"):
+            action = "reaudit" if (state.get("evidencePolicy") or {}).get("pending") else "decide_evidence"
+    elif phase == "dispatch_failed":
+        action = "dispatch"
+    return {"phaseLabel": "awaiting_user_input" if items and phase == "blocked" else phase,
+            "pendingQuestions": len(items), "open_question": items[0]["id"] if items else None,
+            "steps_done": sum(c["id"] in state["results"] and c["id"] not in closing for c in state["cards"]),
+            "steps_total": len(state["cards"]), "nextAction": action,
+            "current": (state.get("active") or pending).get("identity"),
+            "pendingFixes": (state.get("stepLimit") or {}).get("pendingFixes", [])}
+
+
+def _valid_schedule(schedule, cards):
+    """2.5 波次只能改变独立题的先后，不能漏题、重题或跨过前置。"""
+    if not isinstance(schedule, dict) or schedule.get("errors") != [] or schedule.get("unscheduled") != []:
+        return False
+    by_id = {c["id"]: c for c in cards}
+    order, done = [], set()
+    waves = schedule.get("waves")
+    if not isinstance(waves, list) or not waves:
+        return False
+    for i, wave in enumerate(waves):
+        if not isinstance(wave, list) or not wave:
+            return False
+        for row in wave:
+            card = by_id.get(row.get("id")) if isinstance(row, dict) else None
+            if not card or row.get("role") != card["role"] or row.get("wave") != i:
+                return False
+            deps = list(dict.fromkeys(d["cardId"] for d in card["dependencies"]))
+            if row.get("dependencies") != deps or not done.issuperset(deps):
+                return False
+            order.append(card["id"])
+        done.update(row["id"] for row in wave)
+    return (len(order) == len(cards) == len(done) and order == schedule.get("order")
+            and schedule.get("width") == max(map(len, waves)))
+
+
+def _controller_signer(state, row, field):
+    """只沿本任务的接替链追溯原件签发人，仍逐份校验归档中的 worker 和摘要。"""
+    current = state["workers"]["planner"]
+    signer = current
+    seen = {state["root"], *state["workers"].values()}
+    for t in reversed(state.get("controllerTransfers", [])):
+        if (not state.get("nestedWorkers") or t["to"] != current or t["from"] in seen
+                or t["root"] != state["root"] or t["taskId"] != state["taskId"]
+                or state["workerProviders"][current] != "spawn"
+                or state["workerSessions"][current]["parentSession"] != state["root"]):
+            return None
+        current = t["from"]
+        seen.add(current)
+        if row["worker"] == current and t.get(field) == row["receipt"]["result"]["sha256"]:
+            signer = current
+    return signer if signer == row["worker"] else None
+
+
+def _assigned_worker(state, role, row, target=None):
+    """并行步骤按已提交的派工与归档回执核对，不能拿最后一个同岗位会话代替。"""
+    parallel = state.get("parallel") or {}
+    slot = parallel.get("tasks", {}).get(target)
+    if not slot:
+        current = state["workers"].get(role)
+        worker = row.get("worker")
+        if current == worker or not state.get("controllerTransfers"):
+            return current
+        # 接管后下级也可能再次失联。仅承认移交名册和本任务双份归档共同指向的旧岗位。
+        sessions = state["workerSessions"]
+        transfers = state["controllerTransfers"]
+        if (not current or worker in state["workers"].values() or row.get("role") != role
+                or state["workerProviders"].get(current) != "spawn"
+                or sessions[current]["parentSession"] not in {t["to"] for t in transfers}
+                or not any(t["from"] == sessions[worker]["parentSession"]
+                           and t["kept"].get(worker) == role for t in transfers)):
+            return None
+        return worker if any(not h.get("parallelTaskId") and h["worker"] == worker and h.get("role") == role
+                             and h["identity"] == row["identity"] and h["receipt"] == row["receipt"]
+                             for h in state.get("history", [])) else None
+    if slot.get("status") != "committed" or parallel.get("closing") or row["role"] != role:
+        return None
+    if row["identity"]["cardId"] == target and (slot["identity"] != row["identity"]
+            or slot["worker"] != row["worker"] or slot["role"] != role):
+        return None
+    for entry in state.get("history", []):
+        if (entry.get("parallelTaskId") == target and entry.get("role") == role
+                and entry["identity"] == row["identity"] and entry["receipt"] == row["receipt"]
+                and entry["worker"] not in (state["root"], state["workers"]["planner"], state["workers"]["review"])):
+            return entry["worker"]
+    return None
+
+
 def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_records, denied):
     state = json.loads(path.read_text(encoding="utf-8"))
     handoff = state.get("handoff") or {}
@@ -160,7 +266,10 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
             or state.get("phase") != "approved" or not approval.get("messageId") or not approval.get("question")
             or not approval.get("digest") or approval["digest"] != handoff.get("digest")
             or state.get("baselineVersion") != handoff.get("baselineVersion")
-            or state.get("active") or state.get("pendingClose") or state.get("question")):
+            or state.get("active") or state.get("pendingClose") or state.get("question")
+            or (state.get("parallel") or {}).get("closing")
+            or any(t.get("status") in ("running", "closing", "staged")
+                   for t in (state.get("parallel") or {}).get("tasks", {}).values())):
         return denied("工程分析结果须由真人批准对应版本后才能登记。", code="EXPERT_HUMAN_APPROVAL_REQUIRED")
     archive = path.parent / f"{task_id}.expert-records"
     project = state.get("analysisKind") == "project"
@@ -172,9 +281,10 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
         routed = state.get("routingVersion") == 2
         owner = state["workers"]["planner"] if routed else reviewer
         merged = state.get("flowVersion") == 3
-        records = [(initial, "baseline", "2.1" if state.get("scopeFirst") and not merged else "1.1", owner), (final, "final-review", "4.1" if state.get("scopeFirst") else "3.1", reviewer)]
+        records = [(initial, "baseline", "2.1" if state.get("scopeFirst") and not merged else "1.1", startup.get("originalPlanner", owner)), (final, "final-review", "4.1" if state.get("scopeFirst") else "3.1", reviewer)]
         if routed:
-            if (len(set(state["workers"].values())) != len(state["workers"])
+            route_owner = _controller_signer(state, state["route"], "route")
+            if (not route_owner or len(set(state["workers"].values())) != len(state["workers"])
                     or final["parameters"]["approvedVersion"] != handoff
                     or handoff["route"] != state["route"]["receipt"]["result"]["sha256"]
                     or handoff["baseline"] != startup["result"]
@@ -184,7 +294,7 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                     or state["route"]["parameters"]["problems"] != state["cards"]
                     or _handoff_mismatch(state, handoff)):
                 return denied("总控路线、岗位身份或独立复核与签核版本不一致。", code="PROJECT_ROUTE_STALE")
-            records.append((state["route"], "route", "2.1", owner))
+            records.append((state["route"], "route", "2.1", route_owner))
             if state.get("fourRoles"):
                 audit = state["designAudit"]
                 math = state.get("mathResults", {})
@@ -195,8 +305,13 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                 reused = merged and state["route"]["parameters"].get("reusedAudit") == audit["receipt"]["result"]["sha256"]
                 if merged:
                     order = [c["id"] for c in state["cards"]]
-                    plan = {"stepId": "2.5", "baselineVersion": state["baselineVersion"], "planner": owner,
+                    plan = {"stepId": "2.5", "baselineVersion": state["baselineVersion"], "planner": route_owner,
                             "route": handoff["route"], "audit": audit["receipt"]["result"]["sha256"], "order": order}
+                    if "parallelPlan" in (state.get("executionPlan") or {}):
+                        schedule = state["executionPlan"]["parallelPlan"]
+                        if not _valid_schedule(schedule, state["cards"]):
+                            return denied("2.5 并行波次与题目或依赖不一致。", code="PROJECT_ROUTE_STALE")
+                        plan["parallelPlan"] = schedule
                     if (state.get("executionPlan") != plan or handoff.get("executionPlan") != plan
                             or state.get("stepLimit") or state.get("resumeLimited")
                             or audit["parameters"]["selected"] != [c["id"] for c in state["chosenCards"]]
@@ -210,15 +325,15 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                         or {d["part"] for d in scripts} != {p["id"] for p in handoff["cadSpec"]["parts"]}
                         or handoff.get("drafts") != {d["part"]: d for d in scripts}):
                     return denied("岗位记录与复核版本不一致。", code="PROJECT_REVIEW_STALE")
-                records.append((audit, "dsh-design-audit", "2.4" if merged else "2.1", state["workers"]["design"]))
+                records.append((audit, "dsh-design-audit", "2.4" if merged else "2.1", _assigned_worker(state, "design", audit)))
                 for target, calc in math.items():
                     values = calc["parameters"]["values"]
                     if (calc["parameters"]["target"] != target or set(values) != numeric[target]
                             or any(v != state["results"][target]["parameters"][k] for k, v in values.items())):
                         return denied("Math 数值无法追溯到交付参数。", code="PROJECT_REVIEW_STALE")
-                    records.append((calc, "dsh-math", calc["identity"]["stepId"], state["workers"]["math"]))
+                    records.append((calc, "dsh-math", calc["identity"]["stepId"], _assigned_worker(state, "math", calc, target)))
                 for batch in coding:
-                    records.append((batch, "dsh-coding", batch["identity"]["stepId"], state["workers"]["coding"]))
+                    records.append((batch, "dsh-coding", batch["identity"]["stepId"], _assigned_worker(state, "coding", batch)))
             if state.get("libraryVersion"):
                 selection = state["route"]["parameters"]
                 store = Path(os.environ.get("DSH_CARD_STORE_DIR") or Path.home() / ".dsh" / "engineering-ui" / "expert-cards")
@@ -255,8 +370,9 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                             or not any(row["id"] == selection["choice"]["id"] and row["verdict"] == "可行"
                                        for row in screen["parameters"]["assessments"])):
                         return denied("多路线设计审查与定案不一致。", code="CARD_SCREEN_STALE")
-                    records.extend([(screen, "route-screen", "2.1.screen", state["workers"]["design"]),
-                                    (state["routeOptions"], "route-options", "2.1.options", owner)])
+                    records.extend([(screen, "route-screen", "2.1.screen", _assigned_worker(state, "design", screen)),
+                                    (state["routeOptions"], "route-options", "2.1.options",
+                                     _controller_signer(state, state["routeOptions"], "options"))])
         if (startup["actor"] != root_session_id or not startup["question"]
                 or (not routed and startup["reviewer"] != reviewer) or reviewer == state["workers"]["design"]
                 or startup["result"] != initial["receipt"]["result"]["sha256"]
@@ -268,7 +384,7 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
             return denied("开工基线或独立复核与当前交付版本不一致。", code="PROJECT_REVIEW_STALE")
         for row, card_id, step_id, expected_worker in records:
             identity = row["identity"]
-            if (row["worker"] != expected_worker or identity["taskId"] != task_id
+            if (not expected_worker or row["worker"] != expected_worker or identity["taskId"] != task_id
                     or identity["cardId"] != card_id or identity["stepId"] != step_id
                     or (card_id == "final-review" and identity["baselineVersion"] != state["baselineVersion"])):
                 return denied("独立复核的会话或步骤不符。", code="PROJECT_REVIEW_STALE")
@@ -291,7 +407,8 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
         row = state["results"][card["id"]]
         if project and routed and merged and not re.fullmatch(r"3\.[1-9]\d*", row["identity"]["stepId"]):
             return denied("该题不属于第三阶段。", code="PROJECT_ROUTE_STALE")
-        if project and routed and (row["role"] != card["role"] or row["worker"] != state["workers"][card["role"]]
+        if project and routed and (row["role"] != card["role"] or not row["worker"]
+                                   or row["worker"] != _assigned_worker(state, card["role"], row, card["id"])
                                    or row["identity"]["cardId"] != card["id"]):
             return denied("求解记录与总控派工不符。", code="PROJECT_ROUTE_STALE")
         for name in ("result", "calculations"):

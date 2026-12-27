@@ -30,6 +30,8 @@ import os
 import json
 import argparse
 import time
+import re
+from functools import wraps
 
 # Fix Windows GBK encoding
 if sys.platform == "win32":
@@ -90,6 +92,86 @@ except ImportError:
 #  命令实现 — 全部返回 dict，由调用方决定 print / 路由
 # ═══════════════════════════════════════════════════════════════
 
+def _simulation_record(workflow, room, report):
+    """记录求解覆盖范围，供宿主判断是否还需要运动或碰撞仿真。"""
+    from mode_checker import simulation_path
+    room_id, path = simulation_path(workflow["work_dir"], room)
+    part = (report.get("real_geometry") or {}).get("part_path")
+    if not part or not os.path.isfile(part):
+        return None
+    part = os.path.realpath(part)
+    if workflow.get("task_mode") in ("1", "3"):
+        root = os.path.realpath(os.path.join(workflow["work_dir"], "parts"))
+        if os.path.normcase(os.path.dirname(part)) != os.path.normcase(root):
+            return None
+    fea = report.get("fea_result") or {}
+    fatigue = (report.get("fatigue") or fea.get("fatigue") or {}).get("verdict")
+    status = report.get("overall_status", "UNKNOWN")
+    failed = "FAIL" in (status, fea.get("overall"), fatigue)
+    unsupported = (fea.get("code") == "BACKEND_UNAVAILABLE"
+                   or str(fea.get("error", "")).startswith("unsupported backend:"))
+    # 静力、寿命均有结论后，仍可能有明确要求而未覆盖的动态行为。
+    motion = re.search(r"运动学|运动仿真|动态碰撞|碰撞检测|传感器|机器人行为|kinematics|collision|webots",
+                       workflow.get("task", ""), re.I)
+    if failed:
+        status = "FAIL"
+    elif unsupported:
+        status = "unavailable"
+    elif status == "PASS" and fatigue != "PASS":
+        status = "REVIEW"
+    eligible = bool(motion) and (status == "PASS" or (unsupported and not failed))
+    record = {"task_id": workflow["task_id"], "room_id": room_id, "run_id": report.get("run_id"),
+              "part_path": part, "part_mtime_ns": os.stat(part).st_mtime_ns,
+              "status": status, "fatigue": fatigue, "backend": fea.get("backend"),
+              "report_path": report.get("report_path"), "webots_eligible": eligible}
+    # 一个房间可建多件。只允许同一件重新校核消除它自己的失败记录。
+    try:
+        with open(path, encoding="utf-8") as f:
+            previous = json.load(f)
+    except FileNotFoundError:
+        previous = {}
+    failed_parts = previous.get("failed_parts", {}) if previous.get("task_id") == workflow["task_id"] else {}
+    if failed:
+        failed_parts[part] = record["report_path"] or record["run_id"]
+    elif status == "PASS":
+        failed_parts.pop(part, None)
+    if failed_parts:
+        record.update(failed_parts=failed_parts, status="FAIL", webots_eligible=False)
+    elif eligible:
+        record["reason"] = "求解器不支持" if unsupported else "静力及寿命校核未覆盖动态目标"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _store_mod.atomic_write_json(path, record)
+    return record
+
+
+def _task_simulation(command):
+    """两个 CLI 共用任务快照。旧任务和独立运行沿用原行为。"""
+    @wraps(command)
+    def run(*args, **kwargs):
+        try:
+            with open(os.path.join(STATE_DIR, "workflow_state.json"), encoding="utf-8-sig") as f:
+                wf = json.load(f)
+        except FileNotFoundError:
+            wf = {}
+        if wf.get("step") in ("idle", "finished") or "simulation_enabled" not in wf:
+            return command(*args, **kwargs)
+        if wf["simulation_enabled"] is not True:
+            return {"ok": False, "gate": "SIMULATION_DISABLED", "error": "本任务已关闭仿真，不执行 FEA 或疲劳求解。"}
+        result = command(*args, **kwargs)
+        report = result.get("final_report") or result
+        if result.get("verdict") == "FAIL" and result.get("real_geometry_bound"):
+            report = {"run_id": "fatigue", "real_geometry": {"part_path": result["part_path"]},
+                      "fea_result": {"fatigue": {"verdict": "FAIL"}}, "room": _resolve_defense_room()}
+        if report.get("run_id") and report.get("fea_result") and wf.get("task_id") and wf.get("work_dir"):
+            room = "主会话建模" if wf.get("task_mode") in ("1", "3") else report.get("room")
+            if room:
+                record = _simulation_record(wf, room, report)
+                if record:
+                    result["simulation_result"] = record
+        return result
+    return run
+
+
 def cmd_status(args=None) -> dict:
     """查询求解器后端状态。"""
     status = fea_solver.get_solver_status()
@@ -140,6 +222,7 @@ def cmd_build(case_path: str) -> dict:
     }
 
 
+@_task_simulation
 def cmd_simulate(run_dir: str) -> dict:
     """在指定 run_dir 运行一轮仿真。"""
     state_file = os.path.join(run_dir, "_state.json")
@@ -180,6 +263,7 @@ def cmd_simulate(run_dir: str) -> dict:
     if _geo_ok:
         try:
             lc_result["case"]["real_geometry"] = {
+                "part_path": _geo.get("part_path"),
                 "volume_mm3": _geo.get("volume_mm3"),
                 "surface_area_mm2": _geo.get("surface_area_mm2"),
                 "mass_kg": _geo.get("mass_kg"),
@@ -1700,6 +1784,7 @@ def _prefer_l1_backend(load_case_dict, output_dir, backend=None):
     return _fea, _note
 
 
+@_task_simulation
 def cmd_optimize(case_path: str, max_iter: int = 5, room: str = "",
                  part_path: str = "", explicit_material: str = "") -> dict:
     """自动迭代优化：generate → simulate → check → refine 直到通过或达到 max_iter。
@@ -1763,6 +1848,7 @@ def cmd_optimize(case_path: str, max_iter: int = 5, room: str = "",
     if _geo_ok:
         try:
             lc_result["case"]["real_geometry"] = {
+                "part_path": _geo.get("part_path"),
                 "volume_mm3": _geo.get("volume_mm3"),
                 "surface_area_mm2": _geo.get("surface_area_mm2"),
                 "mass_kg": _geo.get("mass_kg"),
@@ -2281,6 +2367,7 @@ def _resolve_defense_room(room=""):
 
 
 
+@_task_simulation
 def cmd_fatigue(case_path: str = "", stress_mpa: float = None,
                 run_id: str = "", part_path: str = "",
                 allow_design_domain: bool = False) -> dict:
@@ -2404,6 +2491,7 @@ def cmd_fatigue(case_path: str = "", stress_mpa: float = None,
             out["stress_used_mpa"] = float(stress_mpa)
             out["geometry_source"] = _geo_note
             out["real_geometry_bound"] = bool(_geo_ok)
+            out["part_path"] = part_path
             if not _geo_ok:
                 out["design_use_warning"] = (
                     "本次疲劳结论基于【设计域默认几何】粗估，"
@@ -2421,6 +2509,7 @@ def cmd_fatigue(case_path: str = "", stress_mpa: float = None,
     return out
 
 
+@_task_simulation
 def cmd_demo(args=None) -> dict:
     """运行悬臂梁演示：自动生成工况 → 解析解 → 报告。"""
     lc = load_case.default_load_case("DEMO_CANTILEVER", "演示悬臂梁")

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRunControl, startupPause } from '../lib/run-control.js';
+import { createRunControl } from '../lib/run-control.js';
 
 function agent(id, { child = false, status = 'running', engineering = true, parent = null } = {}) {
   const messages = [];
@@ -21,51 +21,45 @@ function controls(agents, subagents = {}) {
   }, { isEngineering: current => current.engineering, makeMessage: text => ({ text }) });
 }
 
-function firstQuestion(current) {
-  return {
-    agent: current,
-    signal: current.controller.signal,
-    questions: [{ id: startupPause.questionId, question: '① 并行策略（D / E）' }],
-  };
+function pauseAtBoundary(control, agent) {
+  control.openManual(agent);
+  return control.waitAtBoundary({ agent, signal: agent.controller.signal });
 }
 
-test('confirmation releases the separate pause and calls the original question once', async () => {
+test('confirmation releases only the current manual pause', async () => {
   const root = agent('root');
   const control = controls([root]);
-  let calls = 0;
-  const nativeAnswer = { answers: [{ id: startupPause.questionId, selected: ['D'] }] };
-  const result = control.beforeQuestion(firstQuestion(root), () => {
-    calls++;
-    return nativeAnswer;
-  });
+  const result = pauseAtBoundary(control, root);
   const pause = control.pending(root.id);
-  assert.equal(pause.text, startupPause.text);
-  assert.equal(calls, 0);
+  assert.equal(pause.phase, 'paused');
+  assert.equal(control.openManual(root).id, pause.id);
+  assert.doesNotMatch(pause.text, /并行策略|搭建方式|参数需求强度/);
   assert.equal(control.pending('other'), null);
   assert.equal(control.confirm('other', pause.id), false);
   assert.equal(control.confirm(root.id, 'expired'), false);
   assert.equal(control.confirm(root.id, pause.id), true);
   assert.equal(control.confirm(root.id, pause.id), false);
-  assert.equal(await result, nativeAnswer);
-  assert.equal(calls, 1);
+  await result;
   assert.equal(control.pending(root.id), null);
 });
 
-test('later D/E questions and other modes use the native question directly', async () => {
+test('engineering starts without a pause and switching modes clears manual pauses', async () => {
   const root = agent('root');
   const other = agent('other', { engineering: false });
   const control = controls([root, other]);
-  const later = { ...firstQuestion(root), questions: [{ id: 'parallel_mode', question: '请选择并行策略（D/E）' }] };
-  assert.equal(await control.beforeQuestion(later, () => 'E'), 'E');
-  assert.equal(await control.beforeQuestion(firstQuestion(other), () => 'D'), 'D');
+  await control.waitAtBoundary({ agent: root });
+  assert.equal(control.pending(root.id), null);
+  control.openManual(root);
+  root.engineering = false;
+  await control.waitAtBoundary({ agent: root });
   assert.equal(control.pending(root.id), null);
   assert.equal(control.pending(other.id), null);
 });
 
-test('cancel while paused discards the popup without asking the native question', async () => {
+test('cancel while paused discards the manual popup', async () => {
   const root = agent('root');
   const control = controls([root]);
-  const result = control.beforeQuestion(firstQuestion(root), () => assert.fail('Native question should stay closed'));
+  const result = pauseAtBoundary(control, root);
   const pause = control.pending(root.id);
   root.cancel(new Error('已取消'));
   await assert.rejects(result, /已取消/);
@@ -92,7 +86,7 @@ test('safe stop notifies only running conversations in THIS session tree', async
   control.recordStep({ agent: cancelling, signal: cancelling.controller.signal });
   cancelling.cancel({ kind: 'user' });
   control.recordExternalStart({ runId: 'external', local: false });
-  const result = control.beforeQuestion(firstQuestion(root), () => assert.fail('Safe stop should skip the native question'));
+  const result = pauseAtBoundary(control, root);
   const stopped = control.safeStop('root');
   assert.equal(stopped.sent, 2);
   assert.equal(stopped.alreadySent, 0);

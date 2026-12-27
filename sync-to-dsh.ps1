@@ -60,7 +60,7 @@ $RuntimeNames = @(
     # settings.json 记的是【这台电脑】的交付目录 / SW-CAD-Python 路径，
     # 带着机器指纹。同步到别的电脑毫无意义（会被指纹判为外来而忽略），
     # 还可能误导排障，因此按运行时数据处理。
-    'settings.json',
+    'settings.json', 'mem_guard.json',
     'webots_state.json', 'webots_jobs.sqlite3', 'webots_jobs.sqlite3-wal',
     'webots_jobs.sqlite3-shm', 'webots_instance.lock'
 )
@@ -76,6 +76,7 @@ function Should-Skip([string]$Name) {
     if ($RuntimeNames -contains $Name) { return $true }
     if ($Name -like '*.bak*') { return $true }
     if ($Name -like '*.pyc') { return $true }
+    if ($Name -like '*.tmp') { return $true }
     # PID files are live process state, not code. Copying the source workspace's
     # stale pid over the install copy makes sw_monitor look dead (or point at an
     # unrelated process). Seen twice on 2026-11-05: it overwrote a live 37012
@@ -93,10 +94,30 @@ function Should-Skip([string]$Name) {
     return $false
 }
 
-function Copy-Tree([string]$Src, [string]$Dst, [string]$Label) {
+function Copy-InstallFile([string]$Source, [string]$Target) {
+    # Replace the directory entry. In-place writes would edit pnpm store hardlinks.
+    $temp = Join-Path ([System.IO.Path]::GetDirectoryName($Target)) ([System.IO.Path]::GetRandomFileName() + '.tmp')
+    try {
+        [System.IO.File]::Copy($Source, $temp)
+        if ([System.IO.File]::Exists($Target)) {
+            [System.IO.File]::Replace($temp, $Target, ($Target + '.bak-sync-' + $Stamp))
+            $script:Stats.backed++
+        } else {
+            [System.IO.File]::Move($temp, $Target)
+        }
+    } finally {
+        if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
+    }
+}
+
+function Copy-Tree([string]$Src, [string]$Dst, [string]$Label, [string]$OnlyFile) {
     if (-not (Test-Path $Src)) { Say ("  [WARN] source missing: " + $Src) 'Yellow'; return }
     if (-not $DryRun -and -not (Test-Path $Dst)) { New-Item -ItemType Directory -Path $Dst -Force | Out-Null }
-    $files = Get-ChildItem -Path $Src -Recurse -File -Force -ErrorAction SilentlyContinue
+    $files = if ($OnlyFile) {
+        Get-Item -LiteralPath (Join-Path $Src $OnlyFile) -Force
+    } else {
+        Get-ChildItem -Path $Src -Recurse -File -Force -ErrorAction SilentlyContinue
+    }
     $n = 0
     foreach ($f in $files) {
         $rel = $f.FullName.Substring($Src.Length).TrimStart('\')
@@ -114,22 +135,18 @@ function Copy-Tree([string]$Src, [string]$Dst, [string]$Label) {
                 if ((Get-FileHash $f.FullName).Hash -eq (Get-FileHash $target).Hash) { $same = $true }
             } catch { }
             if ($same) { $script:Stats.skipped++; continue }
-            if (-not $DryRun) {
-                Copy-Item $target ($target + '.bak-sync-' + $Stamp) -Force
-                $script:Stats.backed++
-            }
         }
         if ($DryRun) {
             Say ("    [dry] " + $rel) 'DarkGray'
         } else {
-            Copy-Item $f.FullName $target -Force
+            Copy-InstallFile $f.FullName $target
         }
         $script:Stats.copied++
         $script:Stats.bytes += $f.Length
         $n++
     }
     Say ("  [OK] " + $Label + "  (" + $n + " file(s) synced -> " + $Dst + ")") 'Green'
-    if ($Prune) { Remove-Orphans $Src $Dst $Label }
+    if ($Prune -and -not $OnlyFile) { Remove-Orphans $Src $Dst $Label }
 }
 
 # Remove files that exist in $Dst but NOT in $Src (i.e. the repo deleted them).
@@ -255,7 +272,11 @@ function Update-EngineeringProfile([string]$Path, $Package) {
         }
     }
     if (-not $changed) { return }
-    if ($DryRun) { Say ("  [dry] would update " + $Path) 'DarkGray'; return }
+    if ($DryRun) {
+        Say ("  [dry] would update " + $Path) 'DarkGray'
+        $script:Stats.copied++
+        return
+    }
     $json = ConvertTo-Json -InputObject $Package -Depth 100 -WarningAction Stop
     $temp = $Path + '.tmp-' + [guid]::NewGuid()
     [System.IO.File]::WriteAllText($temp, $json, (New-Object System.Text.UTF8Encoding($false)))
@@ -333,12 +354,7 @@ if (-not (Test-Path $UiSrc)) {
             continue
         }
         Say ("  profile: " + $prof) 'Gray'
-        if ($hasMonorepo) {
-            if (Test-Path $dst) {
-                Remove-Item -LiteralPath $dst -Recurse -Force
-                Say "  [OK] removed duplicate standalone UI package" Green
-            }
-        } else {
+        if (-not $hasMonorepo) {
             Copy-Tree $UiSrc $dst ('plugin@' + $prof)
         }
         # The CAD bundle is a published monorepo package and can remain in the
@@ -346,11 +362,8 @@ if (-not (Test-Path $UiSrc)) {
         # in lockstep or the stale bundle can overwrite the standalone plugin.
         $embeddedRoot = Join-Path $nm 'dsh-sw-and-cad'
         if (Test-Path $embeddedRoot) {
+            Copy-Tree $Root $embeddedRoot ('preset@' + $prof) 'dsh-sw-and-cad.preset-engineering.patch.yml'
             Copy-Tree (Join-Path $Root 'engineering') (Join-Path $embeddedRoot 'engineering') ('embedded-engineering@' + $prof)
-        }
-        $embeddedUi = Join-Path $nm 'dsh-sw-and-cad\engineering\plugins\dsh-engineering-ui'
-        if (Test-Path $embeddedRoot) {
-            Copy-Tree $UiSrc $embeddedUi ('embedded-ui@' + $prof)
         }
         # Compaction engine: files only, never a bundle (see $CompactSrc above).
         #   Its only job: make the preset row resolvable by package name.
@@ -404,13 +417,12 @@ foreach ($f in $RootFiles) {
         try { if ((Get-FileHash $s).Hash -eq (Get-FileHash $d).Hash) { $same = $true } } catch { }
     }
     if ($same) { $script:Stats.skipped++; Say ("  [same] " + $f) 'DarkGray' }
-    elseif ($DryRun) { Say ("    [dry] " + $f) 'DarkGray' }
+    elseif ($DryRun) {
+        Say ("    [dry] " + $f) 'DarkGray'
+        $script:Stats.copied++
+    }
     else {
-        if (Test-Path $d) {
-            Copy-Item $d ($d + '.bak-sync-' + $Stamp) -Force
-            $script:Stats.backed++
-        }
-        Copy-Item $s $d -Force
+        Copy-InstallFile $s $d
         $script:Stats.copied++
         Say ("  [OK] " + $f) 'Green'
     }

@@ -24,8 +24,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { buildSnapshot, workflowStep } from './model.mjs';
-import { readSessionWorkflow, projectWorkflowExecution } from './workflow-execution.mjs';
+import { buildSnapshot, cardStatus, hasPendingQuestion, workflowStep } from './model.mjs';
+import { isDirectWorkflow, readSessionWorkflow, projectWorkflowExecution } from './workflow-execution.mjs';
 
 // 本文件所在目录（只有宿主侧会用到，浏览器那半走独立模块）。
 // 用 try 包住：万一某处把本文件当 CJS 文本求值，import.meta 会抛，
@@ -166,9 +166,11 @@ export function projectEngineeringWorkflow(state) {
     const currentId=workflowStep(state);
     const finished=state.phase==='approved';
     const hasStartup=!!state.startupApproval;
-    const waiting=!!state.question||['blocked','returned','dispatch_failed'].includes(state.phase);
+    const waiting=hasPendingQuestion(state);
     const row=(id,title,status,outputs=[],detail)=>({id,title,status,outputs,detail});
-    const here=id=>currentId===id?(waiting?'waiting':'active'):'pending';
+    const currentStatus=waiting?'waiting':state.phase==='returned'?'revisit':
+      ['paused','blocked','dispatch_failed'].includes(state.phase)||state.active?.userStopped?'blocked':'active';
+    const here=id=>currentId===id?currentStatus:'pending';
     const route=state.route?.parameters;
     const settlingRoute=state.pendingClose?.identity?.cardId==='route';
     const choosing=routed&&(!hasStartup||currentId==='2.1'&&!settlingRoute);
@@ -216,8 +218,7 @@ export function projectEngineeringWorkflow(state) {
     const steps3=cards.map((task,i)=>{
       const id='3.'+(i+1);
       const result=state.results?.[task.id];
-      const closed=!!result&&state.pendingClose?.identity?.cardId!==task.id;
-      const status=currentId===id?here(id):closed?'complete':'pending';
+      const status=currentId===id?here(id):cardStatus(state,task.id);
       const outputs=(task.outputs??[]).map(f=>{
         const p=result?.parameters?.[f.key]??state.mathResults?.[task.id]?.parameters?.values?.[f.key];
         if(typeof p?.value==='number')return f.key+' = '+p.value+(!p.unit||['1','text'].includes(p.unit)?'':' '+p.unit);
@@ -229,7 +230,10 @@ export function projectEngineeringWorkflow(state) {
       const drafts=(state.coding??[]).filter(b=>b.parameters.sources.includes(task.id)).flatMap(b=>b.parameters.scripts);
       const deps=[...new Set((task.dependencies??[]).map(d=>cards.findIndex(c=>c.id===d.cardId)).filter(n=>n>=0).map(n=>'3.'+(n+1)))];
       const role=currentId===id?state.active?.role??task.role:task.role;
-      const reason=currentId===id?state.lastError||state.question?.items?.map(q=>q.question).join('；'):null;
+      const slot=state.parallel?.tasks?.[task.id];
+      const request=(state.parallel?.support??state.deferredSupport)?.find(r=>r.target===task.id);
+      const reason=request?'等待局部修正 · '+request.reason:slot?.active?.userStopped?'已暂停，等待手动继续':
+        slot?.runtime?.stepLimit?.error??(currentId===id?state.lastError||state.question?.items?.map(q=>q.question).join('；'):null);
       const detail=[({math:'Math',design:'Design',coding:'Coding',programmer:'计算',analyst:'比较'})[role],
         deps.length?'依赖 '+deps.join('、'):'',state.mathResults?.[task.id]?'Math 已归档':'',
         ...drafts.map(d=>d.part+(d.op==='manual'?' 需单独建模':' SW 初版已编写')),
@@ -251,7 +255,7 @@ export function projectEngineeringWorkflow(state) {
     const current=stages.flatMap(g=>g.steps).find(r=>r.id===currentId);
     return {ok:true,expert:true,analysisKind:state.analysisKind,phase:finished?'ready':state.phase,
       taskId:state.taskId,revision:Number(state.baselineVersion),analysisError:state.lastError,
-      completed:cards.filter(c=>state.results?.[c.id]&&state.pendingClose?.identity?.cardId!==c.id).length,total:cards.length,
+      completed:cards.filter(c=>cardStatus(state,c.id)==='complete').length,total:cards.length,
       current:current?{id:currentId,title:state.active?.packet?.problem||current.title,waiting,
         ...(state.rounds?{round:state.rounds.used,limit:state.rounds.limit}:{})}:null,stages};
   }
@@ -332,6 +336,12 @@ export function createRunLogHandler(deps) {
     if (q.get('view') === 'workflow') {
       const file = workflowFile?.();
       const wf = readSessionWorkflow(file, rootSessionId);
+      if (isDirectWorkflow(wf)) {
+        if (q.get('recall') === '1') return send(res, 409, { ok: false, error: '任务已变化，请刷新流程。' });
+        res.setHeader?.('cache-control', 'no-store');
+        return send(res, 200, { ...projectEngineeringWorkflow(null), taskId: wf.task_id,
+          execution: projectWorkflowExecution(file, wf) });
+      }
       let { state } = findState(rootSessionId, stateDirs(), wf?.task_id);
       if (wf && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(wf.task_id)) {
         for (const dir of stateDirs()) {
@@ -352,7 +362,8 @@ export function createRunLogHandler(deps) {
         return send(res,200,{ok:true,groups:await recallDetails(state)});
       }
       const analysis = projectEngineeringWorkflow(state);
-      const board = wf?.user_choice && readMonitorBoard ? await readMonitorBoard(wf.task_id).catch(() => null) : null;
+      const handedOff = wf && (['user_selected', 'finished'].includes(wf.step) || analysis.phase === 'ready');
+      const board = handedOff && readMonitorBoard ? await readMonitorBoard(wf.task_id).catch(() => null) : null;
       const latest = readSessionWorkflow(file, rootSessionId);
       const execution = projectWorkflowExecution(file, latest?.task_id === wf?.task_id ? latest : null,
         analysis.expert ? analysis : state, board);

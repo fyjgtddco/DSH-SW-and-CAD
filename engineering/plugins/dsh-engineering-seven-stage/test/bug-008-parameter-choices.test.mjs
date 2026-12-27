@@ -14,14 +14,17 @@ const {install}=await moduleAt('dsh-engineering-seven-stage/lib/index.js');
 const {createStepMemory}=await moduleAt('dsh-engineering-context-isolation/lib/step-memory.js');
 const {decide,scopePlan}=await moduleAt('dsh-engineering-seven-stage/lib/card-library/catalog.js');
 const {resolveCardPackageDir}=await moduleAt('dsh-engineering-seven-stage/lib/card-library/card-package.js');
-test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !resolveCardPackageDir() && '源码树未下载卡包，可用 --installed 回放安装版'},async()=>{
+for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填设计值 · '+(parallel?'并行':'串行'), {skip:!installed && !resolveCardPackageDir() && '源码树未下载卡包，可用 --installed 回放安装版'},async()=>{
   const dir = mkdtempSync(join(tmpdir(), 'dsh-bug008-choices-'));
+  const previousParallel=process.env.DSH_EXPERT_PARALLEL;
+  delete process.env.DSH_EXPERT_PARALLEL;
   try {
     const taskId = 'job', rootId = 'root';
     const workflowFile = join(dir, 'workflow.json');
     const stateDir = join(dir, 'seven_stage');
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(workflowFile, JSON.stringify({ task_id: taskId, seven_stage_root_session_id: rootId, analysis_engine: 'seven_v03', param_depth: 'full' }));
+    writeFileSync(workflowFile, JSON.stringify({ task_id: taskId, seven_stage_root_session_id: rootId, analysis_engine: 'seven_v03',
+      ...(parallel ? {analysis_entry:'direct',parallel_mode:'parallel',max_subagents:3} : {param_depth:'full',prefill_parallel:'E'}) }));
     const statePath = join(stateDir, taskId + '.expert.json');
     const state = () => JSON.parse(readFileSync(statePath, 'utf8'));
     const agents = new Map(), hooks = new Map(), spawned = [], steered = [];
@@ -32,16 +35,38 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
       agents.set(id, a); return a;
     }
     const root = makeAgent(rootId, null);
+    let plannerWake;
+    const otherMessage={id:'real',role:'user',source:{kind:'user',rpcId:'ordinary'},content:[{type:'text',text:'保留我的补充'}]};
     const memory = createStepMemory({ sessions: { get: id => agents.get(id)?.session }, sessionPersistence: { locate: h => ({ path: join(dir, h.id + '.jsonl') }) } });
     let tool;
     install({ agents, engineeringStepMemory: memory, subagents: {
       async startActivation(spec) {
-        const created = makeAgent(spec.childId, spec.parent.session.id, { origin: 'subagent', delegationDepth: 1, isSeeded: false });
+        const {active,workers}=state();
+        const parentId=active.role==='planner' ? rootId : workers.planner;
+        assert.equal(spec.parent,agents.get(parentId),active.role+' 必须由指定的在线父会话派出');
+        const delegationDepth=(spec.parent.session.header.delegationDepth??0)+1;
+        assert.equal(delegationDepth,active.role==='planner'?1:2);
+        assert.ok(delegationDepth<=spec.maxDepth);
+        const created = makeAgent(spec.childId, parentId, { origin: 'subagent', delegationDepth, isSeeded: false });
         hooks.get('agent/created')({ agent: created });
         spawned.push({ id: spec.childId, label: spec.label });
         return { childId: spec.childId, result: Promise.resolve() };
       },
-      async prompt(req) { const live = agents.get(req.childSessionId); if (live) live.status = 'running'; steered.push({ id: req.childSessionId, text: req.content.map(c => c.text).join('') }); return { ok: true }; },
+      async prompt(req) {
+        if(!agents.has(req.childSessionId)){
+          assert.equal(req.childSessionId,state().workers.planner);
+          const agent=makeAgent(req.childSessionId,rootId,{origin:'subagent',delegationDepth:1,isSeeded:false});
+          hooks.get('agent/created')({agent});
+          const messages=[{id:'wake',role:'user',source:{kind:'user',rpcId:req.requestId},content:req.content}];
+          if(parallel)messages.push(otherMessage);
+          plannerWake=hooks.get('agent/pre-step')({agent,messages,step:1},()=>({kind:'enter',messages}));
+          return {messageId:'wake'};
+        }
+        const live=agents.get(req.childSessionId);
+        live.status='running';
+        steered.push({id:req.childSessionId,text:req.content.map(c=>c.text).join('')});
+        return {ok:true};
+      },
       listDescendants: async () => [], lastTurnEnd: () => null,
     }, tools: { register: t => { tool = t; } }, on: (k, f) => hooks.set(k, f) }, { stateDir, workflowFile }, x => x);
     const call = async (a, action, data = {}, identity = {}) => JSON.parse((await tool.execute({ taskId, action, ...identity, dataJson: JSON.stringify(data) }, { agent: a })).text);
@@ -85,6 +110,8 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     const badSubmit=parameters=>rejected(()=>submit(parameters));
     const next=async a=>{
       hooks.get('agent/turn-stopping')({agent:agents.get(a.worker)});
+      // 2.1 提交后总控被回收，首次派 Design 必须恢复原总控，不能平挂到主对话。
+      if(a.identity.cardId==='route'&&!plannerWake)agents.delete(a.worker);
       await new Promise(resolve=>setTimeout(resolve,25));
       const r=await call(root,'status');
       assert.ok(r.ok && !r.lastError,JSON.stringify(r).slice(-500));return r;
@@ -101,7 +128,14 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
         {env:{...process.env,DSH_SEVEN_STAGE_STATE_DIR:stateDir},encoding:'utf8'});
       assert.equal(r.status,0,r.stderr);
     };
-    let st=await call(root,'start',{requirementMessageId:'raw'});
+    let st=await call(root,'start',parallel?{}:{requirementMessageId:'raw',parallel:true});
+    assert.equal(state().flowVersion,3);
+    if(parallel){
+      assert.equal(state().baseline.depth,undefined);
+      assert.equal(state().parallel.maxConcurrency,3);
+    }
+    assert.equal(!!state().parallel?.requested,parallel);
+    assert.ok(!state().parallel?.enabled,'2.5 前不得开始并行求解');
     assert.ok(st.question,JSON.stringify(st));
     const items=st.question.items;
     assert.equal((await call(root,'capture',{answers:items.map(q=>({id:q.id,selected:[q.options[0].label]}))})).error,'EXPERT_HOST_ANSWER_REQUIRED');
@@ -212,6 +246,12 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     assert.equal(st.active.cardId,'dsh-design-audit');
     assert.equal(st.role,'design');
     assert.equal(st.active.stepId,'2.4');
+    assert.deepEqual(await plannerWake,{kind:'enter',messages:parallel?[otherMessage]:[]},'恢复父会话时只消费插件内部请求');
+    const {worker,identity}=state().active;
+    const impostor={session:{id:worker,header:{parentSession:rootId}}};
+    const rounds=state().rounds.used;
+    assert.equal((await call(impostor,'submit',{},identity)).error,'PROJECT_WORKER_WRONG_PARENT');
+    assert.equal(state().rounds.used,rounds);
     assert.equal(state().executionPlan,undefined);
     assert.equal((await badSubmit({...designAudit,missingSpecialty:true})).error,'DESIGN_STANDARD_SEARCH_REQUIRED');
     assert.equal((await rejected(()=>act('search_standards',{terms:['https://example.com']}))).error,'DESIGN_PUBLIC_TERMS_ONLY');
@@ -239,16 +279,27 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     assert.ok(priorDraft);
     const incomplete=problems.map(c=>c.id===final?{...c,dependencies:[]}:c);
     const reject=await submit({problems:incomplete},{basis:[]});
-    assert.equal(reject.round,1);
+    assert.equal(reject.quotaRefunded,true,JSON.stringify(reject).slice(0,250));
+    assert.equal(state().rounds.used,0);
     assert.ok(reject.draftId);
     assert.match(reject.fixTogether.join(),/缺前置/);
     assert.match(reject.fixTogether.join(),/modelParts/);
     assert.match(reject.fixTogether.join(),/basis/);
-    assert.equal((await rejected(()=>act('submit',{draftId:'other'}))).error,'ROUTE_DRAFT_STALE');
-    const patch=await act('submit',{draftId:reject.draftId,basis:['临时夹具 R1'],
-      parameters:{problems:[problems.find(c=>c.id===final)],modelParts,modelChecks}});
+    const stale=await rejected(()=>act('submit',{draftId:'other'}));
+    assert.equal(stale.error,'ROUTE_DRAFT_STALE');
+    assert.equal(stale.draftId,reject.draftId);
+    const repairData={draftId:reject.draftId,basis:['临时夹具 R1'],
+      parameters:{problems:[{id:final,dependencies:problems.find(c=>c.id===final).dependencies}],modelParts,modelChecks}};
+    const files=[statePath,statePath.replace(/\.json$/,'.payload.json')];
+    const before=files.map(p=>readFileSync(p));
+    const preview=await act('validate_route',repairData);
+    assert.ok(preview.valid&&preview.readOnly,JSON.stringify(preview).slice(0,500));
+    assert.equal((await call(root,'validate_route',repairData)).problems,problems.length);
+    assert.equal((await call(agents.get(state().workers.design),'validate_route',repairData,a2.identity)).error,'EXPERT_STEP_IDENTITY_MISMATCH');
+    assert.ok(files.every((p,i)=>readFileSync(p).equals(before[i])));
+    const patch=await act('submit',repairData);
     assert.equal(patch.phase,'closing',JSON.stringify(patch).slice(0,450));
-    assert.equal(patch.round,2);
+    assert.equal(patch.round,1);
     st=await next(a2);
     assert.equal(st.active.cardId,'dsh-design-audit');
     assert.ok(state().active.packet.mustSearch);
@@ -257,6 +308,12 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     assert.deepEqual(Object.keys(state().active.packet.submission.dataJson.parameters),state().active.packet.outputs.map(f=>f.key));
     assert.deepEqual(state().executionPlan.order,state().cards.map(c=>c.id));
     assert.equal(state().executionPlan.stepId,'2.5');
+    if(parallel){
+      const jobs=Object.values(state().parallel.tasks);
+      assert.equal(jobs.length,state().parallel.maxConcurrency);
+      assert.equal(new Set(jobs.map(job=>job.worker)).size,jobs.length);
+      assert.ok(jobs.every(j=>j.status==='running'));
+    }
     const scripts=[{part:'base',op:'cylinder',dimensions:['直径','厚度'],plane:'Front Plane',note:'圆柱底座未开孔'},
       {part:'link',op:'box',dimensions:['杆长','宽度','高度'],plane:'Front Plane',note:'矩形连杆未加工铰点'}];
     const calc='设计跨度 300 / 2 = 150 mm，临时样件 30 mm、20 mm，底座 80 mm、12 mm';
@@ -347,13 +404,31 @@ test('按机械范围选卡并由 AI 回填设计值', {skip:!installed && !reso
     gate('EXPERT_HUMAN_APPROVAL_REQUIRED');
     assert.equal((await reply()).phase,'approved');
     gate('OK');
-    assert.deepEqual(Object.keys(state().workers).sort(),['coding','design','math','planner','review']);
     const saved=state();
+    const roles=new Set([...Object.keys(saved.workers),...saved.history.filter(h=>h.parallelTaskId).map(h=>h.role)]);
+    assert.deepEqual([...roles].sort(),['coding','design','math','planner','review']);
+    if(parallel){
+      assert.ok(saved.history.some(h=>h.parallelTaskId===final&&h.role==='math'));
+      assert.ok(Object.values(saved.parallel.tasks).every(t=>t.status==='committed'));
+      const uncommitted=state();
+      uncommitted.parallel.tasks[final].status='closing';
+      writeFileSync(statePath,JSON.stringify(uncommitted));
+      gate('EXPERT_HUMAN_APPROVAL_REQUIRED');
+      uncommitted.parallel.tasks[final].status='committed';
+      uncommitted.parallel.tasks[final].worker=saved.workers.planner;
+      writeFileSync(statePath,JSON.stringify(uncommitted));
+      gate('PROJECT_ROUTE_STALE');
+      writeFileSync(statePath,JSON.stringify(saved));
+    }
     assert.ok(saved.history.every(r=>r.rounds>=1&&r.rounds<=3));
     assert.ok(saved.history.some(r=>r.rounds===1));
     console.log('模拟归档的每步往返次数',saved.history.map(r=>r.rounds).join(','));
     assert.equal(saved.independentReview.identity.stepId,'4.1');
     const wrongOrder=state();
+    const wrongWave=state();
+    wrongWave.executionPlan.parallelPlan.waves[0][0].wave=99;
+    writeFileSync(statePath,JSON.stringify(wrongWave));
+    gate('PROJECT_ROUTE_STALE');
     wrongOrder.executionPlan.order.reverse();
     writeFileSync(statePath,JSON.stringify(wrongOrder));
     gate('PROJECT_ROUTE_STALE');
@@ -410,11 +485,18 @@ api.new_part.assert_called_once()
     assert.equal(state().active.packet.revision,undefined,'更改需求后不能带入旧草稿');
     const badRoute={problems:[{id:'onlyId'}]};
     assert.equal((await submit({problems:[]})).round,1);
+    for(let i=1;i<=8;i++){
+      const fix=await submit(badRoute);
+      assert.equal(fix.refundedFormat,i);
+      assert.equal(state().rounds.used,1);
+    }
     assert.equal((await submit(badRoute)).round,2);
     const stopped=await submit(badRoute);
     assert.equal(stopped.remaining,0);
     assert.ok(stopped.stopped);
+    assert.ok(stopped.errors.some(e=>e.missingPath?.startsWith('parameters.problems[0]')));
     const stopState=state();
+    assert.ok(stopState.stepLimit.pendingFixes.some(e=>e.missingPath?.startsWith('parameters.problems[0]')));
     assert.equal((await call(root,'dispatch')).phase,'returned');
     assert.equal((await act('read',{})).error,'STEP_ROUND_LIMIT');
     assert.equal((await call(root,'retry_step')).error,'STEP_ROUND_LIMIT');
@@ -424,10 +506,14 @@ api.new_part.assert_called_once()
     assert.equal(repair.active.cardId,'route',JSON.stringify(repair).slice(-380));
     assert.notEqual(repair.baselineVersion,stopState.baselineVersion);
     assert.equal(repair.rounds.used,0);
+    assert.equal(state().formatRefunded,undefined);
     const fresh=state().active.packet.submission.dataJson.draftId;
     assert.ok(fresh&&fresh!==priorDraft);
     assert.equal(state().active.packet.revision[0].id,'onlyId');
     assert.equal((await act('submit',{draftId:priorDraft})).error,'ROUTE_DRAFT_STALE');
     console.log('PASS 2.1 范围选卡、AI 参数归档、CAD 核对、退回补算及签核门禁');
-  } finally { rmSync(dir,{recursive:true,force:true}); }
+  } finally {
+    if(previousParallel!==undefined)process.env.DSH_EXPERT_PARALLEL=previousParallel;
+    rmSync(dir,{recursive:true,force:true});
+  }
 });

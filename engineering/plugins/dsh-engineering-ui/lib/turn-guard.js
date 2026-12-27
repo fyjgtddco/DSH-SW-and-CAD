@@ -182,6 +182,7 @@ export function roomActivityEvidence(toolsDir, roomNames, nowMs, windowMs) {
  * @param {string} [o.toolsDir]        工程模式状态目录
  * @param {object} [o.modeState]       mode_state.json 内容
  * @param {object} [o.workflowState]   workflow_state.json 内容
+ * @param {object} [o.analysisState]   当前根会话的专家卡任务状态
  * @param {number} [o.openQuestions]   未答提问卡数量
  * @param {number} [o.unsettledJobs]   未 settle 后台 job 数量
  * @param {number} [o.nowMs]           注入时钟（测试用）
@@ -206,7 +207,15 @@ export function collectWaitingEvidence(o) {
 
   try {
     const wf = opts.workflowState;
-    if (wf) {
+    if (wf?.analysis_entry === 'direct') {
+      // 新任务沿用 context_asked 交接标识。只有本任务的实际提问能证明分析在等人。
+      const state = opts.analysisState;
+      if (state?.schema === 'dsh-expert-cards@1' && state.phase !== 'approved' &&
+          state.taskId && state.taskId === wf.task_id && state.root && state.root === wf.seven_stage_root_session_id &&
+          Array.isArray(state.question?.items) && state.question.items.length > 0) {
+        evidence.push('工程分析有 ' + state.question.items.length + ' 个待答问题');
+      }
+    } else if (wf) {
       const pend = wf.pending || wf.pending_actions || wf.pending_stage;
       if (pend && (!Array.isArray(pend) || pend.length)) {
         evidence.push('workflow_state 有 pending 标记：'
@@ -214,18 +223,7 @@ export function collectWaitingEvidence(o) {
       }
       const awaiting = wf.awaiting || wf.waiting_for;
       if (awaiting) evidence.push('workflow_state awaiting=' + String(awaiting).slice(0, 60));
-      // ── 【2026-11-12 修复·BUG-2】workflow_gate 从来不写 pending/awaiting ──
-      // 现场（减速器任务）：报告里明写"workflow_state.json step=context_asked（挂
-      // pending）"，但上面两条取的都是 `wf.pending` / `wf.awaiting` —— 这两个键
-      // **workflow_gate.py 根本不会写**（我核过实际落盘的 workflow_state.json，
-      // 键只有 step / task / task_id / user_choice / mechanics_result …）。
-      // 于是这条证据永远拿不到，只能靠"房间心跳"那一条窄通道。
-      //
-      // 真实语义：step 本身就是门禁的等待态 ——
-      //   `depth_asked`   问完"要不要严格把关参数"，等用户答才推进；
-      //   `context_asked` 问完背景，等用户答才出问题集。
-      // 这两个 step 下模型除了等用户确实没有别的选择，正是要放行的情形。
-      // （`user_selected` 之后是干活阶段，不在等人，不能算证据。）
+      // 历史任务仍按当时的门禁步骤判断等待状态。
       const WAIT_STEPS = ['depth_asked', 'context_asked', 'questions_asked', 'awaiting_answer'];
       const step = wf.step === undefined || wf.step === null ? '' : String(wf.step);
       if (WAIT_STEPS.indexOf(step) >= 0) {
@@ -295,6 +293,8 @@ export function expertCardsOwnSession(states, sid) {
     if (st.phase === 'approved') continue;
     if (String(st.root || '') === id) return true;
     if (st.active && String(st.active.worker || '') === id) return true;
+    if (Object.values(st.parallel?.tasks ?? {}).some(task =>
+        task?.worker === id && ['running', 'closing', 'staged'].includes(task.status))) return true;
     const workers = st.workers && typeof st.workers === 'object' ? Object.values(st.workers) : [];
     if (workers.some(v => String(v) === id)) return true;
   }

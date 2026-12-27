@@ -1052,7 +1052,16 @@ export class DefenseSigner {
       //   ② workflow_state.json 里的当前 task_id（真实运行时的权威来源）
       //   ③ reports/ 下【最新修改】的子目录（兜底：状态文件缺失/跨副本时）
       //   ④ flat reports/ 根（旧布局，保持兼容）
-      const reportsDir = this._resolveReportsDir(opts);
+      // 仿真关闭只作用于当前任务，禁止回退到上个任务同名房间的凭据。
+      let optional = false;
+      let reportsDir;
+      try {
+        const wf = JSON.parse(fsSync.readFileSync(pathSync.join(this.toolsDir, 'workflow_state.json'), 'utf8').replace(/^\uFEFF/, ''));
+        optional = wf.task_mode === '2' && wf.simulation_enabled === false &&
+          (!opts.taskId || opts.taskId === wf.task_id);
+        if (optional && wf.task_id) reportsDir = pathSync.join(this.toolsDir, 'reports', wf.task_id);
+      } catch { optional = false; }
+      reportsDir ??= this._resolveReportsDir(opts);
       out.reports_dir = reportsDir;
       const requirePhysics = opts.requirePhysics !== false;
       // ── 物理凭据 ──
@@ -1065,13 +1074,18 @@ export class DefenseSigner {
         // 现在：先判"凭据层"（用 reason_code 精确措辞），
         //   凭据层通过后再判"结论层"（FAIL / 无法识别 / REVIEW）。
         const phD = this.readCredentialDetailed(reportsDir, room, '.physics.json');
-        if (!phD.ok) {
+        if (optional && phD.reason_code === 'missing') {
+          out.details.physics = { skipped: true, status: 'NOT_REQUIRED', reason: '本任务关闭 FEA 和疲劳仿真' };
+        } else if (!phD.ok) {
           out.blockers.push('【防线②物理】' + this._credFailText(phD, '物理'));
           out.details.physics = { verified: false, failure: phD.reason_code,
                                   reason: phD.reason };
         } else {
           const ph = phD.cred;
           const overall = String(ph.overall_status || ph.overall || '').toUpperCase();
+          if (optional && overall !== 'FAIL' && String(ph.fatigue_verdict || '').toUpperCase() === 'FAIL') {
+            out.blockers.push('【防线②物理】已有疲劳校核结论为 FAIL');
+          }
           if (overall === 'FAIL') {
             // ── 【BUG-观察-13 修复】归因必须【按 failed_gates 真实分派】────
             // 实测缺陷（真实产物 output/tools/reports/结构件.physics.json）：

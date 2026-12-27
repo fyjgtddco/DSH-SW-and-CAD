@@ -1,12 +1,5 @@
 import { randomUUID } from 'node:crypto';
 
-// The trigger and display copy are independent of the native question and its answers.
-export const startupPause = {
-  questionId: 'engineering_startup_parallel',
-  title: '请认真核实AI生成结果！AI也会有错误！请认真核实，并签上你的名字',
-  text: '① 并行策略（D / E）\nD = 部分小屋并行（按波次分批启动）\nE = 单小屋串联（一次一个房间，完成后开下一个）',
-};
-
 const stopMessage =
   '按照用户提示，目前立马停止所有的任务，并且做好你目前的会话的善后工作，不能影响目前正在进行的插件的运行情况。请勿启动新任务或委派新子代理。';
 
@@ -69,15 +62,6 @@ export function isReviewSignature(signature) {
   return name.length <= 80 && /^\p{L}[\p{L}\p{M}]*(?:[ .·'’-]+\p{L}[\p{L}\p{M}]*)*\.?$/u.test(name);
 }
 
-function isStartupQuestion(question) {
-  if (question.intent) return false;
-  if (question.id === startupPause.questionId) return true;
-  // Older workflow instructions did not supply a stable question ID.
-  return [question.header, question.question].some(text => /^\s*①\s*并行策略/.test(text ?? ''))
-    && ['D', 'E'].every(letter => question.options?.some(({ label }) =>
-      label === letter || (label.startsWith(letter) && /^[\s=（(:：]/.test(label[1] ?? ''))));
-}
-
 export function createRunControl(ctx, { isEngineering, makeMessage }) {
   const pauses = new Map();
   const safeStops = new WeakSet();
@@ -86,17 +70,18 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
   const externalTargets = new Map();
   let stopping;
 
-  function open(agent, phase = 'ready') {
+  function openManual(agent) {
     const current = pauses.get(agent.id);
-    if (current?.agent === agent) return current;
+    if (current?.agent === agent) return current.view;
     current?.resolve();
     const { promise, resolve } = Promise.withResolvers();
     const pause = {
       agent, promise, resolve,
-      view: { id: randomUUID(), title: startupPause.title, text: startupPause.text, phase },
+      view: { id: randomUUID(), title: '工程任务已暂停', text: '请核对当前进度和设计结果，签名后继续。',
+        phase: agent.status === 'running' ? 'requested' : 'ready' },
     };
     pauses.set(agent.id, pause);
-    return pause;
+    return pause.view;
   }
 
   function dismiss(sessionId) {
@@ -120,16 +105,6 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
       signal?.removeEventListener('abort', abort);
     }
     signal?.throwIfAborted();
-  }
-
-  async function beforeQuestion(request, next) {
-    const { agent, signal, questions } = request;
-    if (!agent || request.wait || signal?.aborted || agent.session?.header?.origin === 'subagent'
-      || !questions.some(isStartupQuestion) || !isEngineering(agent)) return next();
-    if (safeStops.has(agent)) throw new Error('用户已要求安全终止任务');
-    await wait(open(agent), signal);
-    if (safeStops.has(agent)) throw new Error('用户已要求安全终止任务');
-    return next();
   }
 
   /**
@@ -249,13 +224,15 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
   }
 
   return {
-    beforeQuestion,
-    openManual: agent => open(agent, agent.status === 'running' ? 'requested' : 'ready').view,
+    openManual,
     async waitAtBoundary({ agent, signal }) {
       const pause = agent && pauses.get(agent.id);
       if (!pause || pause.agent !== agent) return;
       if (!isEngineering(agent)) dismiss(agent.id);
-      else await wait(pause, signal);
+      else {
+        await wait(pause, signal);
+        if (safeStops.has(agent)) throw new Error('用户已要求安全终止任务');
+      }
     },
     pending: sessionId => pauses.get(sessionId)?.view ?? null,
     confirm,
@@ -284,7 +261,7 @@ export function createRunControl(ctx, { isEngineering, makeMessage }) {
     },
     recordExternalEnd: info => { externalRuns.delete(info.runId); externalTargets.delete(info.runId); },
     dispose() {
-      // Hot reload resumes the original question when the agent is still live.
+      // Release manual pauses on hot reload.
       for (const pause of pauses.values()) pause.resolve();
       pauses.clear();
       externalRuns.clear();

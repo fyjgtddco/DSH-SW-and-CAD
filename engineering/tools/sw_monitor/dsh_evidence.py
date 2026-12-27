@@ -78,6 +78,7 @@ class Review:
         need(file_stamp(model) == part["stamp"], "MODEL_CHANGED_AFTER_SAVE")
         sha = self.files[str(model)]
         self.require_dsh()
+        self.fea_optional = self.state.get("task_mode") == "2" and self.state.get("simulation_enabled") is False
         self.check("登记", lambda: self.registry([(self.room, name, model)]) and {})
         self.check("材料", lambda: self.material(model))
         physics = {}
@@ -109,7 +110,15 @@ class Review:
             # 权威任务路径；多零件应显式提供归档后的原始签名凭据。
             need(Path(self.room).name == self.room and "/" not in self.room and "\\" not in self.room,
                  "RECEIPT_PATH_REQUIRED")
-            path = self.file(str(self.root / "reports" / f"{self.room}.{kind}.json"))
+            default = self.root / "reports" / f"{self.room}.{kind}.json"
+            if self.fea_optional and not os.path.lexists(default):
+                # 独立领域校核由 physics_bridge 写入本轮任务凭据目录。
+                candidate, _ = self.dg.resolve_room_credential(self.room, f".{kind}.json", self.req["task"])
+                if not candidate and kind == "physics":
+                    return None, None
+                path = self.file(candidate or default, [self.tools / "reports" / self.req["task"]])
+            else:
+                path = self.file(default)
         body = read(path)
         ts = body.get("_ts")
         need(body.get("room") == self.room and type(ts) in (int, float)
@@ -118,6 +127,8 @@ class Review:
 
     def physics(self, model, sha, part, physics):
         path, body = self.receipt("physics", part["saved_at"])
+        if path is None:
+            return {"status": "NOT_REQUIRED"}
         need(body.get("part_sha256") == sha and inside(self.root, body.get("part_path")) == model,
              "PHYSICS_MODEL_HASH_MISMATCH")
         roots = [self.root] + [(base / "output" / "physics_runs").resolve()
@@ -134,8 +145,11 @@ class Review:
 
     def domain(self, part, physics):
         path, body = self.receipt("domain", part["saved_at"])
-        need(physics.get("run_id") and body.get("run_id") == physics["run_id"],
-             "DOMAIN_PHYSICS_RUN_MISMATCH")
+        if self.fea_optional and not body.get("run_id"):
+            need(str(body.get("checked_at") or "").strip(), "DOMAIN_CHECK_TIME_REQUIRED")
+        else:
+            need(physics.get("run_id") and body.get("run_id") == physics["run_id"],
+                 "DOMAIN_PHYSICS_RUN_MISMATCH")
         with patch.object(self.dg, "resolve_room_credential", return_value=(str(path), [str(path)])):
             result = self.dg.check_domain_attestation(self.room)
         self.official(result, "领域校验")

@@ -1,5 +1,5 @@
 import {fieldNeeds,refineScope} from './fields.js';
-import {optimizeCardSelection} from '../analysis-optimizer.js';
+import {cardEligibility,cardInputGuide,planEngineeringCoverage} from './engineering-coverage.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -142,10 +142,62 @@ export function fullCard(id,expanded=false) {
 // 先找完整术语，再按标题和关键词命中度排序；保留完整卡号精确检索。
 const generic=/^(?:大型|小型|高速|低速|精密|高精度|自动|连续|液体|中心|生产|断面|工件|平台|主机|全套|整套|整机|机械|设计|任务|工况|要求|条件|选择|方案|设备|系统|工作|使用|需要|确认|功能|过程|问题|计算|用于|工具|是否|进行|结构|可以|标准|对象|不能|一种|项目|其他|方法|已有|没有|根据|以及|本次|产品|不同|给出|采用|判断|相关|必须|确定|模型|参数|中文|输出|测试|范围|实际|说明|现场|未知|一个|所有|同时|下来|修好|所以|文字|完成|改变|区域|局部|工艺|作业|参数|通用|情况|中文|交流|机器|运动|执行|自由|帮我|演示|md)$/;
 let dictionary;
+const segmenter=new Intl.Segmenter('zh',{granularity:'word'});
+const searchKey=s=>s.normalize('NFKC').toLowerCase().replace(/[\s·‐‑–—-]+/g,'');
+const titles=new Map(),initials=new Map(),postings=new Map();
+// Index possible starts of substring matches. Keep catalog order for ties.
+function indexCard(card){
+  const title=searchKey(card.title);
+  titles.set(card.id,title);
+  function add(char){
+    let group=initials.get(char);
+    if(!group)initials.set(char,group=[]);
+    if(group[group.length-1]!==card)group.push(card);
+  }
+  for(let i=0;i<title.length;i++)add(title[i]);
+  const trigger=card.trigger??'';
+  for(let i=0;i<trigger.length;i++)add(trigger[i]);
+  for(const word of card.keywords)add(word[0]);
+  add(card.id[0]);
+}
+function splitTitleMatch(title,key){
+  if(key.length<4||key.length>16||!title.includes(key.slice(0,2)))return false;
+  for(let n=2;n<=key.length-2;n++){
+    const left=key.slice(0,n),right=key.slice(n),start=title.indexOf(left);
+    if(start<0||generic.test(left)||generic.test(right))continue;
+    const end=title.indexOf(right,start+n);
+    if(end>=0&&end-start-n<=16)return true;
+  }
+  return false;
+}
+// Cache only matches in the immutable catalog. The project filter, evidence
+// checks, scores and result ordering are always recomputed for the caller.
+function termMatches(db,word,expanded){
+  const cacheKey=(expanded?'expanded:':'literal:')+word;
+  if(postings.has(cacheKey))return postings.get(cacheKey);
+  const key=expanded?searchKey(word):word;
+  const rows=[];
+  // Raw IDs and keywords may start differently after normalization.
+  const candidates=expanded&&word[0]===key[0]?initials.get(key[0])??[]:db.cards.values();
+  for(const card of candidates){
+    const title=expanded?titles.get(card.id):card.title;
+    const weight=word===card.id?10000:
+      !expanded&&card.keywords.includes(word)?4:
+      key.length>=2&&title.includes(key)?(expanded?5:2):
+      expanded&&splitTitleMatch(title,key)?3:
+      expanded&&card.keywords.includes(word)?2:
+      expanded&&word.length>=3&&card.trigger?.includes(word)?1:0;
+    if(weight)rows.push([card,weight]);
+  }
+  if(postings.size>=384)postings.delete(postings.keys().next().value);
+  postings.set(cacheKey,rows);
+  return rows;
+}
 function expandTerms(terms,db){
   if(!dictionary){
     dictionary=new Set();
     for(const c of db.cards.values()){
+      indexCard(c);
       for(const word of [...c.keywords,c.topic,c.domain]){
         if(typeof word==='string' && word.length>=2 && word.length<=24 && !generic.test(word))dictionary.add(word);
       }
@@ -154,7 +206,7 @@ function expandTerms(terms,db){
   const corpus=terms.join(' ').slice(0,12000);
   const found=new Set(corpus.match(/[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+/g)?.map(x=>x.toUpperCase())??[]);
   for(const word of dictionary) if(corpus.includes(word) && (!/^[A-Za-z]+$/.test(word)||terms.includes(word))) found.add(word);
-  for(const {segment,isWordLike} of new Intl.Segmenter('zh',{granularity:'word'}).segment(corpus)){
+  for(const {segment,isWordLike} of segmenter.segment(corpus)){
     if(isWordLike && segment.length>=2 && !generic.test(segment) && !/^\d+$/.test(segment))found.add(segment);
   }
   for(const term of terms) if(typeof term==='string' && term.length>=2 && term.length<=20 && !generic.test(term))found.add(term.trim());
@@ -162,8 +214,9 @@ function expandTerms(terms,db){
   return sorted.filter(x=>x.length>2 || !sorted.some(y=>y.length>2 && dictionary.has(y) && y.includes(x))).slice(0,64);
 }
 
-export function recall(terms,limit=8,expanded=false,hints=[]) {
+export function recall(terms,limit=8,expanded=false,hints=[],plan) {
   const db=catalog();
+  if(expanded)terms=terms.map(t=>String(t).normalize('NFKC').trim());
   const words=expanded ? expandTerms(terms,db) : [...new Set(terms.flatMap(x=>String(x).split(/[，、。？！ ,;；\n]+/)).filter(w=>w.length>=2))];
   const source=expanded ? terms.join(' ') : '';
   const conflicts=[
@@ -180,21 +233,28 @@ export function recall(terms,limit=8,expanded=false,hints=[]) {
   ].filter(([when,other])=>when.test(source)&&!other.test(source)).map(([,other])=>other);
   const primary=new Set(words);
   for(const w of hints)if(!words.includes(w))words.push(w);
-  const scored=[];
-  for (const card of db.cards.values()) {
-    const matches=words.filter(w=>card.id===w || card.title.includes(w) || card.keywords.includes(w) ||
-      (expanded && primary.has(w) && w.length>=3 && card.trigger?.includes(w)));
-    if (!matches.length) continue;
+  const eligible=cardEligibility(plan??{},db,canInspect);
+  const hits=new Map(),scored=[];
+  for(const word of words)for(const [card,weight] of termMatches(db,word,expanded)){
+    if(weight===1&&!primary.has(word))continue;
+    if(!hits.has(card))hits.set(card,{score:0,matches:[]});
+    const hit=hits.get(card);
+    if(weight===3)(hit.split??=[]).push(searchKey(word));
+    hit.matches.push(word);
+    hit.score+=weight===10000?(expanded?10000:100):
+      expanded?Math.min(word.length,10)*(primary.has(word)?3:1)*weight:weight;
+  }
+  for (const [card,hit] of hits) {
+    const {matches}=hit;
+    let {score}=hit;
     if(expanded && !matches.includes(card.id)){
+      if(plan&&!eligible(card.id))continue;
       if(conflicts.some(p=>p.test(card.title)))continue;
       if(/掘进|盾构|隧道/.test(source)&&matches.every(w=>w==='隧道'))continue;
       if(/连续铸/.test(source)&&matches.every(w=>w==='铸钢'))continue;
       // 单个泛词或词内片段不足以把另一种设备当专业候选。
       if(matches.every(w=>/^(航空|海上|矿山|推进|转向|液体|中心|联动|断面|回转|测量|动力|识别|控制|压力|稳定性|温度|振动)$/.test(w)) && !terms.some(t=>matches.includes(t)))continue;
     }
-    let score=matches.reduce((s,w)=>s+(expanded
-      ? w===card.id ? 10000 : Math.min(w.length,10)*(primary.has(w)?3:1)*(card.title.includes(w)?5:card.keywords.includes(w)?2:1)
-      : w===card.id ? 100 : card.keywords.includes(w) ? 4 : 2),0);
     if(expanded && !matches.includes(card.id)){
       if(db.paused.has(card.id) || card.use==='仅参考' || db.unresolved.has(card.id) || db.cycles.has(card.id)) score*=0.12;
       else if(!canInspect(card.id)&&!Object.hasOwn(pins,card.id))score*=0.5;
@@ -206,12 +266,25 @@ export function recall(terms,limit=8,expanded=false,hints=[]) {
       db.unresolved.has(card.id) ? '引用未对齐，待核' :
       Object.hasOwn(pins,card.id) ? '候选，须核工况与原文' :
       expanded && canInspect(card.id) && db.format==='reclassified' ? '可审读，须核适用、排除和前置' : '待核原文边界与适用规则';
-    scored.push({id:card.id,title:card.title,layer:card.layer,matches,score,reason});
+    scored.push({id:card.id,title:card.title,layer:card.layer,matches,score,
+      ...(hit.split?{split:hit.split}:{}),reason:hit.split?'标题分段命中，'+reason:reason});
   }
   scored.sort((a,b)=>b.score-a.score);
+  // Cover distinct explicit search subjects before filling remaining places
+  // by score. Rank before slicing so page two never repeats page one.
+  const subjects=expanded?[...new Set(terms.flatMap(t=>t.split(/[，、,；;。]/))
+    .filter(t=>t.length>=2&&t.length<=24&&!generic.test(t)).map(searchKey))]:[];
   return layers.map(layer=>{
     const items=scored.filter(row=>row.layer===layer);
-    return {layer,count:items.length,examples:items.slice(0,limit)};
+    if(!subjects.length)return {layer,count:items.length,examples:items.slice(0,limit)};
+    const first=new Set(items.filter(c=>c.matches.includes(c.id)));
+    for(const subject of subjects){
+      if(subject.length<2||[...first].some(c=>titles.get(c.id).includes(subject)))continue;
+      const best=items.find(c=>titles.get(c.id).includes(subject)&&eligible(c.id))??
+        items.find(c=>c.split?.includes(subject)&&eligible(c.id));
+      if(best)first.add(best);
+    }
+    return {layer,count:items.length,examples:[...first,...items.filter(c=>!first.has(c))].slice(0,limit)};
   });
 }
 
@@ -313,7 +386,7 @@ function answerGroups(inputs){
     });
 }
 
-export function scopePlan(baseline,limit=8) {
+export function scopeDetails(baseline) {
   const raw=baseline.requirement.text, inputs=baseline.inputs;
   const arm=/机械臂|机械手|机器人手臂|robot(ic)? arm|manipulator/i.test([raw,inputs.scopePurpose?.value].join(' '))
     && !/单轴模组|不(?:用|涉及|设计)机械臂/.test(raw);
@@ -357,15 +430,24 @@ export function scopePlan(baseline,limit=8) {
     questions.splice(3);
   }
   const groups=baseline.modelScope ? answerGroups(inputs) : [];
-  if(baseline.expandCards) return {arm,questions,groups,recall:recall(terms.map(t=>positiveFacts(String(t))),limit,true,
-    [...groups.flatMap(g=>g.keywords),...scopeTerms(positiveFacts(terms.join('，'))),...(arm?['机器人','工作空间','自由度','关节','本体结构','机器人运动学','关节驱动','关节力矩','末端执行器']:[])])};
-  if(arm)terms.push('机器人','工作空间','自由度','关节','本体结构');
-  return {arm,questions,recall:recall(terms,limit,baseline.expandCards)};
+  return {arm,questions,groups,terms};
+}
+
+function scopeRecall({arm,terms,groups},expanded,limit){
+  if(expanded)return recall(terms.map(t=>positiveFacts(String(t))),limit,true,
+    [...groups.flatMap(g=>g.keywords),...scopeTerms(positiveFacts(terms.join('，'))),...(arm?['机器人','工作空间','自由度','关节','本体结构','机器人运动学','关节驱动','关节力矩','末端执行器']:[])]);
+  return recall(arm?[...terms,'机器人','工作空间','自由度','关节','本体结构']:terms,limit);
+}
+
+export function scopePlan(baseline,limit=8) {
+  const scope=scopeDetails(baseline);
+  return {arm:scope.arm,questions:scope.questions,...(baseline.expandCards?{groups:scope.groups}:{}),
+    recall:scopeRecall(scope,baseline.expandCards,limit)};
 }
 
 function recallContext(baseline,limit=8) {
   const raw=baseline.requirement.text;
-  const scope=baseline.scopeFirst && scopePlan(baseline,limit);
+  const scope=baseline.scopeFirst && scopeDetails(baseline);
   const text=[raw,...Object.values(baseline.inputs).filter(r=>r.source?.messageId && r.unit==='text').map(r=>r.value),
     ...baseline.profile.filter(r=>r.state==='是' && r.key!=='keywords' &&
     r.origin!=='模型假设').map(r=>r.value)].join(' ');
@@ -378,7 +460,7 @@ function recallContext(baseline,limit=8) {
     ...(layout?['齿轮怎么放','支点']:[]),...(hub?['轴毂连接','轮毂','传扭','花键','键连接','胀紧套']:[]),
     ...(shape?['圆柱齿轮','齿轮副','模数','齿廓','几何','承载能力']:[])];
   if(baseline.expandCards) terms.push(...(baseline.functions??[]),...(baseline.operatingConditions??[]),...(baseline.boundaries??[]));
-  return {raw,scope,text,hub,layout,shape,recall:scope?.arm ? scope.recall : baseline.expandCards ? recall(terms.map(t=>positiveFacts(String(t))),limit,true,[...(scope?.groups??[]).flatMap(g=>g.keywords),...scopeTerms(positiveFacts(text))]) : recall(terms,limit)};
+  return {raw,scope,text,hub,layout,shape,recall:scope?.arm ? scopeRecall(scope,baseline.expandCards,limit) : baseline.expandCards ? recall(terms.map(t=>positiveFacts(String(t))),limit,true,[...(scope?.groups??[]).flatMap(g=>g.keywords),...scopeTerms(positiveFacts(text))]) : recall(terms,limit)};
 }
 
 // 详情按需复算。模型仍只收到每层的前 8 张示例，不扩大任务包。
@@ -386,9 +468,72 @@ export function recallForDisplay(baseline) {
   return recallContext(baseline,Infinity).recall;
 }
 
-export function decide(baseline) {
+// Distinguish design work from maintenance, examples and drafting. Users
+// can still retrieve those references by searching explicitly.
+const specificUses=[/故障|检修|维修|诊断|失效分布/,/实例|算例|案例|示例/,/画法|制图|标注/,/订货|型号表|外形尺寸/];
+function reviewRank(c,term,text){
+  if(specificUses.some(re=>re.test(c.title)&&!re.test(text)))return -1;
+  const subject=c.topic===term||c.domain===term;
+  if(term.length<3&&!subject)return -1;
+  const key=searchKey(term),title=titles.get(c.id);
+  const intent=specificUses.some(re=>re.test(text)&&re.test(c.title))||
+    /选型|选择|选用/.test(text)&&/选择|选用|选型|总则|适用|筛选/.test(c.title)||
+    /计算|校核|验算/.test(text)&&/计算|校核|验算|判据/.test(c.title);
+  const front=title.startsWith(key),family=subject||c.topic?.includes(term)||c.domain?.includes(term);
+  if(!family&&(!title.split(/[(:【]/)[0].includes(key)||!c.keywords.includes(term)||!front&&!intent))return -1;
+  return (subject?8:family?3:0)+(intent?4:0)+(front?2:0)+(c.layer==='按需设计'?1:0)+
+    (/选择|选用|选型|总则|分类|流程|筛选|适用|判据/.test(c.title)?2:0)-
+    (/系列|[A-Z0-9]{2,}\s*型/.test(c.title)?4:0);
+}
+
+// Prefer a shared introductory method over an arbitrary product series.
+// Check at most two explicit upstream hops. Conditional links do not count.
+function commonMethod(rows,db,eligible){
+  const counts=new Map();
+  for(const row of rows){
+    const seen=new Set();
+    function visit(card,depth){
+      if(!depth)return;
+      for(const id of card.up??[]){
+        const parent=db.cards.get(id);
+        if(!eligible(id)||parent.topic!==row.topic||parent.post!==row.post||seen.has(id))continue;
+        seen.add(id);
+        if(/选择总则|选用原则|选型流程|选型总|选型入口|选型主流程|分类与选择|选用边界/.test(parent.title))
+          counts.set(id,(counts.get(id)??0)+1);
+        visit(parent,depth-1);
+      }
+    }
+    visit(row,2);
+  }
+  return [...counts].filter(([,n])=>n>=2).sort((a,b)=>b[1]-a[1])[0]?.[0];
+}
+
+// Reuse title matches from the project query, independent of the display
+// page. A narrow component must still be discoverable behind a broad one.
+function reviewTopics(text,plan,db){
+  const eligible=cardEligibility(plan,db,canInspect);
+  const known=new Set(plan.selected.map(c=>c.id));
+  const terms=expandTerms([text],db).filter(t=>dictionary.has(t)&&t.length<=16&&
+    !/^(?:校核|分析|选型|检查|安装|适用|工作|要求|一台|建造|测试|正常|范围|调整|位置|必要|转动|空载|选定|确定|合理|设计|考虑|包含|负责|整体|必须|生产|主要|控制|驱动|性能|安全|用途|精度|传动)$/.test(t));
+  const topics=[];
+  for(const term of terms){
+    if(topics.length>=10)break;
+    if(terms.some(t=>t!==term&&t.includes(term))||specificUses.some(re=>re.test(term)))continue;
+    const rows=termMatches(db,term,true).filter(([c,weight])=>weight===5&&eligible(c.id)).map(([c])=>c);
+    if(!rows.length||rows.some(c=>known.has(c.id)))continue;
+    const ranked=rows.map(c=>({id:c.id,score:reviewRank(c,term,text)}))
+      .filter(c=>c.score>=0).sort((a,b)=>b.score-a.score);
+    const entry=rows.length>=2&&term.length>=3&&!specificUses.some(re=>re.test(text))&&commonMethod(rows,db,eligible);
+    const ids=ranked.map(c=>c.id);
+    if(entry&&!known.has(entry)&&!ids.includes(entry))ids.unshift(entry);
+    if(ids.length)topics.push({goal:term,candidateIds:ids.slice(0,2),priority:0});
+  }
+  return topics;
+}
+
+export function decide(baseline,limit=8) {
   const db=catalog();
-  const {raw,scope,text,hub,layout,shape,recall}=recallContext(baseline);
+  const {raw,scope,text,hub,layout,shape,recall}=recallContext(baseline,limit);
   const plan={recall,selected:[],excluded:[],pending:[],alternatives:[],questions:[],relations:[]};
   const expand=baseline.expandCards && db.format==='reclassified';
   const facts=[raw,...Object.values(baseline.inputs).filter(r=>r.source?.messageId && r.unit==='text').map(r=>r.value)].join('，');
@@ -396,7 +541,8 @@ export function decide(baseline) {
   if(expand) {
     plan.expanded=true;
     plan.requiredReview=[];
-    plan.negativeTerms=[...new Set([...facts.matchAll(/(?:不用|不使用|禁止|禁用|不采用|不需要|不要|排除|无需)(?:使用|采用)?([一-龥A-Za-z0-9-]{2,20})/g)].map(m=>m[1]))];
+    plan.negativeTerms=[...new Set([...facts.matchAll(/(?:不用|不使用|禁止|禁用|不采用|不需要|不要|排除|无需)(?:使用|采用)?([一-龥A-Za-z0-9、-]{2,48})/g)]
+      .flatMap(m=>[m[1],...m[1].split(/和|或|以及|、|与/)]).filter(t=>t.length>=2))];
   }
   const excluded=(id,why)=>plan.excluded.push({id,why});
   const pending=(id,why)=>plan.pending.push({id,why});
@@ -405,6 +551,10 @@ export function decide(baseline) {
     requireCard(!db.paused.has(id) && !db.cycles.has(id) && !db.unresolved.has(id) &&
       card?.use!=='仅参考','CARD_SELECTION_REVIEW_REQUIRED: '+id);
     const source=fullCard(id,expand);
+    if(expand){
+      const guide=cardInputGuide(card,source.body);
+      if(guide)(plan.inputGuide??={})[id]=guide;
+    }
     plan.selected.push({id,title:card.title,why,layer:card.layer,sha256:source.sha256,location:source.location,
       exclusionCheck:card.exclude.startsWith('未拆出') ? '核对整卡正文，无独立排除栏' : card.exclude});
   };
@@ -804,24 +954,19 @@ export function decide(baseline) {
         专业性:plan.specialtyChecks,组合合理性:plan.relations.filter(r=>upstream.has(r.target))
       };
     }
-    // Keep the rule-selected set authoritative, then calculate a deterministic
-    // optional recommendation. Human screening and cardReview remain gates.
-    const optimizationCandidates=[...plan.selected,...plan.alternatives].map(card=>{
-      const row=db.cards.get(card.id);
-      return {...card,coverage:[card.title,...(row?.keywords??[]).slice(0,24)],
-        quality:card.layer==='按需设计'?1.1:1,evidence:canInspect(card.id)?1:0.5,
-        cost:card.layer==='按需设计'?1.2:1};
-    });
-    const mandatory=plan.selected.map(c=>c.id);
-    plan.selectionOptimization=optimizeCardSelection({
-      candidates:optimizationCandidates,requiredIds:mandatory,
-      goals:[...(plan.requiredChecks??[]),...(plan.specialtyChecks??[]).map(x=>x.subject),...(plan.reviewTopics??[])],
-      maxCards:mandatory.length+plan.alternatives.length
-    });
-    plan.selectionOptimization.optionalRecommendations=plan.selectionOptimization.selected.filter(id=>!mandatory.includes(id));
+    // Keep original input text, but don't ask for inaccessible or excluded sources.
+    if(plan.inputGuide){
+      const eligible=cardEligibility(plan,db,canInspect);
+      for(const guide of Object.values(plan.inputGuide)){
+        if(guide.references)guide.references=guide.references.filter(eligible);
+      }
+    }
+    plan.selectionOptimization=planEngineeringCoverage(baseline,plan,db,canInspect,reviewTopics(positive,plan,db));
     const special=plan.selected.filter(c=>c.layer==='按需设计');
-    plan.coverage={status:!special.length?'尚无按需设计卡':plan.specialtySearchRequired?'仅部分覆盖，须专项复核':'初选待复核',
-      needsReview:plan.specialtySearchRequired||!special.length,designCards:special.length};
+    const gaps=plan.selectionOptimization.uncovered.length;
+    plan.coverage={status:!special.length?'尚无按需设计卡':plan.specialtySearchRequired?'仅部分覆盖，须专项复核':
+      gaps?'初选存在未匹配的工程要求':'初选待复核',
+      needsReview:!plan.selectionOptimization.complete||!special.length,designCards:special.length};
   }
   return plan;
 }

@@ -4,7 +4,7 @@
     "description": "DSH 工程模式 UI：子代理三栏工作区（主对话 + 频道列表 + 实时工作区），仅在 engineering 预设下生效，可在设置中关闭。"
   },
   "settings": {
-    "catalogNav": "工程模型插件",
+    "catalogNav": "工程模式专属插件页",
     "connectionGroup": "连接区",
     "connectionHint": "连接外部设计工具，状态会自动刷新。",
     "languageGroup": "界面与语言",

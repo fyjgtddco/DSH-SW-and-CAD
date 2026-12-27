@@ -37,6 +37,19 @@ test('BUG-2 ①：step=context_asked 必须算"在等用户"（workflow 从不�
     '证据里要点名 step，便于事后核对：' + JSON.stringify(r.evidence));
 });
 
+test('直达 1.1 的 context_asked 只认当前任务和根会话中的实际待答问题', () => {
+  const workflowState = { step: 'context_asked', analysis_entry: 'direct', task_id: 'task', seven_stage_root_session_id: 'root' };
+  const state = { schema: 'dsh-expert-cards@1', root: 'root', taskId: 'task', phase: 'startup_review',
+    question: { items: [{ question: '末端负载是多少？' }] } };
+  const waiting = analysisState => collectWaitingEvidence({ workflowState, analysisState }).waiting;
+  assert.equal(waiting(null), false);
+  assert.equal(waiting({ ...state, question: { items: [] } }), false);
+  assert.equal(waiting({ ...state, root: 'other' }), false);
+  assert.equal(waiting({ ...state, taskId: 'previous' }), false);
+  assert.equal(waiting({ ...state, phase: 'approved' }), false);
+  assert.equal(waiting(state), true);
+});
+
 test('BUG-2 ①b：step=depth_asked 同样算在等', () => {
   const r = collectWaitingEvidence({ workflowState: { step: 'depth_asked' } });
   assert.equal(r.waiting, true);

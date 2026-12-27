@@ -41,6 +41,9 @@ export function resolveCardPackageDir() {
       path.join(dir, CARD_PACKAGE_NAME),
       path.join(dir, 'dsh-engineering-ui', CARD_PACKAGE_NAME),
       path.join(dir, 'plugins', 'dsh-engineering-ui', CARD_PACKAGE_NAME),
+      // 桌面 profile 的独立分析插件和组合包共享同一次弹窗下载。
+      ...(path.basename(dir)==='node_modules'
+        ? [path.join(dir,'dsh-sw-and-cad','engineering','plugins','dsh-engineering-ui',CARD_PACKAGE_NAME)] : []),
     ];
     for (const cand of direct) if (isCardPackage(cand)) return cand;
     try {

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""mode2_flow —— 模式二（大型复杂器械装配）的【代码级强制契约】（专家卡引擎版）
+"""mode2_flow —— 模式二（AI自主设计机械任务）的【代码级强制契约】（专家卡引擎版）
 
 ═══════════════════════════════════════════════════════════════════════════
 本模块存在的唯一理由
@@ -165,11 +165,8 @@ def plan_path(work_dir=None):
 
 
 def _atomic_write_json(path, data):
-    """原子写：先写临时文件再 os.replace，避免并发读到半个 JSON。"""
-    tmp = path + ".tmp.%d" % os.getpid()
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    from _store import atomic_write_json
+    atomic_write_json(path, data)
 
 
 def _fresh_plan():
@@ -734,7 +731,7 @@ def room_types_report(work_dir=None):
             "note": ("三处 room_type 必须一致：不一致会让 defense_gate 用旧类型"
                      "判 require_physics（drivetrain/sensor 直接被豁免校核）。")}
 
-def get_subagent_plan(work_dir=None):
+def get_subagent_plan(work_dir=None, *, with_status=True):
     """读回子代理编制，并附带**专家卡凭证的新鲜度**（只读，不改变 ok 语义）。
 
     ── 为什么编制还要带新鲜度 ────────────────────────────────────────
@@ -754,6 +751,8 @@ def get_subagent_plan(work_dir=None):
                           "mode2_flow.py register-design 登记工程分析房间草案，"
                           "禁止使用固定房间表。")}
     out = {"ok": True, **sp}
+    if not with_status:  # select 和 room-start 随后会核对一次完整凭证。
+        return out
     try:
         cur = recheck_design(work_dir)
         if not cur.get("ok"):
@@ -807,51 +806,23 @@ def _pulse_alive():
         return None
 
 def autonomy_mode(work_dir=None):
-    """读本轮"搭建方式" A/B/C（A=完全自主，无需问；B/C=需要问）。
-
-    用户要求（原文）：「先删除对应的错误文件（如果没有选择自主
-      干完话，即总计子代理之后还能问的话，应该先调用 DSH 内部的提问用户，
-      先问再删，但是假设选择了『A = 完全自主搭建』那就不用问，直接删即可）」。
-
-    来源：workflow_state.json 的 user_choice（select 当场写入，是权威）。
-    读不到 → 返回 None（调用方必须按"需要问"处理，绝不默认自主）。
-    """
-    try:
-        import _store as _st
-        p = _st.state_path("workflow_state.json")
-        if not os.path.isfile(p):
-            return None
-        with open(p, "r", encoding="utf-8-sig") as f:
-            j = json.load(f) or {}
-        c = str(j.get("user_choice") or "").strip().upper()
-        if c in ("A", "B", "C"):
-            return c
-    except Exception:
+    """只承认旧任务中真实登记过的自主等级。"""
+    state = _workflow_state()
+    if state.get("analysis_entry") == "direct":
         return None
-    return None
+    choice = str(state.get("user_choice") or "").strip().upper()
+    return choice if choice in ("A", "B", "C") else None
+
 
 def can_delete_without_asking(work_dir=None):
-    """能不能【不问就删】失败件：只有 A（完全自主）可以。
-
-    Returns: {ok, mode, may_delete_silently, must_ask, reason}
-      · mode = None  → 读不到选择 → must_ask=True（保守，绝不擅自删）
-      · mode = "A"   → may_delete_silently=True
-      · mode = "B"/"C" → must_ask=True
-    """
+    """新任务未授予静默删除权限。"""
     mode = autonomy_mode(work_dir)
-    if mode == "A":
-        return {"ok": True, "mode": mode, "may_delete_silently": True,
-                "must_ask": False,
-                "reason": "本轮搭建方式为 A（完全自主搭建）—— 可直接删除失败件，无需询问。"}
-    if mode in ("B", "C"):
-        return {"ok": True, "mode": mode, "may_delete_silently": False,
-                "must_ask": True,
-                "reason": ("本轮搭建方式为 %s（非完全自主）—— 必须先向用户提问确认，"
-                           "得到答复后再删，不得擅自删除。" % mode)}
-    return {"ok": False, "mode": None, "may_delete_silently": False,
-            "must_ask": True,
-            "reason": ("读不到本轮搭建方式（user_choice）—— 按【需要问】处理："
-                       "先用 ask_user.py / ask_user_question 询问，确认后再删。")}
+    authorized = mode == "A"
+    return {"ok": mode is not None or _workflow_state().get("analysis_entry") == "direct",
+            "mode": mode, "may_delete_silently": authorized, "must_ask": not authorized,
+            "reason": ("旧任务已有完全自主授权，可删除失败件。" if authorized else
+                       "未授权静默删除，须先向用户确认具体的失败件。")}
+
 
 def _room_rebuild_flags():
     """读 mode_state，找出"被 room-fail / restart 过、正在重做"的房间。
@@ -1151,7 +1122,7 @@ def _guard_engine():
         return {"ok": False,
                 "gate": "WORKFLOW_STATE_UNAVAILABLE",
                 "error": "读不到权威目录里的 workflow_state.json —— 无法确认分析引擎。",
-                "how": ["先跑 python \"<根>\\tools\\workflow_gate.py\" init \"<任务>\""]}
+                "how": [f"先跑 python \"{BASE_DIR}{os.sep}workflow_gate.py\" init \"<任务>\""]}
     if eng != ANALYSIS_ENGINE:
         return {"ok": False,
                 "gate": "ANALYSIS_ENGINE_MISMATCH",
@@ -1194,6 +1165,31 @@ def _read_design_for_task(work_dir=None, include_records=False):
     except Exception as e:
         return {"ok": False, "gate": "EXPERT_GATE_ERROR",
                 "error": "read_design 调用失败：%r" % (e,)}
+
+
+def parallel_room_limit():
+    """与界面 mem-guard.js 的 maxActiveSubagents 读取同一配置。"""
+    try:
+        with open(os.path.join(_state_dir(), "mem_guard.json"), encoding="utf-8-sig") as f:
+            setting = json.load(f).get("max_subagents")
+    except (OSError, ValueError, AttributeError):
+        setting = None
+    for raw in (setting, os.environ.get("DSH_ENG_MAX_SUBAGENTS")):
+        try:
+            n = int(float(str(raw)))
+        except (ValueError, OverflowError):
+            continue
+        if n > 0:
+            return min(12, n)
+    return 3
+
+
+def room_dependencies(rooms):
+    """总装等全部零件完工，出图等总装。其他依赖沿用签核编制。"""
+    parts = {r["name"] for r in rooms if r["type"] not in ("assembly", "drafting")}
+    assembly = {r["name"] for r in rooms if r["type"] == "assembly"}
+    implicit = {"assembly": parts, "drafting": assembly}
+    return {r["name"]: set(r.get("depends_on") or []) | implicit.get(r["type"], set()) for r in rooms}
 
 
 def _normalize_rooms_from_design(rooms, rationale):
@@ -1294,6 +1290,12 @@ def _normalize_rooms_from_design(rooms, rationale):
             return {"ok": False,
                     "error": ("房间【%s】依赖了不存在的房间: %s"
                               % (r["name"], "、".join(_bad)))}
+    from graphlib import CycleError, TopologicalSorter
+    try:
+        TopologicalSorter(room_dependencies(norm)).prepare()
+    except CycleError as exc:
+        return {"ok": False, "gate": "ROOM_DEPENDENCY_CYCLE",
+                "error": "房间依赖成环，无法派工：" + " → ".join(exc.args[1])}
     return {"ok": True, "rooms": norm, "auto_added_final_rooms": (_auto_added or None)}
 
 
@@ -1487,9 +1489,11 @@ def question_report(work_dir=None, final=False):
             if os.path.exists(_p):
                 with open(_p, "r", encoding="utf-8-sig") as _f:
                     st = json.load(_f) or {}
-                _q = (st.get("question") or {}).get("items") or []
-                out["asked"] = len(st.get("results") or {})
-                out["open_question"] = _q[0]["id"] if _q else None
+                from expert_stage_gate import progress_snapshot
+                if st.get("taskId") != tid or st.get("root") != wf.get("seven_stage_root_session_id"):
+                    raise ValueError("EXPERT_STATE_IDENTITY")
+                out.update(progress_snapshot(st))
+                out["asked"] = out["steps_done"]
                 out["phase"] = st.get("phase")
                 out["revision"] = st.get("baselineVersion")
     except Exception as e:
@@ -1801,6 +1805,7 @@ ooms.json"，
         r = {"ok": True,
              "engine": ANALYSIS_ENGINE,
              "registered": _pl.get("seven_stage"),
+             "seven_progress": question_report(wd),
              "current": {k: _cur.get(k) for k in
                          ("ok", "ticket", "revision", "analyst_session_id", "error")},
              "plan_file": plan_path(wd)}

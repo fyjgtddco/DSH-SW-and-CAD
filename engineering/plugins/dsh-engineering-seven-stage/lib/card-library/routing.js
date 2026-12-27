@@ -1,4 +1,5 @@
 import {catalog, canInspect, recall, connections, fullCard, requireCard as check} from './catalog.js';
+import {cardEligibility} from './engineering-coverage.js';
 
 const text=v=>typeof v==='string' && !!v.trim();
 const unique=rows=>new Set(rows).size===rows.length;
@@ -49,10 +50,11 @@ export function browseCards(plan,action,data,active){
     const {terms,page=1}=data;
     check(Array.isArray(terms)&&terms.length>0&&terms.length<=12&&terms.every(t=>text(t)&&t.trim().length>=2&&t.length<=80)
       && Number.isSafeInteger(page)&&page>=1&&page<=1000,'CARD_SEARCH_TERMS_REQUIRED');
-    const groups=recall(terms,Infinity,true).map(g=>({layer:g.layer,count:g.count,
+    const db=catalog(),eligible=cardEligibility(plan,db,canInspect);
+    const groups=recall(terms,Infinity,true,[],plan).map(g=>({layer:g.layer,count:g.count,
       cards:g.examples.slice((page-1)*8,page*8).map(({id,title,reason})=>{
-        const c=catalog().cards.get(id);
-        return {id,title,reason,readable:canInspect(id),trigger:c.trigger.slice(0,110),exclude:c.exclude.slice(0,100)};
+        const c=db.cards.get(id),readable=eligible(id);
+        return {id,title,reason:readable?reason:'本项目未放行，核对排除项、互斥路线及原卡状态',readable,trigger:c.trigger.slice(0,110),exclude:c.exclude.slice(0,100)};
       })}));
     active.searchTerms=[...new Set([...(active.searchTerms??[]),...terms])].slice(-48);
     return {ok:true,groups,page};
@@ -97,12 +99,15 @@ function additions(plan,submission,problems,selected,active,baseline,retained){
   // 逐张补卡收集全部不合格原因：旧实现 check 遇第一条就抛，总控每轮只看到一张卡、改一张又卡下一张；
   //   现在把本次提交所有补卡的问题一次性汇总进 hint，让总控一轮改完，避免反复往返死锁。
   const rejected=[];
+  const db=catalog(),eligible=cardEligibility(plan,db,canInspect);
   for(const task of problems){
     const id=task.id;
     if(!canInspect(id)||selected.some(c=>c.id===id))continue;
-    const c=catalog().cards.get(id);
-    if(!(task.role==='design' && ![...plan.pending,...plan.excluded,...plan.alternatives].some(r=>r.id===id))){
-      rejected.push({id,code:'CARD_NOT_AUTHORIZED: '+id,reasons:[id+' 不在可补卡范围（须为 design 题且不属于待定/已排除/备选卡）']});
+    const c=db.cards.get(id);
+    if(task.role!=='design'||!eligible(id)){
+      if(c&&plan.negativeTerms?.some(word=>word&&(id===word||c.title.includes(word))))
+        rejected.push({id,code:'CARD_EXCLUDED_BY_SCOPE: '+id,reasons:[id+' 被项目范围排除词命中，不能补选']});
+      else rejected.push({id,code:'CARD_NOT_AUTHORIZED: '+id,reasons:[id+' 不在可补卡范围（须为 design 题，且不属于待定、已排除、备选、暂停、仅参考或前置未决卡）']});
       continue;
     }
     const prior=retained?.find(r=>r.id===id);
@@ -110,10 +115,6 @@ function additions(plan,submission,problems,selected,active,baseline,retained){
     const digest=active?.cardReads?.[id] ?? prior?.sha256;
     if(!(digest && proof)){
       rejected.push({id,code:'CARD_READ_REQUIRED: '+id+'，先 read_cards 再填写题内 cardReview',reasons:[id+' 尚未 read_cards 取得回执或题内缺少 cardReview']});
-      continue;
-    }
-    if(plan.negativeTerms.some(word=>id===word||c.title.includes(word))){
-      rejected.push({id,code:'CARD_EXCLUDED_BY_SCOPE: '+id,reasons:[id+' 被项目范围排除词命中，不能补选']});
       continue;
     }
     const source=fullCard(id,true);

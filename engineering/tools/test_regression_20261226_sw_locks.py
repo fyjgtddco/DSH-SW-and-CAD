@@ -6,6 +6,7 @@
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -34,7 +35,8 @@ def main():
         lock1 = os.path.join(d, "job", "parts", "~$DSH_大臂.SLDPRT")
         lock2 = os.path.join(d, "job", "~$DSH_总装.SLDASM")
         normal = os.path.join(d, "job", "parts", "DSH_大臂.SLDPRT")
-        for p in (lock1, lock2, normal):
+        office = os.path.join(d, "~$报价.docx")
+        for p in (lock1, lock2, normal, office):
             with open(p, "w", encoding="utf-8") as f:
                 f.write("x")
 
@@ -45,6 +47,27 @@ def main():
         check("正常文件不被计入", not any("DSH_大臂.SLDPRT" == os.path.basename(x) for x in (r.get("files") or [])))
         check("只提示不删除：锁文件仍存在", os.path.exists(lock1) and os.path.exists(lock2))
         check("正常文件未被删除", os.path.exists(normal))
+        current_dir = os.path.join(d, "new")
+        os.makedirs(current_dir)
+        other = wg._init_sw_lock_report(d, current_dir)
+        check("其他任务的锁不触发本轮占用或全局隔离", other["sw_task_lock_files"]["count"] == 0 and
+              other["sw_lock_files"]["count"] == 2 and "可继续" in other["sw_locks_note"] and not other["sw_locks_apply"])
+        mixed = wg._init_sw_lock_report(d, os.path.join(d, "job", "parts"))
+        check("同时存在两类锁时只提示本目录，保留全局只读预览", mixed["sw_task_lock_files"]["count"] == 1 and
+              mixed["sw_locks_preview"] and not mixed["sw_locks_apply"])
+        with patch.object(wg, "_default_delivery_root", return_value=d), patch.object(wg, "_require_root_session", return_value=None):
+            preview = wg.cmd_clean_sw_locks()
+            check("默认只预览，排除 Office 锁", preview["dry_run"] and preview["count"] == 2 and os.path.isfile(lock1))
+            with patch("subprocess.check_output", return_value=b'"SLDWORKS.exe","42"'):
+                check("进程仍在时拒绝", wg.cmd_clean_sw_locks(True).get("gate") == "SW_RUNNING_OR_UNKNOWN")
+            with patch("subprocess.check_output", side_effect=OSError("probe failed")):
+                check("探测失败时拒绝", not wg.cmd_clean_sw_locks(True)["ok"] and os.path.isfile(lock2))
+            with patch("subprocess.check_output", return_value=b'"system","4"'):
+                moved = wg.cmd_clean_sw_locks(True)
+            check("隔离可逆且不再重复扫描", moved["ok"] and len(moved["moved"]) == 2 and not wg.cmd_clean_sw_locks()["count"], moved)
+            for entry in moved["moved"]:
+                os.rename(os.path.join(d, entry["to"]), os.path.join(d, entry["from"]))
+            check("原锁可恢复，其他文件未动", all(os.path.isfile(p) for p in (lock1, lock2, normal, office)))
 
         # 干净目录 → count=0
         clean = os.path.join(d, "clean")

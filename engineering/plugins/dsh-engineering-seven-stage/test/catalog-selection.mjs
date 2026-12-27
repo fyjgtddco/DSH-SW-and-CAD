@@ -39,7 +39,7 @@ assert(!scopePlan(input('上运输送机防逆转，不允许回退')).questions
 assert(!select('冻干装置，不用气缸和真空吸盘，多孔工件搬运').has('V4-W12-006'));
 assert(decide(input('新型搅拌机')).specialtySearchRequired);
 import {bindPlan,browseCards} from '../lib/card-library/routing.js';
-import {recallForDisplay} from '../lib/card-library/catalog.js';
+import {recallForDisplay,recall,canInspect} from '../lib/card-library/catalog.js';
 const sample=input('海上吊装设施');
 const plan=decide(sample), active={identity:{cardId:'route'},role:'planner'};
 const problems=plan.selected.map(({id})=>({id,role:'design',dependencies:plan.relations.filter(r=>r.owner===id).map(r=>({cardId:r.target}))}));
@@ -98,4 +98,58 @@ for(const [text,key,id] of [['房间空调设备','scopeThermal','V5-A03-008'],[
   s.inputs[key]={unit:'text',value:q.options[0],source:{messageId:'sim2'}};
   assert(decide(s).selected.some(c=>c.id===id),text);
 }
+// Mixed searches must not let a large family monopolise the first page.
+const suites=[['弹簧','带传动','链传动','制动器'],['液压缸','溢流阀','液压泵','蓄能器'],
+  ['密封圈','液压缸','滚动轴承','滚珠丝杠'],['螺栓组','平键','花键','联轴器'],
+  ['工作空间','减速器选型','行程开关','刚度','正运动学']];
+const need=(terms,limit=8)=>recall(terms,limit,true).find(g=>g.layer==='按需设计').examples;
+for(const terms of suites){
+  const page=need(terms),all=need(terms,Infinity);
+  assert.deepEqual(page,all.slice(0,8));
+  assert.equal(new Set(all.map(c=>c.id)).size,all.length);
+  for(const term of terms)assert.ok(page.some(c=>canInspect(c.id)&&c.title.includes(term)),term);
+}
+assert.equal(need(['液压泵','V5-C01-010'])[0].id,'V5-C01-010');
+assert.equal(need(['Ｄ－Ｈ参数'])[0].id,'V5-C01-010');
+const mix=suites[0],queryPlan={expanded:true,selected:[],excluded:[],pending:[],alternatives:[]};
+const lookup=(page=1,terms=mix)=>browseCards(queryPlan,'search_cards',{terms,page},active)
+  .groups.find(g=>g.layer==='按需设计').cards;
+const first=lookup(),next=lookup(2);
+assert.ok(next.length&&next.every(c=>!first.some(x=>x.id===c.id)));
+queryPlan.excluded=[first[0]];queryPlan.pending=[first[1]];queryPlan.alternatives=[first[2]];
+queryPlan.negativeTerms=['制动器'];
+const filtered=lookup();
+assert.ok(filtered.every(c=>!first.slice(0,3).some(b=>b.id===c.id)&&!c.title.includes('制动器')));
+const exact=lookup(1,[first[0].id])[0];
+assert.equal(exact.id,first[0].id);assert.equal(exact.readable,false);
+for(const [term,pair] of [['过盈配合',/过盈.*配合/],['螺栓预紧',/螺栓.*预紧/],['齿轮润滑',/齿轮.*润滑/]]){
+  const found=lookup(1,[term]);
+  assert.ok(found.some(c=>c.readable&&pair.test(c.title)),term);
+}
+assert.ok(lookup(1,['过盈配合']).some(c=>/分段/.test(c.reason)));
+assert.ok(!lookup(1,['过盈配合']).some(c=>!c.readable));
+const fluid=decide(input('液压缸、溢流阀、蓄能器及密封圈选型'));
+const candidates=fluid.selectionOptimization.readingHints;
+assert.ok(candidates.length>0&&candidates.length<=4);
+const topics=candidates.flatMap(c=>c.for);
+for(const term of ['液压缸','溢流阀','蓄能器','密封圈'])assert.ok(topics.includes(term),term);
+assert.ok(candidates.every(c=>!fluid.selected.some(r=>r.id===c.id)));
+assert.equal(fluid.selectionOptimization.complete,false);
+assert.match(candidates.find(c=>c.for.includes('溢流阀')).title,/分类|原则|总则/);
+const hintsFor=text=>decide(input(text)).selectionOptimization.readingHints.map(c=>c.title).join(' ');
+assert.match(hintsFor('溢流阀故障诊断'),/故障/);
+assert.match(hintsFor('带传动、链传动和制动器选型，校核弹簧'),/选择弹簧类型/);
+assert.doesNotMatch(hintsFor('立式液压升降台，禁止采用气缸'),/升降法|气缸|蜗杆/);
+assert.doesNotMatch(hintsFor('滚动轴承和齿轮箱，检查油封和润滑'),/风电/);
+assert.doesNotMatch(hintsFor('传动轴静强度校核，无冲击载荷，不考虑疲劳'),/冲击气缸|疲劳/);
+assert.doesNotMatch(hintsFor('汽轮机联轴器选型'),/汽轮机油/);
+const without=decide(input('液压缸和密封圈选型，不使用蓄能器和溢流阀'));
+assert.ok(!without.selectionOptimization.readingHints.some(c=>/蓄能器|溢流阀/.test(c.title)));
+const motion=decide(input('机械臂空载轨迹演示，空间定位并改变工具姿态'));
+assert.ok(motion.inputGuide['V5-C01-011'].inputs.includes('各轴行程'));
+assert.ok(!motion.inputGuide['V5-C01-013'].references.includes('V5-C01-012'),'公式编号不是输入卡');
+assert.ok(!motion.selectionOptimization.topics?.some(t=>['单个','轨迹'].includes(t.goal)));
+assert.ok(motion.selectionOptimization.readingHints.some(c=>c.id==='V5-C01-010'));
+assert.ok(!motion.selected.some(c=>c.id==='V5-C01-010'));
+assert.ok(!decide(input('并联机械臂空载轨迹演示')).selectionOptimization.readingHints.some(c=>c.id==='V5-C01-010'));
 console.log('catalog selection OK');

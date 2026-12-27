@@ -27,6 +27,65 @@ test('real live room binding yields deterministic context without touching SW', 
  assert.equal(c.room_id, 'room-' + crypto.createHash('sha256').update('结构件').digest('hex'));
  assert.equal(c.state_dir, fs.realpathSync(temp));
 });
+const root = { id: 'main', preset: 'engineering', session: { id: 'root-1' } };
+const directCtx = { agents: { get: id => id === root.id ? root : undefined, roots: () => [root] } };
+function directState(task_mode, workflow = {}, mode = {}) {
+ fs.writeFileSync(path.join(temp, 'workflow_state.json'), JSON.stringify({task_id:'task-1',task_mode,
+   step:'direct_modeling',seven_stage_root_session_id:'root-1',work_dir:temp,...workflow}));
+ fs.writeFileSync(path.join(temp, 'mode_state.json'), JSON.stringify({task_id:'task-1',mode:task_mode,...mode}));
+}
+test('only the live owner of an active same-mode direct task gets the main modeling room', () => {
+ const read=()=>mod.resolveWebotsContext(directCtx,root,options);
+ for (const mode of ['1','3']) {
+   directState(mode);
+   assert.deepEqual(read(), {task_id:'task-1',state_dir:fs.realpathSync(temp),room_label:'主会话建模',
+     room_id:'room-'+crypto.createHash('sha256').update('主会话建模').digest('hex')});
+ }
+ for (const args of [[1], ['2'], ['3',{step:'finished'}], ['1',{seven_stage_root_session_id:'other'}],
+   ['1',{}, {task_id:'old'}], ['3',{}, {mode:'1'}]]) {
+   directState(...args); assert.throws(read);
+ }
+ directState('1');
+ assert.throws(()=>mod.resolveWebotsContext({agents:{...directCtx.agents,roots:()=>[]}},root,options));
+});
+test('simulation switch and same-room FEA evidence gate execution, never ownership checks, reads or stops', () => {
+ for (const mode of ['1','2','3']) {
+   const direct=mode!=='2', caller=direct?root:agent, host=direct?directCtx:ctx;
+   const setup=enabled=>{
+     if (direct) return directState(mode,{simulation_enabled:enabled});
+     state();
+     fs.writeFileSync(path.join(temp,'workflow_state.json'), JSON.stringify({task_id:'task-1',
+       task_mode:'2',work_dir:temp,simulation_enabled:enabled}));
+   };
+   setup(false);
+   const {task_id,room_id}=mod.resolveWebotsContext(host,caller,options);
+   const guard=mod.webotsGuard(host,options);
+   const call=(name,owner={})=>guard({name:'mcp__webots__sim_'+name,arguments:{task_id,room_id,...owner},agent:caller});
+   const file=path.join(temp,'reports',room_id+'.simulation.json');
+   fs.mkdirSync(path.dirname(file),{recursive:true});
+   assert.match(call('launch'),/^SIMULATION_DISABLED/);
+   for (const enabled of [false,true]) {
+     setup(enabled);
+     for (const op of ['status','job','field','scene','devices','report','evidence','attribute','shutdown','cancel']) {
+       assert.equal(call(op),undefined);
+       assert.match(call(op,{task_id:'foreign'}),/CONTEXT/);
+     }
+   }
+   for (const op of ['launch','motor','step','convert','reset','screenshot','contacts','sensor']) assert.match(call(op),/^FEA_FIRST/);
+   const part_path=path.join(temp,'test.SLDPRT');
+   fs.writeFileSync(part_path,'part fixture');
+   const part_mtime_ns=Number(fs.statSync(part_path,{bigint:true}).mtimeNs);
+   for (const patch of [{task_id:'foreign'},{room_id:'foreign'},{webots_eligible:'true'},
+     {part_mtime_ns:0},{status:'FAIL'},{fatigue:'FAIL'},{}]) {
+     fs.writeFileSync(file,JSON.stringify({task_id,room_id,webots_eligible:true,part_path,part_mtime_ns,...patch}));
+     if (Object.keys(patch).length) assert.match(call('step'),/^FEA_FIRST/);
+     else assert.equal(call('step'),undefined);
+   }
+   setup(false); assert.match(call('step'),/^SIMULATION_DISABLED/);
+   fs.unlinkSync(file);
+   setup(undefined); assert.equal(call('step'),undefined);
+ }
+});
 test('context reads live task and rejects stale, duplicate, missing and forged identities', () => {
  state('task-2'); assert.equal(resolve().task_id, 'task-2');
  state('task-1', 'room-1', 'other'); assert.throws(resolve);

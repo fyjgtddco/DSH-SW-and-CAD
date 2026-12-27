@@ -86,7 +86,7 @@ import { MonitorBridge, CONFIG_NAME as SW_MONITOR_CONFIG_NAME } from './sw-monit
 //   保证"面板看到的"就是"宿主转发下来的"，中间没有第二套判定。
 //   再次收到 monitor.py 的 monitor_diagnostics 表后，宿主只负责补 task/epoch 转发。
 import { createMonitorLogHandler } from './run-log/monitor-log-route.mjs';
-import { readSessionWorkflow } from './run-log/workflow-execution.mjs';
+import { isDirectWorkflow, readSessionWorkflow } from './run-log/workflow-execution.mjs';
 // 【分析运行日志 · 宿主侧】GET /dsh-engineering-ui/run-log 与两块同源静态资源。
 //   会话谱系校验、专家卡状态文件定位都在这个模块里，
 //   lib/index.js 只负责把宿主原语（readSessionLog / listDescendants / findToolsDir）
@@ -849,7 +849,6 @@ export function apply(ctx) {
     }),
   });
   disposers.push(() => runControl.dispose());
-  disposers.push(ctx.on('user-questions/request', runControl.beforeQuestion, { global: true, prepend: true }));
   disposers.push(ctx.on('tools/pre-execute', async (execution, next) => {
     await runControl.waitAtBoundary(execution);
     return next();
@@ -1277,6 +1276,13 @@ export function apply(ctx) {
       const toolsDir = findToolsDir();
       const modeState = toolsDir ? readJsonSafe(path.join(toolsDir, 'mode_state.json')) : null;
       const workflowState = toolsDir ? readJsonSafe(path.join(toolsDir, 'workflow_state.json')) : null;
+      let analysisState = null;
+      if (workflowState?.analysis_entry === 'direct' &&
+          workflowState.seven_stage_root_session_id === (agent?.session?.id || agent?.id) &&
+          /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(workflowState.task_id ?? '')) {
+        const dir = sevenStageStateDir();
+        if (dir) analysisState = readJsonSafe(path.join(dir, workflowState.task_id + '.expert.json'));
+      }
       let unsettledJobs = 0;
       let jobsUnavailable = '';
       try {
@@ -1316,6 +1322,7 @@ export function apply(ctx) {
         toolsDir,
         modeState,
         workflowState,
+        analysisState,
         openQuestions: Math.max(countOpenQuestions(agent), hostAsks),
         unsettledJobs: Math.max(unsettledJobs, hostJobs),
       });
@@ -1483,6 +1490,11 @@ export function apply(ctx) {
         }
         // ② 门禁状态机：finished 是代码级终态
         const wf = readJsonSafe(path.join(toolsDir, 'workflow_state.json'));
+        // 直接任务由主会话按交付文件收尾，缺标注或接口时允许停下来提问。
+        if (isDirectWorkflow(wf) && wf.step === 'direct_modeling' &&
+            wf.seven_stage_root_session_id === chainSessionId(agent)) {
+          return { done: false, direct: true };
+        }
         // ── 【守卫修复·误拦】补全所有【非进行中】的门禁状态 ──────────────
         // 原实现只认 step === 'finished'。但 reset 后 step 为 'idle'
         //   （以及初始化前的 ''/undefined），这些同样是【没有进行中的任务】，
@@ -2683,7 +2695,7 @@ export function apply(ctx) {
 
       // ── 【Bug3 修复】完成信号检测：任务真做完了就放行，不再拉回来 ──────
       const fin = detectTaskFinished(agent);
-      if (fin.done) {
+      if (fin.done || fin.direct) {
         guardState.delete(agent.id);   // 清计数，下一轮重新开始
         return;                        // 放行，允许结束
       }
@@ -2794,16 +2806,6 @@ export function apply(ctx) {
   //   状态复述、工具重试提示都属于正常工作节奏下的重复，却被当作病态循环
   //   直接终止对话，表现为模型自己就断了。用户决定移除。
   // 若将来需要防死循环，应基于【回合数 / 无进展】而非文本重复度。
-
-
-  // ── 【已移除】系统提问账本（question_log.json）──────────────────────
-  // 原实现监听 tools/post-execute，把每次真实 ask_user_question 的题面/选项
-  //   写进 question_log.json，供门禁校验"题目是否问全"。
-  // 用户反馈该机制实用价值低、且反复造成流程卡顿（记录不全就被判定"没问"），
-  //   已连同消费方 choice_contract 的核对逻辑一并移除。
-  // 现在两个固定问题（搭建方式 A/B/C、并行策略 D/E）依然是代码固定题面，
-  //   但不再依赖任何账本文件 —— 门禁只检查 select 是否给出了合法选择。
-
 
 
   // ── 子代理树 ──────────────────────────────────────────────────────────────
@@ -2997,6 +2999,9 @@ export function apply(ctx) {
     });
   } catch (e) {
     swMonitorBridge = null;
+  }
+  if (swMonitorBridge && typeof ctx.tools?.register === 'function') {
+    disposers.push(ctx.tools.register(swMonitorBridge.directPartTool(ctx, isEngineeringScope, runControl)));
   }
 
   disposers.push(_registerRoute(guardRoute({
@@ -5321,7 +5326,8 @@ export function apply(ctx) {
     }
   }
 
-  // GET/POST：本机设置（交付目录、SW/CAD/python 路径）
+  // 分次点击多个开关会并发 POST。串行执行同一份 settings.json 的读改写。
+  let settingsWrite = Promise.resolve();
   disposers.push(_registerRoute(guardRoute({
     kind: 'exact',
     path: PREFIX + '/settings',
@@ -5335,16 +5341,23 @@ export function apply(ctx) {
       try { payload = JSON.parse(await readBody(req)); } catch {
         return send(res, 400, { ok: false, error: 'bad json' });
       }
-      const key = String((payload && payload.key) || '').trim();
-      const value = String((payload && payload.value) || '').trim();
-      // 白名单：只允许机器级路径设置，防止这条路由被用来改别的状态文件
+      const key = typeof payload?.key === 'string' ? payload.key.trim() : '';
       const ALLOWED = ['delivery_root', 'sw_exe', 'cad_exe', 'python_exe',
-                       'abaqus_exe', 'webots_exe'];
+                       'abaqus_exe', 'webots_exe', 'simulation_by_mode'];
       if (ALLOWED.indexOf(key) < 0) {
         return send(res, 400, { ok: false, error: '不允许的设置项: ' + key,
                                 allowed: ALLOWED });
       }
-      return send(res, 200, await runSettings(['set', key, value]));
+      const value = payload.value;
+      if (key === 'simulation_by_mode' && (!value || typeof value !== 'object' || Array.isArray(value)
+          || !Object.keys(value).length || Object.entries(value).some(([mode, enabled]) =>
+            !['1', '2', '3'].includes(mode) || typeof enabled !== 'boolean'))) {
+        return send(res, 400, { ok: false, error: '仿真设置需要模式 1、2 或 3 对应的布尔值。' });
+      }
+      const write = () => runSettings(key === 'simulation_by_mode'
+        ? ['set-simulation', JSON.stringify(value)] : ['set', key, String(value || '').trim()]);
+      settingsWrite = settingsWrite.then(write, write);
+      return send(res, 200, await settingsWrite);
     }
   })));
 

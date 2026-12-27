@@ -2874,9 +2874,9 @@ def _modeling_parts(room):
     return out
 
 
-def _room_types():
+def _room_types(state=None):
     """从 workflow_state.subagent_config.rooms 取 房间名 → 类型 映射。"""
-    st = _read_json(os.path.join(STATE_DIR, "workflow_state.json")) or {}
+    st = state if state is not None else _read_json(os.path.join(STATE_DIR, "workflow_state.json")) or {}
     cfg = st.get("subagent_config") or {}
     out = {}
     for row in (cfg.get("rooms") or []):
@@ -2966,7 +2966,8 @@ def check_room_defense(room, require_physics=None):
     Returns: {ok, room, blockers[], warnings[], details{}}
     """
     room = str(room)
-    rtypes = _room_types()
+    state = _read_json(os.path.join(STATE_DIR, "workflow_state.json")) or {}
+    rtypes = _room_types(state)
     rtype = rtypes.get(room, "")
     if require_physics is None:
         # ── 【Bug⑥ 修复】按【归一化后的类型】判定是否强制物理校核 ──────────
@@ -2977,6 +2978,9 @@ def check_room_defense(room, require_physics=None):
         #   纯出图/协调类（drafting/assembly/prime）豁免，其余含零件类型一律强制。
         require_physics = room_type_requires_physics(rtype)
 
+    # 关闭仿真只免交缺失的物理凭据。已生成的结果仍须核验，领域校核独立执行。
+    skip_fea = (require_physics and state.get("task_mode") == "2"
+                and state.get("simulation_enabled") is False and not physics_attest_read_path(room))
     details = {}
     blockers = []
     warnings = []
@@ -3014,6 +3018,12 @@ def check_room_defense(room, require_physics=None):
                     #   确实 os.path.isfile 命中】时才转本地验签；其余情况一律保留
                     #   宿主结论 —— 也就是 fail-closed 语义没有放松，验签仍由宿主
                     #   verify-gate 完成（本地判定不改任何签名强度）。
+                    host_physics = (_hj.get("details") or {}).get("physics") or {}
+                    if require_physics and not skip_fea and host_physics.get("skipped"):
+                        # 宿主未找到但本地存在时，沿用下方的本地验签路径。
+                        _hj["ok"] = False
+                        host_physics["failure"] = "missing"
+                        _hj["blockers"].append("【防线②物理】未做应核验的物理校核，请核对任务与凭据路径。")
                     _conv = _host_missing_but_local_has_credentials(room, _hj)
                     if not _conv.get("convert"):
                         # ══ 【A-21 修复】宿主判定【不覆盖】材料防线 ═══════════
@@ -3032,7 +3042,7 @@ def check_room_defense(room, require_physics=None):
                             "ok": bool(_hj.get("ok")),
                             "room": room,
                             "room_type": (rtypes.get(room, "") or None),
-                            "require_physics": bool(require_physics),
+                            "require_physics": bool(require_physics and not skip_fea),
                             "blockers": list(_hj.get("blockers") or []),
                             "warnings": list(_hj.get("warnings") or []),
                             "details": dict(_hj.get("details") or {}),
@@ -3171,7 +3181,9 @@ def check_room_defense(room, require_physics=None):
     details["material"] = {"part_count": len(parts), "results": mat_results}
 
     # ── ② 物理 ──
-    if require_physics:
+    if skip_fea:
+        details["physics"] = {"skipped": True, "status": "NOT_REQUIRED", "reason": "本任务关闭 FEA 和疲劳仿真"}
+    elif require_physics:
         ph = check_physics_attestation(room)
         details["physics"] = {k: v for k, v in ph.items() if k != "hint"}
         if not ph["ok"]:
@@ -3179,6 +3191,7 @@ def check_room_defense(room, require_physics=None):
             details["physics_hint"] = ph.get("hint")
         elif ph["level"] == "WARN":
             warnings.append("【防线②物理】" + "；".join(ph["reasons"]))
+    if require_physics:
         # ── ③ 领域 ──
         dm = check_domain_attestation(room)
         details["domain"] = {k: v for k, v in dm.items() if k != "hint"}
@@ -3198,7 +3211,7 @@ def check_room_defense(room, require_physics=None):
     # 让调用方一眼看出"本次是谁判的、为什么没用宿主判定"。
     _out_local = {
         "ok": not blockers, "room": room, "room_type": rtype or None,
-        "require_physics": bool(require_physics),
+        "require_physics": bool(require_physics and not skip_fea),
         "blockers": blockers, "warnings": warnings, "details": details,
         "judged_by": "local",
         "degraded": bool(_degrade_code),

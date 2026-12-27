@@ -89,6 +89,21 @@ function projection(view, at) {
     question:id(view.question?.id) ? {id:id(view.question.id)} : null};
 }
 
+export function hasPendingQuestion(state) {
+  return state.phase !== 'approved' && list(state.question?.items).length > 0;
+}
+
+// 并行结果在工作会话完成收尾前仍可能失效，流程页和运行日志都只统计已结算的卡。
+export function cardStatus(state, cardId) {
+  const slot = state.parallel?.tasks?.[cardId];
+  if (slot?.status === 'running' && slot.runtime?.stepLimit) return 'revisit';
+  if (slot?.status === 'running' && slot.active?.userStopped) return 'blocked';
+  if ((state.parallel?.support ?? state.deferredSupport)?.some(r => r.target === cardId)) return 'blocked';
+  if (['running', 'closing', 'staged'].includes(slot?.status) || state.pendingClose?.identity?.cardId === cardId)
+    return 'active';
+  return cardId && Object.hasOwn(obj(state.results), cardId) && state.results[cardId] ? 'complete' : 'pending';
+}
+
 // 旧任务保留原始四项身份。面板和日志仅投影显示编号。
 export function workflowStep(s){
   const a=s.active?.identity??s.pendingClose?.identity;
@@ -119,14 +134,16 @@ function projectState(s, spec, receipt) {
     return {role, id:id(j.id), step:stepId(j.step), kind:clean(j.kind, 40)};
   });
   const k = s.jobs?.knowledge, order = k?.searchOrder;
-  const step = workflowStep(s) ??
+  const finished = s.phase === 'approved';
+  const step = finished ? null : workflowStep(s) ??
     (specMatches ? stepId(steps[s.cursor]?.id) : null) ??
     jobs.find(job => job.step)?.step ?? (compatible ? receipt.step : null);
   const currentReceipt = compatible && receipt.step === step;
   const pending = order?.status === 'pending';
   const failed = ROLES.filter(role => s.failures?.[role] && s.failures[role].revision === s.revision);
   let waitingOn = null;
-  if (s.question) waitingOn = '等待真人答复';
+  if (hasPendingQuestion(s)) waitingOn = '等待真人答复';
+  else if (s.phase === 'paused') waitingOn = '已暂停，等待手动继续';
   else if (s.phase === 'evidence_wait') waitingOn = '等待关键证据';
   else if (pending) waitingOn = '主对话执行联网检索并回填';
   else if (jobs.length) waitingOn = jobs.map(j => LABELS[j.role]).join('、');
@@ -135,16 +152,16 @@ function projectState(s, spec, receipt) {
   else if (s.active?.worker) waitingOn = LABELS[s.active.role] ?? LABELS.worker;
   const cards = Array.isArray(s.cards) ? s.cards : null;
   return {taskId:s.taskId, phase:clean(s.phase, 48), step, done:cards
-    ? cards.filter(c => c?.id && c.id!==s.pendingClose?.identity?.cardId && Object.hasOwn(obj(s.results),c.id)).length
+    ? cards.filter(c => cardStatus(s, c?.id) === 'complete').length
     : Array.isArray(s.records) ? s.records.length : null,
     ...(s.rounds?{rounds:{used:s.rounds.used,limit:s.rounds.limit}}:{}),
     total:cards ? cards.length : specMatches ? steps.length : sameTask ? receipt.total : null, revision,
-    waitingOn:currentReceipt && receipt.waitingOn ? receipt.waitingOn : waitingOn,
+    waitingOn:finished ? null : currentReceipt && receipt.waitingOn ? receipt.waitingOn : waitingOn,
     waitReason:clean(s.waitReason ?? s.lastError), changedAt:currentReceipt ? receipt.changedAt : null,
     source:AUDIT_SOURCE, jobs, failures:failed,
     search:id(order?.id) ? {id:id(order.id), status:clean(order.status, 32),
       hitCount:integer(order.hitCount) ?? (Array.isArray(order.hits) ? order.hits.length : null)} : null,
-    question:id(s.question?.id) ? {id:id(s.question.id)} : null};
+    question:hasPendingQuestion(s) && id(s.question?.id) ? {id:id(s.question.id)} : null};
 }
 
 function readActivities(session, role, mode, add, onStatus) {
@@ -338,6 +355,10 @@ export function buildSnapshot({rootSessionId, sessions, state, steps, mode = 'hi
   if (authoritative) {
     // 专家卡侧车的 workers 是 { role: sessionId }：每张卡由一个执行子代理求解。
     for (const [role, sid] of Object.entries(state.workers ?? {})) if (id(sid)) roleOf.set(sid, role);
+    for (const slot of Object.values(state.parallel?.tasks ?? {})) {
+      if (id(slot?.worker) && !roleOf.has(slot.worker) && source.has(slot.worker))
+        roleOf.set(slot.worker, ROLES.includes(slot.role) && slot.role !== 'root' ? slot.role : 'worker');
+    }
     if (id(state.active?.worker) && !roleOf.has(state.active.worker)) roleOf.set(state.active.worker, 'worker');
   }
   for (const session of participants) {

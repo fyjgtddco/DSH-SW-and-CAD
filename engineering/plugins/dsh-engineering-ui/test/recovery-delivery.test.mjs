@@ -42,7 +42,14 @@ test('专家卡状态可显示及导出，保留本轮步骤与工具失败原�
       active:{role:'design',worker:'child',identity:{stepId:'2.2'}},cards:[{id:'x'},{id:'y'}],results:{x:{}}};
     const snap=buildSnapshot({rootSessionId:'r',sessions:[{header:{id:'r'},events}],state,includeAll:true});
     const w=snap.workflow;
-    assert.deepEqual([w.done,w.total,w.revision,w.step],[1,2,4,'2.2']);
+    assert.deepEqual([w.done,w.total,w.revision,w.phase],[1,2,4,phase]);
+    // 批准后，旧 active 仍可追溯，但不再显示正在进行的步骤或等待中的 Worker。
+    if (phase === 'approved') {
+      assert.equal(w.step,null);
+      assert.equal(w.waitingOn,null);
+    } else {
+      assert.equal(w.step,'2.2');
+    }
     const failed=snap.events.find(e=>e.failed);
     assert.equal(failed.errorCode,'WRONG_DSH_WORKFLOW_TASK');
     assert.equal(failed.action,'submit');

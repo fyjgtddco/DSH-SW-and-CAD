@@ -16,7 +16,7 @@ const kinds = {
 };
 // 专家卡的生命周期状态（与 expert-cards.js 的 phase 逐字对应）。
 const phases = {
-  startup_review: '等待开工审核', solving: '正在求解', closing: '正在保存分析记录',
+  startup_review: '等待开工审核', solving: '正在求解', closing: '正在保存分析记录', paused: '已暂停，等待手动继续',
   blocked: '等待补充工程条件', ready_for_review: '待复核', independent_review: '系统工程师正在独立复核',
   final_review: '等待人工审核', approved: '人工审核已通过', returned: '分析结果已退回', dispatch_failed: '派题失败',
 };

@@ -385,6 +385,7 @@ function renderDeep(node, out) {
   if (typeof node === 'string' || typeof node === 'number') { out.text += String(node) + ' '; return out; }
   if (Array.isArray(node)) { node.forEach(n => renderDeep(n, out)); return out; }
   if (typeof node !== 'object') return out;
+  if (out.nodes && typeof node.type === 'string') out.nodes.push(node);
   const p = node.props || {};
   if (typeof p.className === 'string') out.text += p.className + ' ';
   if (typeof p.title === 'string') out.text += p.title + ' ';
@@ -403,11 +404,11 @@ function renderDeep(node, out) {
   renderDeep(node.children, out);
   return out;
 }
-const settingsOut = { text: '' };
+const settingsOut = { text: '', nodes: [] };
 try { renderDeep(client.EngineeringSettingsSection({ close: () => {} }), settingsOut); }
 catch (e) { settingsOut.text = 'ERR:' + e.message; }
 const settingsHtml = settingsOut.text;
-// 【2026-12-19 迁移】设置页只剩：连接区 / 美化工程模式；
+// 设置页包含连接区、界面与语言、美化工程模式。
 //   「工程环境检查」栏目与「打开首次启动弹窗」按钮已按用户要求从设置页移除，
 //   环境自检改由首次启动弹窗第一页自动执行；「设计过程优化」「工程人设」
 //   已整体平移到「工程模型插件」页。
@@ -424,10 +425,18 @@ check('★ 渲染结果含新连接区文案（SOLIDWORKS / AutoCAD / Abaqus / W
   && settingsHtml.includes('Abaqus连接') && settingsHtml.includes('Webots连接'));
 check('★ 设置分区含开关文案',
   settingsHtml.includes('使用工程模式自带的子代理显示页'));
-check('★ 设置分区含子项行与右箭头',
-  settingsHtml.includes('eng-row') && settingsHtml.includes('eng-row-chev'));
-check('★ 「美化工程模式」下第 1 行为开关行（eng-row sw）',
-  settingsHtml.includes('eng-row sw'));
+const connectionButtons = settingsOut.nodes.filter(n => n.type === 'button' && n.props.className === 'eng-conn-btn');
+check('★ 连接区四个子项各有具名连接按钮',
+  ['SOLIDWORKS', 'AutoCAD', 'Abaqus', 'Webots'].every(label => connectionButtons.some(n =>
+    n.props['aria-label']?.includes(label) && typeof n.props.onClick === 'function')));
+const language = settingsOut.nodes.find(n => n.type === 'select' && n.props.className === 'eng-language-select');
+check('★ 语言控件可选择跟随宿主、中文与英语',
+  typeof language?.props.onChange === 'function' && language.children.map(n => n.props.value).join(',') === 'host,zh,en');
+const switches = settingsOut.nodes.filter(n => n.type === 'button' && n.props.role === 'switch');
+check('★ 美化工程模式保留子代理显示页和会话视图的独立开关',
+  settingsHtml.includes('eng-row sw') && ['子代理显示页', '会话视图'].every(label => switches.some(n =>
+    n.props['aria-label']?.includes(label) && ['true', 'false'].includes(n.props['aria-checked']) &&
+    typeof n.props.onClick === 'function')));
 check('★ EngGroup 支持 embedded（不再画第二层卡片标题）',
   src.includes('eng-grp-embedded') && src.includes('props.embedded === true'));
 check('★ 两个面板都接受 embedded 开关',

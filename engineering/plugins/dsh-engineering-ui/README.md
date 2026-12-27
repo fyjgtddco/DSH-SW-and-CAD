@@ -22,9 +22,21 @@ DSH「工程模式」配套 UI 插件。
 > ⚠️ 宿主半是**进程级**的。改完插件代码必须**完全退出并重开 DSH**，
 > 否则该端点返回 404，面板会提示「宿主还没加载这个端点」。
 
-### 任务暂停与全局停止
+### 工程启动与全局停止
 
-工程模式启动时，第一道 D/E 提问会先打开覆盖会话区的暂停面板。面板说明可以直接编辑。点「我已确认 / yes」后，原生提问会接着打开，再选择 D 或 E。测试触发用的题目 ID、标题和默认正文在 `lib/run-control.js` 的 `startupPause` 中配置。暂停只挂起触发它的会话。
+主对话按已有资料和交付目标选择工具，无需用户手动选模式。
+
+- **1 · 直接画图型任务**。收到 CAD 二维三视图后，执行 `workflow_gate.py init "<任务>" --mode 1`，按需在 AutoCAD 绘图或在 SolidWorks 建模，支持同时交付两者。
+- **2 · AI自主设计机械任务**。需要 AI 设计时，执行 `workflow_gate.py init "<任务>" --mode 2`（可省略 `--mode 2`），按 `next_tool` 进入工程分析 1.1。工况缺项、需求基线与终审仍通过宿主原生提问收取真实答复。
+- **3 · 完备方案下的直接建模任务**。结构、尺寸和所需装配关系明确时，执行 `workflow_gate.py init "<任务>" --mode 3`，直接用 SolidWorks 建模并验证。
+
+模式 1 和 3 初始化时只登记任务和交付目录、提供工具建议，跳过专家卡分析。主对话核验交付物后运行 `workflow_gate.py finish-direct`。
+
+在 **工程模式专属插件页 → 可更改的 → 流程安排设计** 中，三种任务的仿真开关依次默认为关、开、开。也可从 **引擎与工具链 → 流程安排设计** 打开同一页面。每个开关单独保存，当前任务不受影响。
+
+`GET /dsh-engineering-ui/settings` 返回顶层字段 `simulation_by_mode`，默认值为 `{"1":false,"2":true,"3":true}`。向同一路径 POST `{"key":"simulation_by_mode","value":{"1":true}}` 只更新模式 1。`init` 将该模式的值保存为任务的 `simulation_enabled`，后续修改从下个新任务生效。
+
+关闭时跳过 FEA、疲劳校核和 Webots，保留材料、几何和领域检查。开启时先做 FEA 和疲劳校核。仅当仍需补充运动或碰撞验证且本次 `simulation_result.webots_eligible=true` 时才允许 Webots 执行。强度或疲劳失败不能用 Webots 结果覆盖。主会话或建模小屋在查询、取消和安全停止时仍须通过任务归属检查。
 
 会话输入栏的权限按钮旁是「全局停止」。它作用于当前 DSH 宿主内的所有主会话和子代理树。
 
@@ -186,7 +198,5 @@ DSH 平台禁止子代理直接向用户提问（`userQuestions.ask()` 校验 `a
 - 【Bug-21】房间通知文件 `reports/<房间>.notify.json`；
 - 防线凭据的**签名**（`defense/sign`，私钥仅存于宿主内存，不落盘）。
 
-> 注：早期的 `question_log.json` 提问记账机制**已被移除**
-> （判定价值低且反复卡住流程）。现行契约只保留
-> `choice_contract` 提供的**固定两问题面**（A/B/C 搭建方式 + D/E 并行策略），
+> 2.5 签核后，独立分析题按依赖并行派发。终审批准后主对话执行 `mode2_flow.py register-design`，再用 `workflow_gate.py provide_context` 一次提交已确认工况。必要时复核估算载荷，随后执行无参 `workflow_gate.py select` 分批并行建模。
 > 强制点移到 `workflow_gate.py select` 的参数校验。

@@ -3321,35 +3321,30 @@ def _verify_run_artifacts(script_path, result):
     return out
 
 
-# ══ 【本次修复·问题3】装配类任务必须先走【总计子代理】的代码级强制 ══════
-# 用户实测："还是有 AI 不会开总计子代理的，必须改成代码强制它们开"。
-#
-# 现有强制链（select / room-start / register-design）确实存在，但它们都
-#   假设"AI 已经进入 Mode 2 并调用门禁命令"。真实绕过路径是：
-#     AI 根本不做模式判定，直接 sw_bridge.py run <建模脚本> 开干 ——
-#     没有 declare 2、没有 select、没有 room-start，所有门禁一次都不触发。
-#   于是专家卡分析、真人澄清、编制登记全部落空。
-#
-# 本函数把这条旁路堵上：只要本次运行【看起来是多零件/装配类任务】，
-#   就必须已经登记过子代理编制；否则拒绝执行建模脚本并给出明确指引。
-#
-# 判定"多零件/装配类"的可靠信号（任一命中）：
-#   ① 工作区里已存在 ≥2 个 .sldprt（说明在造装配体，不是单零件）；
-#   ② 建模脚本里出现装配/多件语义（Assembly/装配/零件清单/for ... part）；
-#   ③ 已声明 Mode 2（那本来就该走门禁）。
-# 单零件简单任务（Mode 1）不受影响 —— 用户明确要求"单零件直接建模"。
+# 模式由任务输入决定。仅未登记的旧调用需要从零件数和脚本内容推断装配风险。
 def _mode2_preflight_for_run(script_path, room=None):
     """建模脚本执行前的 Mode 2 前置校验。返回 {ok} 或 {ok:False, ...}。"""
     # ① 先看是不是已经在 Mode 2 里干活（room-start 已做过编制校验）
     try:
         import mode_gate as _mg
         _st = _mg.load_state() or {}
+        wf = _mg._read_json_file(_mg.WORKFLOW_STATE_PATH) or {}
+        if wf.get("task_mode") in ("1", "3"):
+            import workflow_gate as _wg
+            if (wf.get("step") == "direct_modeling" and wf.get("task_id")
+                    and wf["task_id"] == _st.get("task_id") and wf["task_mode"] == _st.get("mode")
+                    and _wg._direct_owner(wf)):
+                return {"ok": True, "via": "direct_modeling"}
+            return {"ok": False, "gate": "DIRECT_TASK_REQUIRED", "error": "请在当前直接建模任务的主会话中执行。"}
         if str(_st.get("mode")) == "2":
             # Mode 2 下 room-start 已经强制校验过编制；这里只需确认房间已登记
             if room:
                 _r = (_st.get("rooms") or {}).get(room)
                 if _r and _r.get("active"):
                     return {"ok": True, "via": "mode2_active_room"}
+            if wf.get("task_mode") == "2":
+                return {"ok": False, "gate": "MODE2_TOTAL_SUBAGENT_REQUIRED",
+                        "error": "请完成 AI 自主设计分析并登记编制后，在已启动的建模房间中执行。"}
             return {"ok": True, "via": "mode2"}
     except Exception:
         pass
@@ -3409,14 +3404,11 @@ def _mode2_preflight_for_run(script_path, room=None):
     return {
         "ok": False,
         "gate": "MODE2_TOTAL_SUBAGENT_REQUIRED",
-        "error": ("【模式二强制】检测到这是多零件/装配类任务（同目录已有 %d 个 .sldprt"
-                  " 或脚本含装配语义），但【从未启动总计子代理】—— 拒绝直接建模。"
-                  % _sldprt),
-        "why": ("装配类任务须完成工程分析（参数求解、计算记录、独立复核和真人批准），"
-                "再登记房间编制。"
-                "直接开模型 = 跳过全部质量门禁。"),
+        "error": "检测到多个零件或装配脚本，未找到对应任务的建模依据。",
+        "why": "主对话先按实际图纸或方案选工具。需 AI 设计时必须先分析、复核与登记编制。",
         "how": [
-            "1) 先声明模式：python mode_gate.py declare 2",
+            '1) 主对话用 python workflow_gate.py init "<任务>" --mode 1、2 或 3 登记任务。',
+            "   按 CAD 三视图复现选 1，完备方案选 3，直接按返回的工具建议建模。以下只用于模式 2。",
             "2) 真实根会话调 engineering_analysis_step action=start 开工；",
             "3) 按 status.question 用 ask_user_question 提问并 action=capture 回填；",
             "4) 全部问题完成并通过独立复核后，请真人批准当前版本；",
@@ -3424,7 +3416,6 @@ def _mode2_preflight_for_run(script_path, room=None):
             "   然后 room-start，再回来执行建模脚本。",
             "（十阶段/七阶段的旧入口已删除，不能再用它们绕过）",
         ],
-        "bypass": "确属单零件任务时，请在【空目录】或独立零件目录下建模（无其他 .sldprt）。",
     }
 
 
@@ -3513,9 +3504,7 @@ def cmd_run(sw, script_path, extra_args, room=None):
     _cross_room_violation = None
     if not os.path.exists(script_path):
         return {"ok": False, "error": f"script not found: {script_path}"}
-    # ── 【本次修复·问题3】Mode 2 前置校验：装配类任务必须先开总计子代理 ──
-    # 用户实测"AI 老是不开总计子代理"——根因是它直接 run 建模脚本，
-    #   绕过了 select / room-start 上的全部编制校验。这里把旁路堵死。
+    # 先核对本轮任务归属，再判断旧脚本的装配信号。
     _m2_gate = _mode2_preflight_for_run(script_path, room=room)
     if not _m2_gate.get("ok"):
         return _m2_gate
@@ -9058,7 +9047,7 @@ def main():
             # 【Bug#4 修复】把房间名传进 cmd_run，用于建模期间后台刷心跳
             result = cmd_run(sw, _args[1] if len(_args) > 1 else "",
                              _args[2:],
-                             room=_detect_gate_room(args))
+                             room=_room_id)
         elif cmd == "show":
             result = cmd_show(sw, _args[1] if len(_args) > 1 else None)
         elif cmd == "drawing":

@@ -12,6 +12,8 @@ provider: filesystem
 
 # SolidWorks 建模桥接（DSH_SW 通用版）
 
+按图或按完备方案直接建模时，由主对话按 `mode-selection` 的模式 1 或 3 调用 `engineering_direct_part`。下文涉及房间、子代理、归属登记的操作仅用于模式 2。各模式均须遵守 SW 监控许可。
+
 > **本文件是通用版**：不写死任何电脑路径或 SolidWorks 版本号。
 > 复制到其他电脑后，把 `<包目录>` 替换成实际路径即可。
 

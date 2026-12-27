@@ -114,6 +114,19 @@ def main():
     v4, n4 = S.get("sw_exe", None)
     check("本机设置可读回", v4 == os.path.abspath(fake), repr(v4))
 
+    section("按任务模式保存仿真选择")
+    defaults = {"1": False, "2": True, "3": True}
+    check("未配置时使用三种模式各自的默认值", S.simulation_by_mode() == defaults)
+    check("历史无效开关仅回退该项", S.simulation_by_mode({"simulation_by_mode": {"1": True, "2": 0}})
+          == {"1": True, "2": True, "3": True})
+    before = S.load()
+    for bad in (None, {}, [], {"1": "false"}, {"2": 1}, {"3": 0}, {"0": True}, {"1": True, "4": False}):
+        check("拒绝非法仿真设置 %r" % bad, not S.set_simulation_by_mode(bad)["ok"] and S.load() == before)
+    check("单项写入保留其他模式", S.set_simulation_by_mode({"1": True})["simulation_by_mode"] == dict.fromkeys(defaults, True))
+    result = S.set_simulation_by_mode({"2": False, "3": False})
+    check("多项写入保留先前选择和软件路径", result["simulation_by_mode"] == S.report()["simulation_by_mode"]
+          == {"1": True, "2": False, "3": False} and S.load()["paths"] == before["paths"])
+
     section("C. 连接区跨机缓存作废")
     import conn_state as CS
     st2 = CS.load()

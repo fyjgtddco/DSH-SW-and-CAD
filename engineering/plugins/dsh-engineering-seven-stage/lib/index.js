@@ -319,6 +319,7 @@ export function install(ctx, config, createUserMessage) {
   function currentWorkflow(task) {
     const wf = readWorkflow();
     check(wf.task_id===task,'WRONG_DSH_WORKFLOW_TASK');
+    check(!['1','3'].includes(wf.task_mode),'DIRECT_MODELING: 请按图或方案直接建模，无需启动工程分析');
     // 引擎标识保留 seven_v03 这个历史串：它是 workflow_state 里的【版本标记】，
     // 不是"七阶段引擎还在"的证据。改成新串会让所有已 init 的任务当场失效，
     // 当前任务仍以根会话身份绑定分析流程。
@@ -365,7 +366,10 @@ export function install(ctx, config, createUserMessage) {
       } catch { return false; }
     }});
   instances.add(experts);
-  ctx.on('agent/turn-stopping', ({agent}) => experts.afterTurn(agent));
+  ctx.on('agent/turn-stopping', ({agent,turn}) => experts.afterTurn(agent,turn));
+  // delivery=caller 的子会话不会向父级发送结束通知。按已落盘的真实回合判定失败和用户中止。
+  ctx.on('session/event', (session,event) => experts.onSessionEvent(session,event));
+  ctx.on('agent/disposed', ({agent}) => experts.onAgentStatus({agent,status:'disposed'}));
   // 【2026-12-20 · BUG-001 修复】记录子代理状态：回合被中断/异常后宿主会置 idle/error，
   //   若状态机仍停在 solving，dispatch/status 据此自动唤醒同一 worker 续跑。
   ctx.on('agent/status', payload => experts.onAgentStatus?.(payload));

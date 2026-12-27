@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { isDirectWorkflow, readSessionWorkflow } from './run-log/workflow-execution.mjs';
 
 /** 监控器配置文件名（放在工程状态目录里，与 mode_state.json 同级）。 */
 export const CONFIG_NAME = 'sw_monitor.json';
@@ -208,6 +209,82 @@ export class MonitorBridge {
 
   stopHeartbeat() {
     try { if (this.host) this.host.stopHeartbeat(); } catch (e) {}
+  }
+
+  directPartTool(ctx, isEngineeringScope, runControl) {
+    const operations = ['sketch', 'circle', 'rectangle', 'line', 'end_sketch', 'extrude', 'cut', 'gear', 'helix_gear'];
+    const validName = s => typeof s === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} _().-]{0,99}$/u.test(s)
+      && !/(?:[. ]|\.sldprt)$/i.test(s) && !/^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(s);
+    return {
+      name: 'engineering_direct_part',
+      description: '仅工程主会话在模式 1 按三视图、模式 3 按完整方案直接建一个 SolidWorks 零件。'
+        + '只接受监控器白名单工序，长度用 mm。用 job_output 核实 state=saved 再建下一件。不能生成装配体或工程图。',
+      parameters: { type: 'object', additionalProperties: false, required: ['taskId', 'part', 'material', 'steps'],
+        properties: {
+          taskId: { type: 'string', description: '本次 init 返回的 task_id' },
+          part: { type: 'string', description: '零件名，不含路径和扩展名，保存至 parts/<零件名>.SLDPRT' },
+          parts: { type: 'array', items: { type: 'string' }, description: '多件时每次传同一份完整零件名列表，包含 part' },
+          material: { type: 'string', description: '指定材料牌号' },
+          steps: { type: 'array', minItems: 1, maxItems: 500,
+            description: 'sketch ["Front Plane"、"Top Plane" 或 "Right Plane" 中一个]，circle [x,y,r]，rectangle [cx,cy,w,h]，line [x1,y1,x2,y2]，end_sketch []，extrude/cut [深度]，gear [模数,齿数,厚度,孔径]，helix_gear [模数,齿数,厚度,螺旋角,压力角,孔径]。',
+            items: { type: 'object', additionalProperties: false, required: ['op', 'args'],
+              properties: { op: { type: 'string', enum: operations }, args: { type: 'array', items: { type: ['number', 'string'] } } } } },
+        } },
+      output: { schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+        render: (_, result) => [{ type: 'text', text: result.text }] },
+      isConcurrencySafe: () => false,
+      execute: async ({ taskId, part, parts = [part], material, steps }, exec) => {
+        try {
+          const { agent, signal, callId, rootCallId } = exec;
+          const { id: session, header = {} } = agent?.session ?? {};
+          if (!session || header.origin === 'subagent' || header.parentSession || agent.parentSession || agent.parentId
+              || Number(agent.delegationDepth ?? header.delegationDepth ?? 0) !== 0 || !await isEngineeringScope(agent)) {
+            throw Error('ROOT_SESSION_REQUIRED');
+          }
+          const dir = this.stateDirFn();
+          if (!dir) throw Error('DIRECT_TASK_REQUIRED');
+          const current = () => {
+            if (signal?.aborted || runControl.isSafeStopping(agent) || fs.existsSync(path.join(dir, 'STOP_ALL'))
+                || /^(1|true|yes|on|stop|stopped|kill|halt)$/i.test(process.env.DSH_KILL_SWITCH?.trim())) throw Error('TASK_STOPPED');
+            const wf = readSessionWorkflow(path.join(dir, 'workflow_state.json'), session);
+            if (!isDirectWorkflow(wf) || wf.step !== 'direct_modeling' || wf.task_id !== taskId
+                || !path.isAbsolute(wf.work_dir || '')) throw Error('DIRECT_TASK_REQUIRED');
+            return wf.work_dir;
+          };
+          const root = current();
+          if (!Array.isArray(parts) || parts.length > 200 || !parts.includes(part) || !parts.every(validName)
+              || new Set(parts.map(p => p.toLowerCase())).size !== parts.length) throw Error('INVALID_PARTS');
+          if (typeof material !== 'string' || !material.trim() || material.length > 180) throw Error('INVALID_MATERIAL');
+          if (!Array.isArray(steps) || !steps.length || steps.length > 500
+              || !steps.every(s => operations.includes(s?.op) && Array.isArray(s.args))) throw Error('COM_STEPS_INVALID');
+          const jobs = ctx.get('jobs');
+          if (!jobs?.start) throw Error('JOBS_UNAVAILABLE');
+          // 监控器按任务隔离 SW 使用权。这里仅登记监控身份，不创建子代理。
+          const room = '主会话建模';
+          await this.call('plan', { task: taskId, root, rooms: [{ name: room, type: 'model', parts }] }, signal);
+          const board = await this.call('board', { task: taskId }, signal);
+          const row = board.parts.find(p => p.room === room && p.name === part);
+          if (board.task !== taskId || current() !== root || !row) throw Error('TASK_CHANGED');
+          if (!['not_started', 'failed', 'rebuilding'].includes(row.state)) throw Error('PART_NOT_READY: ' + row.state);
+          const file = 'parts/' + part + '.SLDPRT';
+          if (fs.existsSync(path.join(root, file))) throw Error('OUTPUT_ALREADY_EXISTS');
+          // 适配器返回 JSON 字符串，DSH 的 jobs 服务需要 JobOutcome。
+          const job_id = this.host.startComBuildJob({
+            start: spec => jobs.start({ ...spec, toolCall: { callId, rootCallId }, run: handle => {
+              const hooks = spec.run(handle);
+              return { cancel: hooks.cancel, done: hooks.done.then(result => {
+                const { ok, state } = JSON.parse(result);
+                return { status: ok && state === 'saved' ? 'completed' : state === 'cancelled' ? 'killed' : 'failed', result };
+              }) };
+            } }),
+          }, { owner: agent.id || session, task: taskId, room, session,
+            recipe: { part, gen: row.generation, file, material: material.trim(), steps } });
+          return { text: JSON.stringify({ ok: true, job_id, part, nextAction: 'job_output' }) };
+        } catch (error) {
+          return { text: JSON.stringify({ ok: false, error: error.message }) };
+        }
+      },
+    };
   }
 
   /**

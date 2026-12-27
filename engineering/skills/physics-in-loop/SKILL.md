@@ -7,9 +7,8 @@ description: >-
   触发关键词：力学验证、强度校核、安全系数、FEA、应力分析、拓扑优化、
   载荷工况、静力分析、迭代设计、结构验证。
 whenToUse: >-
-  当用户要求对零件进行力学/结构验证、指定了力/压力/约束条件、
-  或询问"这个零件在载荷下会不会坏"时使用。
-  如果用户未提供材料、约束或载荷，必须先追问再开始。
+  工程任务已开启仿真时，建模后优先用此技能校核强度与疲劳。
+  工况、材料或约束缺失时先核对输入，禁止虚构。
 disable-model-invocation: false
 user-invocable: true
 source: engineering
@@ -18,10 +17,16 @@ provider: filesystem
 
 # Physics-in-the-Loop 物理验证工作流
 
+## 先读任务开关
+
+以 `init` 保存的 `simulation_enabled` 为准，默认模式 1 关、模式 2 和 3 开。关闭时跳过 FEA、疲劳和 Webots，保留材料、几何与领域检查。模式 2 使用 `python "$engRoot\tools\physics_bridge.py" validate-domain <domain> --room <room> --params-file <设计参数.json>` 独立检查领域规则。
+
+开启时先核验真实零件的强度和疲劳。仅当这条路径仍无法覆盖要求的运动或碰撞验证，且本轮 `simulation_result.webots_eligible=true` 时，才使用 `webots-simulation`。强度或疲劳 `FAIL` 必须保留，不能用补充仿真覆盖。
+
 > 基于 IJCAI 2026 论文 "Physics-in-the-Loop: A Hybrid Agentic Architecture
 > for Validated CAD Engineering Design" 的工程化实现。
 
-## 核心思想
+## 模式 2 的设计迭代
 
 LLM 擅长生成设计方案，但不擅长计算物理真实性。
 本系统把**确定性物理工具**（解析解/FEA）嵌入设计决策循环：
@@ -57,24 +62,17 @@ LLM 擅长生成设计方案，但不擅长计算物理真实性。
 ## 命令速查
 
 ```powershell
-# 1. 先运行演示，理解工作流
-python "<工程模式根目录>\tools\sw_bridge.py" physics-demo
+# 三种模式先校验工况，再按模式执行下方一条求解命令
+python "$engRoot\tools\sw_bridge.py" physics-validate-case <case>
 
-# 2. 检查可用求解器
-python "<工程模式根目录>\tools\sw_bridge.py" physics-status
+# 模式 1 和 3 使用用户确认工况与真实零件，只校核一次，保留原图和方案
+python "$engRoot\tools\sw_bridge.py" physics-optimize <case> --part <part> --max-iter 1
 
-# 3. 校验你的载荷工况文件
-python "<工程模式根目录>\tools\sw_bridge.py" physics-validate-case my_load_case.json
-
-# 4. 自动迭代优化（最多 5 轮）
-python "<工程模式根目录>\tools\sw_bridge.py" physics-optimize my_load_case.json --max-iter 5
-
-# 5. 查看某轮结果
-python "<工程模式根目录>\tools\sw_bridge.py" physics-report opt_iter_3
-
-# 6. 获取下轮修正建议
-python "<工程模式根目录>\tools\sw_bridge.py" physics-recommend opt_iter_3
+# 模式 2 使用已确认的 gate_load_case.json 和本房间真实零件
+python "$engRoot\tools\sw_bridge.py" physics-optimize <case> --part <part> --room <room> --max-iter 5
 ```
+
+分别核对强度和疲劳结论。模式 1 和 3 缺少必要输入时，用 `python "$engRoot\tools\workflow_gate.py" finish-direct --simulation-unavailable "原因"` 记录未验证。不得把已知失败改为缺项。
 
 ## 载荷工况文件格式（load_case.json）
 

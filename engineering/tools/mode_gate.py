@@ -30,6 +30,7 @@ import os
 import subprocess
 import sys
 import time
+from mode_checker import MODE_NAMES, tool_plan
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -237,7 +238,6 @@ SW_MONITOR_INTERVAL = _SW_MONITOR_INTERVAL
 
 STATE_PATH = os.path.join(STATE_DIR, "mode_state.json")
 WORKFLOW_STATE_PATH = os.path.join(STATE_DIR, "workflow_state.json")
-MODE_NAMES = {"1": "基础零件搭建", "2": "大型复杂器械装配", "3": "原图解分析"}
 NL = chr(10)
 HEARTBEAT_DIR = os.path.join(STATE_DIR, "heartbeats")
 REPORTS_DIR = os.path.join(STATE_DIR, "reports")
@@ -2977,10 +2977,10 @@ def cmd_room_report(room, stage, detail=""):
                               "这次上报仍被记录，但房间不会被判为真正完成。"
                               % room),
                     "how": [
-                        "① 物理：python sw_bridge.py physics-optimize "
+                        "① 仿真开启时：python sw_bridge.py physics-optimize "
                         "<load_case.json> --room " + str(room),
-                        "② 领域：python sw_bridge.py physics-validate-domain "
-                        "<domain> --room " + str(room),
+                        "② 领域：python physics_bridge.py validate-domain "
+                        "<domain> --room " + str(room) + " --params-file <设计参数.json>",
                         "③ 材料：每个零件 new_part(material=...) 后重新 save()",
                         "④ 复查：python defense_gate.py check-room " + str(room),
                     ],
@@ -4263,9 +4263,8 @@ def cmd_room_status():
     except Exception:
         pass
     _mode_note = None
-    # mode="1"（基础零件搭建）但 workflow 已在推进/已有房间 → 明显不一致
-    if str(_mode_internal) == "1" and (rooms or (_wf_step not in (None, "idle", ""))):
-        _mode_note = ("⚠️ mode 字段为 '1'（基础零件搭建）但存在房间记录或 workflow "
+    if str(_mode_internal) in ("1", "3") and (rooms or _wf_step not in (None, "idle", "", "direct_modeling", "finished")):
+        _mode_note = ("⚠️ 直接建模模式下存在房间记录或 workflow "
                       "step=%s —— 内部 mode 字段可能被误重置。请以 rooms/workflow "
                       "为准，勿据此判断任务已重置。" % _wf_step)
 
@@ -5041,6 +5040,8 @@ def load_state():
         #   residue-check / room-status 等命令会因缺键而异常。
         if not isinstance(state, dict):
             return _fresh_state()
+        if str(state.get("mode")) in MODE_NAMES:
+            state["mode_name"] = MODE_NAMES[str(state["mode"])]
         state.setdefault("rooms", {})
         state.setdefault("subagents", {})
         state.setdefault("sw_lock", {"owner": None, "queue": [], "acquired_at": None,
@@ -5051,8 +5052,8 @@ def load_state():
 
 
 def save_state(state):
-    with open(STATE_PATH, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
+    from _store import atomic_write_json
+    atomic_write_json(STATE_PATH, state)
 
 
 def _norm_pmode(raw):
@@ -6150,6 +6151,10 @@ def cmd_declare(mode):
     mode = str(mode)
     if mode not in MODE_NAMES:
         return {"ok": False, "error": "模式必须为 1/2/3,收到 " + str(mode)}
+    wf = _read_json_file(WORKFLOW_STATE_PATH) or {}
+    active = wf.get("step") not in (None, "idle", "finished")
+    if active and wf.get("task_mode", "2") != mode:
+        return {"ok": False, "gate": "TASK_MODE_CONFLICT", "error": "任务进行中，请用 workflow_gate.py status 查看当前模式。"}
     state["mode"] = mode
     state["mode_name"] = MODE_NAMES[mode]
     state["declared_at"] = time.time()
@@ -6173,6 +6178,7 @@ def cmd_declare(mode):
     save_state(state)
     return {"ok": True, "mode": mode, "mode_name": MODE_NAMES[mode],
             "requires_subagent": mode == "2",
+            **tool_plan(mode, wf.get("simulation_enabled") if active else None),
             "parallel_mode": _norm_pmode(state.get("parallel_mode"))}
 
 
@@ -6184,7 +6190,7 @@ def _require_subagent_plan():
         return {"ok": False,
                 "error": "mode2_flow 不可用，无法校验编制: %r" % (e,)}
     try:
-        _plan = _m2.get_subagent_plan(_mode2_work_dir())
+        _plan = _m2.get_subagent_plan(_mode2_work_dir(), with_status=False)
     except Exception as e:
         return {"ok": False, "error": "读取编制失败: %r" % (e,)}
     if not _plan.get("ok"):
@@ -6222,7 +6228,11 @@ def _require_subagent_plan():
     if not _m2.plan_matches_design(_plan, _rc, _task_now):
         return {"ok": False, "gate": "SUBAGENT_PLAN_STALE",
                 "error": "编制与当前任务、批准版本或房间草案不符，请重新 register-design。"}
-    return {"ok": True, "plan": _plan}
+    wf = _m2._workflow_state()
+    if wf.get("analysis_entry") == "direct" and wf.get("step") != "user_selected":
+        return {"ok": False, "gate": "SELECT_REQUIRED", "error": "请先核对载荷并执行 workflow_gate.py select。"}
+    return {"ok": True, "plan": _plan, "dependencies": _m2.room_dependencies(_plan["rooms"]),
+            "assembly_confirmed": wf.get("assembly_confirmed"), "limit": _m2.parallel_room_limit()}
 
 
 def _mode2_work_dir():
@@ -6238,8 +6248,7 @@ def _mode2_work_dir():
 def cmd_room_start(name):
     state = load_state()
     if str(state.get("mode")) != "2":
-        err = "当前不是大型复杂器械装配模式,无需登记小屋。"
-        err += "若确认为装配任务请先: mode_gate.py declare 2"
+        err = "直接建模由主对话执行，无需登记小屋。仅 AI自主设计机械任务 使用房间编排。"
         return {"ok": False, "error": err}
     # ── 强制点 C：房间开工前必须已由总计子代理登记编制 ──────────────────
     # 实测违规：十阶段还停在 TaskUnderstanding，就直接 room-start + fork×2，
@@ -6255,6 +6264,14 @@ def cmd_room_start(name):
     if ((state.get("rooms") or {}).get(name) or {}).get("active"):
         return {"ok": False, "gate": "ROOM_ALREADY_ACTIVE", "room": name,
                 "error": "房间已经开工，保留现有绑定。请先完成或终止本轮房间后再重开。"}
+    done = {n for n, r in (state.get("rooms") or {}).items() if r.get("ended_at")}
+    missing = _plan_gate["dependencies"][name] - done
+    if missing:
+        return {"ok": False, "gate": "ROOM_DEPENDENCIES_PENDING", "room": name,
+                "missing": sorted(missing), "error": "上游房间尚未完成，请等候 room-end。"}
+    if not _plan_gate["assembly_confirmed"] and any(
+            r["name"] == name and r["type"] == "assembly" for r in plan["rooms"]):
+        return {"ok": False, "gate": "ASSEMBLY_CONFIRM_REQUIRED", "error": "请先完成总装确认。"}
     pmode = get_parallel_mode()
     # ── 【Bug#1 修复 · 关键】把 self-heal 的结果同步进本地 state 副本 ────────
     #   场景：mode_state 是粘性 'sequential'（上一轮选过 E），而本轮用户选了 D。
@@ -6273,6 +6290,9 @@ def cmd_room_start(name):
         pass
     rooms = state.setdefault("rooms", {})
     active_rooms = [r for r, v in rooms.items() if v.get("active")]
+    if pmode == "parallel" and len(active_rooms) >= _plan_gate["limit"]:
+        return {"ok": False, "gate": "ROOM_CAPACITY_FULL", "active_rooms": active_rooms,
+                "error": "当前并行房间已满，请在房间结束后补派。"}
     # ── 【Bug#1 修复 · C+D 兼容】串行锁只应在【真串行】时生效 ──────────────
     #   用户明确要求：C（步步确认）+ D（部分小屋并行）必须能一起用，
     #   第 1 波三个房间要能【同时登记】。
@@ -6328,7 +6348,7 @@ def cmd_room_start(name):
         except Exception:
             pass
         err += NL + "  → 若 workflow.parallel_mode 为空或为 E，说明本次未按 D 调度；"
-        err += NL + "    请重新执行: workflow_gate.py select <A|B|C> D"
+        err += NL + "    请核对工程分析签核和载荷后执行 workflow_gate.py select"
         err += NL + "  → 也可手动纠正: mode_gate.py set-parallel-mode parallel"
         return {"ok": False, "error": err,
                 "parallel_mode_seen": pmode,
@@ -7942,8 +7962,8 @@ def cmd_room_end(name, force=False, dry_run=False):
                         "",
                         "补齐方式：",
                         "  ① 材料：每个零件用 swapi.new_part(material='Q235') 显式赋材后重新 save()；",
-                        "  ② 物理：在房间内跑 python sw_bridge.py physics-optimize <load_case.json> --room " + str(name),
-                        "  ③ 领域：在房间内跑 python sw_bridge.py physics-validate-domain <domain> --room " + str(name),
+                        "  ② 仿真开启时：python sw_bridge.py physics-optimize <load_case.json> --room " + str(name),
+                        "  ③ 领域：python physics_bridge.py validate-domain <domain> --room " + str(name) + " --params-file <设计参数.json>",
                         "",
                         "确需放行（会留痕到 reports/defense_bypass.json）：",
                         "  · python mode_gate.py room-end \"" + str(name) + "\" --force",
@@ -8630,7 +8650,7 @@ def cmd_check():
         return {"ok": False, "gate": "BLOCKED", "mode": mode, "error": err}
     if active:
         return {"ok": True, "gate": "OPEN", "mode": mode, "active_rooms": active}
-    err = "【强制关卡】当前声明为大型复杂器械装配模式,必须先创建子代理小屋才能建模。"
+    err = "【强制关卡】AI自主设计机械任务必须先创建子代理小屋才能建模。"
     err += NL + "正确流程:1) 用 subagent/subagent_fork 创建小屋 -> "
     err += "2) 运行 mode_gate.py room-start <房间名> 登记 -> 3) 小屋内执行建模。"
     err += NL + "禁止在主对话中直接建模!"
@@ -8773,7 +8793,7 @@ def main():
               "usage": "python mode_gate.py <命令> [参数...]",
               "modes": MODE_NAMES,
               "commands": {
-                  "declare <1|2|3>": "声明任务模式（2=大型复杂器械装配，启用小屋门禁）",
+                  "declare <1|2|3>": "声明任务模式。新任务用 workflow_gate.py init 指定 --mode，仅模式 2 启用小屋门禁。",
                   "room-start <房间名>": "登记小屋开始（编排命令，仅主对话可调）",
                   "room-end <房间名> [--force]": "小屋完成：清理+释放SW锁+关SW"
                                                    "（--force 强制释放 SW 锁，Bug-25/27）",

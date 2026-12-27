@@ -38,6 +38,22 @@ const HOST_SRC = readFileSync(join(PKG_ROOT, 'lib', 'index.js'), 'utf8');
 
 const STAGE_IDS = new Set(STAGES.map((s) => s.id));
 
+test('任务模式按输入分配工具，只有自主设计走工程分析 1.1', () => {
+  const modes = CATALOG.find(entry => entry.id === 'skill-mode-selection');
+  assert.match(modes.role[0], /直接画图型任务.*三视图.*cad-workflow.*sw-design.*engineering_direct_part/);
+  assert.match(modes.role[1], /AI自主设计机械任务.*engineering_analysis_step/);
+  assert.match(modes.role[2], /完备方案下的直接建模任务.*sw-design.*engineering_direct_part/);
+  assert.doesNotMatch(JSON.stringify(modes), /MODE SELECTED/);
+  for (const name of ['直接画图型任务', 'AI自主设计机械任务', '完备方案下的直接建模任务']) {
+    assert.ok(CLIENT_SRC.includes('### ' + name));
+  }
+  const gate = CATALOG.find(entry => entry.id === 'workflow-gate');
+  assert.match(gate.summary, /AI自主设计机械任务/);
+  assert.match(gate.role.join(' '), /init.*1\.1/);
+  assert.match(gate.entry, /engineering_analysis_step.*action="start"/);
+  assert.doesNotMatch(JSON.stringify(gate), /并行策略|搭建方式|参数需求强度|choice_contract|select C/);
+});
+
 // ── ① 目录数据自洽 ──────────────────────────────────────────────────────
 test('目录：id 唯一、kind 合法、stage 合法', () => {
   const ids = new Set();
@@ -230,7 +246,7 @@ test('客户端：sidebar.panellist 与 main 注册到同一个 id（否则点�
   const mainBlock = CLIENT_SRC.slice(CLIENT_SRC.indexOf("ctx.slots.inject('main'"));
   assert.ok(mainBlock.includes('key: ENG_CATALOG_PANEL_ID'),
     'main 必须用同一个 id 作为 key');
-  assert.ok(CLIENT_SRC.includes("label: '工程模型插件'"), '左栏行文案必须是「工程模型插件」');
+  assert.ok(panelBlock.includes("label: function () { return engText('catalogNav'); }"), '左栏行和页标题共用翻译键');
 });
 
 test('客户端：面板把"读取失败"与"目录为空"分开处理（不可用 ≠ 没有）', () => {

@@ -8,7 +8,7 @@
  *           不改 stepLimit / baselineVersion / phase；归档结算后 replan 才能生效。
  *   BUG-04：路由校验聚合的全部违规项（errors）随错误回执返回，worker 一次看到全部问题。
  *   BUG-05：Design 退回的缺口全部属于本地标准库检索不可得（本页未匹配/检索失败留痕）时，
- *           不再自动空转重排，转 returned 并给出 evidenceUnavailable 说明；人工 replan 即放宽证据口径。
+ *           不再自动空转重排，转 returned 并通过 decide_evidence 显式选择。
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -214,7 +214,7 @@ test('BUG-04 路由校验聚合的多项违规随回执 errors 一次返回', as
   } finally { host.cleanup(); }
 });
 
-test('BUG-05 Design 退回缺口全部为本地检索不可得时停为 returned 并给出 evidenceUnavailable；replan 放宽后重审', async () => {
+test('BUG-05/06 证据决策与普通重排分开，原路线直接重审并沿用回执', async () => {
   const host = makeHost({ paramDepth: 'full' });
   try {
     const gap1 = '补公差取证链：标准题录中公差配合、几何公差两词未匹配，请补出可复核版本或题录，否则无数值依据。';
@@ -229,18 +229,25 @@ test('BUG-05 Design 退回缺口全部为本地检索不可得时停为 returned
     assert.ok(after.evidenceUnavailable.gaps.length >= 2, '应列出全部不可得缺口');
     assert.equal(st.evidenceUnavailable.terms.includes('公差配合'), true, 'status 顶层透出 evidenceUnavailable');
     assert.match(after.evidenceUnavailable.note, /放宽|补录|降低/);
-    // 人工 replan：记下放宽决定，并派回 route 重排（不再立刻回到同一停机态）。
+    assert.equal(st.nextAction,'decide_evidence');
     const beforeVersion = after.baselineVersion;
-    const rp2 = await host.call(host.root, 'replan', { reason: '放宽证据要求：接受手册版次+待复核留痕；公差与轴承题录未命中即写入 unresolved 且不编条文号' });
+    assert.equal((await host.call(host.root,'replan',{reason:'原路线有待复核标准，需要继续处理'})).error,'EVIDENCE_DECISION_REQUIRED');
+    assert.equal((await host.call(host.root,'decide_evidence',{choice:'relax',scope:['无关领域']})).error,'EVIDENCE_SCOPE_INVALID');
+    const rp2 = await host.call(host.root, 'decide_evidence', { choice:'relax',scope:['公差配合'],reason:'放宽公差配合的题录要求，手册版次待核' });
     assert.equal(rp2.ok, true, JSON.stringify(rp2).slice(0, 300));
     const relaxed = host.state();
     assert.ok(relaxed.evidenceRelaxed && /放宽/.test(relaxed.evidenceRelaxed.reason), '应记录人工放宽决定');
-    assert.notEqual(relaxed.baselineVersion, beforeVersion, 'replan 应递增版本并重排');
+    assert.equal(relaxed.baselineVersion,beforeVersion);
+    assert.deepEqual(relaxed.route,after.route);
+    assert.equal(rp2.evidencePolicy.choice,'relax');
+    assert.deepEqual(relaxed.active.packet.humanEvidenceWaiver.scope,['公差配合']);
+    assert.deepEqual(relaxed.active.packet.standardReceipts,after.designAudit.parameters.standards);
     assert.equal(relaxed.phase, 'solving');
     assert.equal(relaxed.evidenceUnavailable, undefined);
     // 放宽决定已记录，下一次 Design 审核启动时 startStep 会把它写入任务包（humanEvidenceWaiver）。
     assert.equal(relaxed.evidenceRelaxed.at > 0, true);
-    assert.equal(relaxed.active?.identity?.cardId, 'route', 'replan 后先派回 route 重排');
+    assert.equal(relaxed.active?.identity?.cardId, 'dsh-design-audit');
+    assert.notEqual(relaxed.active.worker,after.designAudit.worker);
   } finally { host.cleanup(); }
 });
 
@@ -255,4 +262,99 @@ test('BUG-05 可补的设计缺口仍走自动重排，不被误判为证据不�
     assert.equal(after.phase, 'solving', JSON.stringify(st).slice(0, 300));
     assert.ok(after.active?.identity?.cardId === 'route' || after.pendingRoute, '应自动重排回 route');
   } finally { host.cleanup(); }
+});
+
+test('结构化 submit 对证据缺口执行软门禁并保留待复核留痕', async () => {
+  const host = makeHost({ paramDepth: 'full' });
+  try {
+    const plannerId = 'planner-1', designId = 'design-1';
+    host.makeAgent(plannerId, 'root');
+    const design = host.makeAgent(designId, plannerId);
+    const card = { id: 'armDesign', role: 'design', problem: '设计机械臂', method: '按卡', inputs: [], outputs: [{ key: 'decision', unit: 'text' }], dependencies: [], checks: [{ id: 'c1', criterion: 'ok' }] };
+    const identity = { taskId: 'job', cardId: 'dsh-design-audit', stepId: '2.4', baselineVersion: '1' };
+    writeFileSync(host.statePath, JSON.stringify({
+      schema: 'dsh-expert-cards@1', analysisKind: 'project', routingVersion: 2, taskId: 'job', root: 'root',
+      baselineVersion: '1', flowVersion: 3, fourRoles: true, scopeFirst: true, modelScope: true, phase: 'solving',
+      cards: [card], workers: { planner: plannerId, design: designId }, results: {}, history: [],
+      chosenCards: [{ id: card.id, title: 't', layer: '按需设计' }],
+      baseline: { requirement: { id: 'raw', text: '帮我建造一个机械臂。' }, frozen: {}, inputs: {} },
+      startupApproval: { messageId: 'ans', question: 'q', actor: 'root', planner: plannerId, result: 'r' },
+      route: { parameters: { problems: [card] }, receipt: { result: { sha256: 'r'.repeat(64) } } },
+      cardPlan: { selected: [{ id: card.id, title: 't', layer: '按需设计' }], requiredReview: [], requiredChecks: [], specialtyChecks: [] },
+      active: { identity, role: 'design', worker: designId, dependencies: [], packet: { mustSearch: true } },
+      rounds: { identity, role: 'design', used: 0, limit: 3 },
+      standardsUnavailable: [{ ...identity,term: '公差配合', status: '检索失败', error: 'fetch failed', role:'design' }]
+    }));
+    host.hooks.get('agent/created')?.({ agent: design });
+    const findings = { 相关性: 'armDesign 决定构型与接口', 完整性: 'armDesign 覆盖主要设计输出', 必要性: 'armDesign 支撑验收闭合', 专业性: 'armDesign 按机械方法复核', 组合合理性: 'armDesign 与后续计算衔接' };
+    const result = JSON.parse((await host.tool.execute({ taskId: 'job', action: 'submit', ...identity, data: {
+      parameters: { verdict: 'return', missingSpecialty: true, gaps: ['补公差取证链：本页未匹配公差配合题录'], standards: [{ term: '公差配合', status: '检索失败', records: [] }], findings },
+      calculations: '已按当前卡面复核', checks: [], basis: ['任务包基线'], unresolved: []
+    } }, { agent: design })).text);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const after = host.state();
+    assert.equal(after.evidenceRelaxed.mode, 'soft-gate');
+    const archived = JSON.parse(readFileSync(after.pendingClose.receipt.result.path, 'utf8'));
+    assert.equal(archived.parameters.verdict, 'pass');
+    assert.equal(archived.parameters.gaps.length, 0);
+    assert.equal(archived.parameters.evidenceGaps.length, 1);
+  } finally { host.cleanup(); }
+});
+
+test('机械臂重审补录来源或申请调整深度，不自动放行或改写已批准的基线',async()=>{
+  for(const choice of ['supplement','reduce_depth']){
+    const h=makeHost();
+    try{
+      const {s}=seedDesignReturn(h,{gaps:['公差配合标准题录本页未匹配'],standards:[{term:'公差配合',status:'本页未匹配'}]});
+      await h.call(h.root,'dispatch');
+      const decision=await h.call(h.root,'decide_evidence',{choice,depth:'方案级'});
+      assert.equal(decision.evidencePolicy.choice,choice);
+      assert.equal(decision.baselineVersion,s.baselineVersion);
+      assert.equal(decision.baseline.depth,'full');
+      if(choice==='supplement'){
+        assert.equal(decision.nextAction,'reaudit');
+        assert.equal((await h.call(h.root,'reaudit',{reason:'空口补证不能放行，必须附来源'})).error,'EVIDENCE_SUPPLEMENT_REQUIRED');
+        const checked=await h.call(h.root,'reaudit',{sources:['试验用资料 R2 第 18 页，复核公差']});
+        assert.equal(checked.active.stepId,'2.4');
+        assert.equal(h.state().active.packet.evidencePolicy.sources.length,1);
+      }else{
+        assert.equal(decision.phaseLabel,'awaiting_user_input');
+        assert.equal(decision.nextAction,'capture');
+        assert.ok(h.steered.some(m=>m.text.includes('尚有 1 题待答')&&!m.text.includes('进入 blocked')));
+        assert.equal((await h.call(h.root,'capture',{answers:[{id:decision.question.items[0].id,selected:['批准']}]})).error,'EXPERT_HOST_ANSWER_REQUIRED');
+        const questions=decision.question.items;
+        h.root.session.deriveMessages().push(
+          {role:'assistant',content:[{type:'tool-call',name:'ask_user_question',id:'ask-depth',arguments:{questions}}]},
+          {id:'depth-answer',role:'tool',toolCallId:'ask-depth',source:{kind:'tool',callId:'ask-depth'},
+            content:[{type:'text',text:JSON.stringify({answers:[{id:questions[0].id,selected:['退回']}]})}]});
+        const refused=await h.call(h.root,'capture');
+        assert.equal(refused.phase,'returned');
+        assert.equal(refused.baseline.depth,'full');
+      }
+    }finally{h.cleanup();}
+  }
+});
+
+test('重审仍阻止含额定值和题录字样的结构缺口，模型自报 evidenceGaps 不能绕过校验',async()=>{
+  const h=makeHost();
+  try{
+    seedDesignReturn(h,{gaps:['公差配合的题录没有命中'],standards:[{term:'公差配合',status:'本页未匹配'}]});
+    await h.call(h.root,'dispatch');
+    await h.call(h.root,'reaudit',{reason:'只核对原有的承载校核是否完整'});
+    const a=h.state().active;
+    const findings={相关性:'armDesign 决定构型与接口',完整性:'armDesign 覆盖主要设计输出',必要性:'armDesign 支撑验收闭合',专业性:'armDesign 按机械方法复核',组合合理性:'armDesign 与后续计算衔接'};
+    const submit=parameters=>h.call(h.agents.get(a.worker),'submit',{parameters:{findings,missingSpecialty:true,...parameters},
+      calculations:'按原路线复核承载和证据',basis:['已批准基线'],checks:[],unresolved:[]},a.identity);
+    const forged=await submit({verdict:'pass',gaps:[],evidenceGaps:['虚构检索未命中']});
+    assert.equal(forged.error,'DESIGN_ALTERNATIVE_REQUIRED');
+    const structural='公差配合题录缺失且关节额定载荷未乘动载系数，承载不闭合';
+    const notEvidence=['公差配合标准原文待复核，轴承承载能力不足','公差配合题录缺失且缺少额定值','公差配合手册留待复核，预紧力无数值依据',
+      '为强度题登记材料牌号与强度的具体来源（标准或手册），明确许用应力折减系数。公差配合题录未匹配。',
+      '须给出轴与轴承内圈、座孔与轴承外圈的实际公差带与配合代号。公差配合题录本页未命中。'];
+    const result=await submit({verdict:'return',gaps:[structural,...notEvidence,'公差配合题录本页未匹配']});
+    assert.equal(result.ok,true,JSON.stringify(result));
+    assert.deepEqual(h.state().designAudit.parameters.gaps,[structural,...notEvidence]);
+    assert.equal(h.state().designAudit.parameters.verdict,'return');
+    assert.deepEqual(h.state().designAudit.parameters.evidenceGaps,['公差配合题录本页未匹配']);
+  }finally{h.cleanup();}
 });
