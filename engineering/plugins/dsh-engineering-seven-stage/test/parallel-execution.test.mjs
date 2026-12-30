@@ -52,7 +52,9 @@ try {
   assert.equal(read().history.length,0);
   assert.equal(existsSync(join(dir,taskId+'.expert-records')),false);
   writeFileSync(statePath,original);
-  const stop=await call(workerB,'submit',{...payload,basis:[]},ib);
+  const missing=await call(workerB,'submit',{...payload,basis:[]},ib);
+  assert.ok(missing.draftId&&missing.quotaRefunded,JSON.stringify(missing));
+  const stop=await call(workerB,'submit',{...payload,unresolved:[{blocking:true}]},ib);
   assert.ok(stop.stopped,JSON.stringify(stop));
   assert.equal(read().phase,'solving');
   assert.equal(read().active.worker,'worker-a');

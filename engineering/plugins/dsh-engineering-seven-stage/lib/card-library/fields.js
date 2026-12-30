@@ -82,11 +82,24 @@ const fields=[
 ];
 
 // 范围先于实现方式。下一批只补会改变分支的使用条件。
+export function retainedInterface(raw,inputs){
+  const answer=inputs?.scopeInterface;
+  if(answer?.source?.messageId)return /沿用|保留|原位替换/.test(answer.value);
+  return String(raw??'').split(/[，。；,;\n]/).some(t=>
+    !/无需|不再|不必|不沿用|不用|不保留|取消|可自定|不要|不能|不想|不复用|别沿用|[?？]/.test(t)&&
+    /(?:沿用|保留|复用|原位替换).{0,16}(?:安装面|孔位|安装孔|接口|工位|交接位置)|(?:安装面|孔位|接口|交接位置).{0,8}(?:已定|不变)|原位替换/.test(t));
+}
+
+// 选项里的例子不是实际工况。保留带单位、型号、方向等限定的括号及原始选择回执。
+export const scopeText=value=>typeof value==='string'?value.replace(/[（(](?:(?:例如|比如|举例|例[：:]|如(?=[^()（）]*[、，,]))[^()（）]*|[^()（）]*等)[)）]/g,' ').trim():value;
+
 export function refineScope(raw,inputs,add){
-  const known=[raw,...Object.values(inputs).filter(v=>v.source?.messageId && v.unit==='text').map(v=>v.value)].join('，');
+  const known=[raw,...Object.values(inputs).filter(v=>v.source?.messageId && v.unit==='text').map(v=>scopeText(v.value))].join('，');
   if(/仅仿真|只做仿真|纯仿真|无需建模|仅计算|仅校核|仅选购|只查|只做程序/.test(known))return;
   const partOnly=/仅.*(?:安装|支承|夹具|接口|平台)|单个零件|单件建模|只做.*零件/.test(known);
-  if(!/安装面|安装孔|接口已定|接口不限|既有.*接口|原位替换|沿用.*接口|全新设计|独立设计|安装空间|外部安装|无外部接口/.test(known))
+  if(retainedInterface(raw,inputs))
+    add('scopeInterfaceData','沿用条件是否已有原图、规格或实测记录？只确认资料状态，后续按来源核对，不需要现在计算尺寸。',['已有资料，可按原始记录核对','暂无资料，保留沿用要求并待测']);
+  else if(!/安装面|安装孔|接口已定|接口不限|既有.*接口|原位替换|沿用.*接口|全新设计|独立设计|安装空间|外部安装|无外部接口/.test(known))
     add('scopeInterface','安装和交接处有哪些必须沿用的条件？这决定要核对哪些装配基准和配合。',['全新设计，接口可自定','沿用现有安装面和孔位',...(/传动|轴系|转轴|减速|联轴|增速|主轴|动力总成/.test(known)?['沿用现有输入输出轴接口']:[]),...(/上下料|输送|分拣|搬运|抓取|装盒|生产线|加工中心/.test(known)?['沿用既有工位交接位置']:[])]);
   if(partOnly)return;
   if(/空调|制冷|热泵|供暖|换热/.test(known)&& !/温度监测|温度控制|温度闭环|外部温控|仅换热|仅外壳|温控器/.test(known))

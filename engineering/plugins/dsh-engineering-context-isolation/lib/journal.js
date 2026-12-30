@@ -8,7 +8,7 @@
  * 已有会话的步骤状态不会因为迁移而丢失。
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -59,6 +59,11 @@ export function openJournal(sessionDirectory, session) {
   function load(hash) { return loadRecord(hash).data; }
   return {
     directory,
+    // save() commits by rename. Never use this stamp as a tool permit or an integrity check.
+    revision() {
+      const stat = statSync(index, { bigint: true, throwIfNoEntry: false });
+      return stat && [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join('/');
+    },
     state() {
       let primaryError;
       try {

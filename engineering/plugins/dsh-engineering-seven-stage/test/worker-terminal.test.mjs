@@ -20,7 +20,7 @@ stub.deregister();
 
 // The desktop host delivers caller-owned children through session/event and handle.result.
 // Its wait_agent only observes the caller's own next-step inbox.
-async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=false,journal=false}={}) {
+async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=false,journal=false,settling=false}={}) {
   const dir=mkdtempSync(join(tmpdir(),'dsh-terminal-')), taskId='terminal-fixture';
   const workflowFile=join(dir,'workflow.json'), stateFile=join(dir,taskId+'.expert.json');
   const read=()=>JSON.parse(readFileSync(stateFile,'utf8'));
@@ -44,6 +44,7 @@ async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=fa
     fourRoles:true,scopeFirst:true,nestedWorkers:true,expandCards:true,modelScope:false,phase:'solving',
     baseline:{requirement:{id:'raw',text:'fixture'},frozen:{},inputs:{}},history:[],startupApproval:{planner:planner.id},
     route:{worker:planner.id,role:'planner',parameters:{problems:cards,selected:[{layer:'按需设计'}]},receipt:{result:{sha256:'hash'}}},
+    ...(settling?{pendingClose:{worker:planner.id,identity:{taskId,cardId:'route',stepId:'2.1',baselineVersion:'1'},receipt:{}}}:{}),
     ...(parallel?{parallel:batch,designAudit:{role:'design',parameters:{verdict:'pass',route:'hash',selected:[]},receipt:{result:{sha256:'accepted'}}}}:{})});
   let tool,dispose;
   const hook=(key,...args)=>hooks.get(key)?.(...args);
@@ -60,6 +61,10 @@ async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=fa
         startActivation(spec){
           assert.equal(spec.parent,spec.label==='工程总控'?root:agents.get(read().workers.planner));
           assert.equal(spec.delivery,'caller');
+          if(settling&&spec.parent===planner){
+            agents.delete(planner.id);
+            throw Error('subagent tree access requires the exact live caller');
+          }
           if(denyOnce&&spec.parent===root){denyOnce=false;throw Error('ACTIVATION_LIMIT_REACHED');}
           const agent=make(spec.childId,spec.parent.id);
           const result=new Promise((resolve,reject)=>Object.assign(agent,{resolve,reject}));
@@ -68,6 +73,10 @@ async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=fa
         },
         prompt:async req=>{
           prompts.push(req.childSessionId);
+          if(settling&&req.childSessionId===planner.id){
+            make(planner.id,'root');
+            return;
+          }
           if(journal&&!agents.has(req.childSessionId))hook('agent/created',{agent:make(req.childSessionId,'planner')});
           if(refuse&&req.childSessionId==='planner')throw Object.assign(Error('unavailable'),{code:'subagent/not-resumable'});
         },listDescendants:async()=>[]
@@ -78,12 +87,27 @@ async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=fa
   const call=async(action='status',data={},agent=root)=>JSON.parse((await tool.execute({taskId,action,data},{agent})).text);
   const event=(agent,reason,turn=1)=>hook('session/event',agent.session,{type:'turn/end',seq:turn*3,data:{turn,reason}});
   const drop=agent=>{agents.delete(agent.id);hook('agent/disposed',{agent});};
+  if(settling){
+    planner.status='idle';
+    event(planner,{kind:'completed'});
+  }
   const start=await call('dispatch');
   assert.ok(start.ok,JSON.stringify(start));
   assert.equal(spawned.length,parallel?2:1,JSON.stringify(start));
   const act=async(agent,identity)=>JSON.parse((await tool.execute({...identity,action:'submit',data:{}},{agent})).text);
   return {hook,spawned,notifications,prompts,closed,call,read,save,event,drop,boot,agents,root,act,dir,interrupted,memory};
 }
+
+test('总控结算和回收之间，派生子岗按原谱系重新取得父实例',async t=>{
+  const h=await fixture(t,{settling:true});
+  const s=h.read();
+  assert.equal(s.lastDispatch.attempt,1);
+  assert.equal(s.lastDispatchFailure,undefined);
+  assert.equal(s.workers.planner,'planner');
+  assert.deepEqual(h.prompts,['planner']);
+  assert.equal(h.spawned.length,1);
+  assert.equal(h.spawned[0].session.header.parentSession,'planner');
+});
 
 function signedFile(h,name,record){
   const path=join(h.dir,name+'.json'),bytes=JSON.stringify(record);
@@ -208,7 +232,9 @@ test('截断后只精简岗位投影，保留原卡、完整审核范围、全�
     assert.equal(projected.recovery.mode,mode);
     assert.equal(projected.feedbackCards[0].bodyOmitted,true);
     assert.equal(full.feedbackCards[0].body,p.feedbackCards[0].body);
-    assert.deepEqual(projected.submission,full.submission);
+    const {dataJson,...guide}=full.submission;
+    assert.deepEqual(projected.submission,{...guide,data:dataJson});
+    assert.equal(projected.submission.dataJson,undefined);
     assert.deepEqual(projected.reviewScope,p.reviewScope);
     assert.equal(projected.selected[0].review.why,p.selected[0].why);
     assert.equal(projected.selected[0].why,undefined);
@@ -219,7 +245,7 @@ test('截断后只精简岗位投影，保留原卡、完整审核范围、全�
     assert.deepEqual(projected.model,p.model);
     assert.deepEqual(row.dependencies.map(cols=>Object.fromEntries(row.dependencyColumns.map((k,j)=>[k,cols[j]]))),deps);
     assert.deepEqual(full.problems,p.problems);
-    assert.deepEqual((await h.call()).auditLoop,{returns:1,limit:2,remaining:1});
+    assert.deepEqual((await h.call()).auditLoop,{returns:1,limit:2,remaining:1,replans:0});
   }
 });
 
@@ -283,6 +309,27 @@ test('强停主会话会停下所有并行岗位，重启不自醒，仅本任�
   const resumed=await h.call('dispatch');
   assert.equal(resumed.ok,true,JSON.stringify(resumed));
   assert.equal((await h.call()).stoppedByUser,undefined);
+});
+
+test('统计传输重试时只计本次失败区间，非传输重试和迟到事件不重复累计',async t=>{
+  const h=await fixture(t),agent=h.spawned[0];
+  const emit=(type,time,fields={})=>h.hook('session/event',agent.session,{type,time,data:{turn:1,step:1,...fields}});
+  emit('turn/start',100);
+  emit('step/start',150);
+  emit('llm/retry',700,{failure:{code:'TRANSPORT'}});
+  emit('llm/retry-started',1000);
+  emit('llm/retry-started',1001);
+  emit('llm/retry',1300,{failure:{code:'RATE_LIMIT'}});
+  emit('llm/retry-started',2000);
+  emit('llm/retry-started',3000,{turn:0});
+  const info=await h.call();
+  assert.equal(info.transportRetries,1);
+  assert.equal(info.transportMs,850);
+  h.event(agent,{kind:'max-tokens'});
+  await delay(60);
+  const s=h.read();
+  assert.equal(s.lastRecovery.diagnostic.transportMs,850);
+  assert.equal(s.lastRecovery.diagnostic.reason,'unconfirmed');
 });
 
 test('输出截断独立限次，接替后保留原内容额度并标出会话，第三次截断停派',async t=>{

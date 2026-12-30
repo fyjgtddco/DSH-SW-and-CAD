@@ -41,7 +41,8 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     let tool;
     install({ agents, engineeringStepMemory: memory, subagents: {
       async startActivation(spec) {
-        const {active,workers}=state();
+        const snapshot=state(),{workers}=snapshot;
+        const active=snapshot.codingJob?.active?.worker===spec.childId?snapshot.codingJob.active:snapshot.active;
         const parentId=active.role==='planner' ? rootId : workers.planner;
         assert.equal(spec.parent,agents.get(parentId),active.role+' 必须由指定的在线父会话派出');
         const delegationDepth=(spec.parent.session.header.delegationDepth??0)+1;
@@ -161,11 +162,12 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     assert.equal((await reply()).active.cardId,'route');
     assert.match(state().active.packet.cardReviewHelp,/scope 逐字摘取/);
     const plan=state().cardPlan, ids=plan.selected.map(c=>c.id);
+    const checkSources=!installed||Array.isArray(plan.selectionOptimization?.dispositionIds);
     const projected=memory.project({sessionId:state().active.worker,messages:[],tools:[{name:'engineering_analysis_step'}]}).options;
     const initial=JSON.parse(JSON.parse(projected.messages[1].content[0].text).packet);
     assert.deepEqual(Object.keys(initial.submission.designDependencies),ids);
-    assert.deepEqual(initial.submission.dataJson.parameters.modelChecks.map(x=>x.scopeKey),plan.requiredChecks);
-    assert.deepEqual(initial.submission.dataJson.unresolved,[]);
+    assert.deepEqual(initial.submission.data.parameters.modelChecks.map(x=>x.scopeKey),plan.requiredChecks);
+    assert.deepEqual(initial.submission.data.unresolved,[]);
     assert.ok(initial.confirmedInputs.scopePurpose&&!initial.baseline.inputs);
     for(const r of plan.relations.filter(r=>r.mode.startsWith('全选')))assert.ok(initial.submission.designDependencies[r.owner].includes(r.target));
     assert.ok(ids.includes('V5-C01-014') && ids.includes('V5-C01-015'));
@@ -195,6 +197,7 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
       inputs:[],outputs:id===final?Object.keys(values).map(key=>({key,unit:'mm'})):[{key:'decision',unit:'text'}],
       dependencies:plan.relations.filter(r=>r.owner===id).map(r=>({cardId:r.target,field:'decision',unit:'text'})),
       checks:[{id:'check',criterion:'校验适用性和设计结果'}]}));
+    if(checkSources)problems.find(c=>c.id===final).inputs.push({key:'initialSpan',value:300,unit:'mm',question:'按两段等长连杆选定的设计跨度'});
     assert.equal((await badSubmit({problems:[{...problems[0],inputs:bad.fields}]})).error,'PROJECT_SCOPE_ONLY');
     assert.equal((await badSubmit({problems:[problems[0]]})).error,'PROJECT_DIMENSION_OUTPUT_REQUIRED');
     const miss=await badSubmit({problems});
@@ -221,12 +224,20 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     assert.match(sameReject.hint,/why 与 exclusionCheck 不得完全相同/);
     problems.at(-1).cardReview=audit;
     assert.equal((await badSubmit({problems,excluded:[{id:'dsh-cad-handoff',decision:'仅仿真'}]})).error,'PROJECT_DELIVERY_CONFIRMATION_REQUIRED');
-    assert.match((await badSubmit({problems})).error,/PROJECT_MODEL_PLAN_INVALID/);
-    assert.match((await badSubmit({problems,modelParts})).error,/没有接入/);
+    const candidateReviews=[];
+    if(checkSources){
+      const [frame]=plan.selectionOptimization.dispositionIds;
+      assert.match((await badSubmit({problems})).error,/CARD_CANDIDATE_DISPOSITION/);
+      assert.ok((await act('prepare',{batchIds:[0]})).cards.some(c=>c.id===frame&&c.body));
+      candidateReviews.push({id:frame,decision:'equivalent',problemId:'V5-C01-001',scope:'抓取搬运工件',
+        reason:'基座和连杆的装配原点、轴向及相对位置由坐标系基准题统一定义'});
+    }
+    assert.match((await badSubmit({problems,candidateReviews})).error,/PROJECT_MODEL_PLAN_INVALID/);
+    assert.match((await badSubmit({problems,candidateReviews,modelParts})).error,/没有接入/);
     // 验收项直接使用的计算结果有效，虚构字段、悬空题和缺证仍被拒。
     const calcTask={...problems[0],problem:'换算连杆可达距离',id:'reachMargin',role:'math',rule:'convert',
       dependencies:[{cardId:final,field:'length',unit:'mm'}],outputs:[{key:'distance',unit:'mm'}]};
-    const byCheck={problems:[...problems,calcTask],modelParts,modelChecks};
+    const byCheck={problems:[...problems,calcTask],modelParts,modelChecks,candidateReviews};
     assert.match((await badSubmit(byCheck)).error,/PROJECT_UNUSED_RESULT/);
     const used={...byCheck,modelChecks:[...modelChecks,{part:'assembly',basis:'reachMargin.distance',criterion:'复核可达距离'}]};
     assert.match((await badSubmit({...used,modelChecks:[...modelChecks,{...used.modelChecks.at(-1),part:'ghost'}]})).error,/PROJECT_MODEL_PLAN_INVALID/);
@@ -238,7 +249,7 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
       return result;
     });
     assert.equal(failed.error,'EXPERT_EVIDENCE_OR_UNRESOLVED');
-    st=await finish({problems,modelParts,modelChecks});
+    st=await finish({problems,modelParts,modelChecks,candidateReviews});
     assert.equal(state().chosenCards.find(c=>c.id===extra).review.scope,audit.scope);
     const designAudit={verdict:'pass',missingSpecialty:false,gaps:[],findings:{
       相关性:final+' 搬运需要明确平面定位基准',完整性:'基座、连杆及工作空间均有安排',必要性:'控制接口用于搬运定位验收',
@@ -246,6 +257,12 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     assert.equal(st.active.cardId,'dsh-design-audit');
     assert.equal(st.role,'design');
     assert.equal(st.active.stepId,'2.4');
+    if(checkSources){
+      const audit=state().active.packet;
+      assert.deepEqual(audit.mathFirst,[final]);
+      assert.equal(audit.problems.find(c=>c.id===final).inputs[0].value,300);
+      assert.deepEqual(audit.candidateReviews,candidateReviews);
+    }
     assert.deepEqual(await plannerWake,parallel?{kind:'enter',messages:[otherMessage]}:{kind:'reject'},'纯内部唤醒阻止外层追加目录，混合消息只消费插件内部请求');
     const {worker,identity}=state().active;
     const impostor={session:{id:worker,header:{parentSession:rootId}}};
@@ -279,13 +296,22 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     const priorDraft=a2.packet.submission.dataJson.draftId;
     assert.ok(priorDraft);
     const incomplete=problems.map(c=>c.id===final?{...c,dependencies:[]}:c);
-    const reject=await submit({problems:incomplete},{basis:[]});
+    const reject=await submit({problems:incomplete,candidateReviews},{basis:[]});
     assert.equal(reject.quotaRefunded,true,JSON.stringify(reject).slice(0,250));
     assert.equal(state().rounds.used,0);
     assert.ok(reject.draftId);
     assert.match(reject.fixTogether.join(),/缺前置/);
     assert.match(reject.fixTogether.join(),/modelParts/);
     assert.match(reject.fixTogether.join(),/basis/);
+    if(checkSources){
+      const updated=memory.project({sessionId:a2.worker,messages:[],tools:[{name:'engineering_analysis_step'}]}).options;
+      const pkt=JSON.parse(JSON.parse(updated.messages[1].content[0].text).packet);
+      assert.notEqual(priorDraft,reject.draftId);
+      assert.equal(pkt.submission.data.draftId,reject.draftId);
+      const targeted=await act('read',{ids:[final]});
+      assert.equal(targeted.draftId,reject.draftId);
+      assert.deepEqual(targeted.problems,[incomplete.find(c=>c.id===final)]);
+    }
     const stale=await rejected(()=>act('submit',{draftId:'other'}));
     assert.equal(stale.error,'ROUTE_DRAFT_STALE');
     assert.equal(stale.draftId,reject.draftId);
@@ -310,9 +336,11 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     assert.deepEqual(Object.keys(state().active.packet.submission.dataJson.parameters),state().active.packet.outputs.map(f=>f.key));
     assert.deepEqual(state().executionPlan.order,state().cards.map(c=>c.id));
     assert.equal(state().executionPlan.stepId,'2.5');
+    if(checkSources)assert.deepEqual(state().executionPlan.parallelPlan.mathFirst,[final]);
     if(parallel){
       const jobs=Object.values(state().parallel.tasks);
-      assert.equal(jobs.length,state().parallel.maxConcurrency);
+      assert.ok(jobs.length>=2&&jobs.length<=state().parallel.maxConcurrency);
+      for(const role of ['design','math'])assert.ok(jobs.filter(j=>j.role===role).length<=2);
       assert.equal(new Set(jobs.map(job=>job.worker)).size,jobs.length);
       assert.ok(jobs.every(j=>j.status==='running'));
     }
@@ -329,6 +357,11 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
       }
       if(st.role==='math'){
         assert.equal(state().active.packet.target,final);
+        if(checkSources){
+          const initial=state().active.packet.inputs.initialSpan;
+          assert.equal(initial.value,300);
+          assert.equal(initial.source,'2.1 设计初值');
+        }
         assert.match((await submit(outMM)).error,/MATH_RESULT_REQUIRED/);
         st=await finish(outMM,{calculations:calc});
         assert.equal(state().active.packet.math.values.length.value,150);
@@ -359,8 +392,13 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
       assert.equal(row.boundParameters[key].receipt.sha256,row.receipt.calculations.sha256);
     }
     if(st.role==='coding')st=await finish({scripts});
-    assert.equal(state().coding.length,1);
-    assert.deepEqual(state().coding[0].parameters.scripts[0].program[1],['circle',0,0,40]);
+    if(parallel){
+      assert.ok(state().codingJob?.active,'脚本在后台运行');
+      assert.equal(st.codingProgress.independent,true);
+    }else{
+      assert.equal(state().coding.length,1);
+      assert.deepEqual(state().coding[0].parameters.scripts[0].program[1],['circle',0,0,40]);
+    }
     assert.equal(st.active.cardId,'dsh-cad-handoff');
     assert.equal(st.question,undefined);
     const cadSpec={parts:[{id:'link',geometry:'矩形连杆',materialOrModel:'铝合金',
@@ -386,8 +424,53 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     // 同一问题集补算沿用上次 Design 的审核，变更组合时必须重审。
     assert.notEqual(st.active.cardId,'dsh-design-audit','相同计划的补算不应重复唤醒审核');
     assert.equal(state().executionPlan.route,state().route.receipt.result.sha256);
-    assert.equal(state().coding.length,1);
+    if(!parallel)assert.equal(state().coding.length,1);
+    else assert.equal(state().codingJob.active.identity.baselineVersion,state().baselineVersion);
     assert.equal(st.active?.cardId,'dsh-cad-handoff',JSON.stringify(st).slice(-400));
+    if(!parallel){
+      // 隔离夹具模拟旧版已接受的非法归属。原始双档不动，新结果必须由来源岗重新提交。
+      const old=state(),oldReceipt=old.results[extra].receipt.result;
+      const original=readFileSync(oldReceipt.path);
+      old.results[extra].boundParameters.decision.part='absent';
+      writeFileSync(statePath,JSON.stringify(old));
+      const limited=old.active;
+      for(let i=0;i<3;i++)assert.match((await submit(cad,{checks})).error,/CARD_BINDING_PART_UNKNOWN/);
+      assert.equal(state().phase,'returned');
+      assert.equal((await call(root,'status')).sourceIssues[0].key,'decision');
+      const replan=await call(root,'replan',{reason:'按实际模型清单修订原控制接口归属'});
+      assert.equal(replan.active?.cardId,'route',JSON.stringify(replan).slice(-420));
+      assert.deepEqual(state().lastInvalidation.invalidatedCompleted,[extra]);
+      assert.deepEqual(state().coding,old.coding);
+      const draftId=state().active.packet.submission.dataJson.draftId;
+      st=await finish({},{draftId,recommendation:undefined});
+      assert.equal(st.active.cardId,'dsh-design-audit');
+      assert.equal(state().active.packet.signedResults[extra].withdrawn,true);
+      assert.equal((await call(agents.get(limited.worker),'submit',{},limited.identity)).ok,false);
+      st=await finish({...designAudit,alternative:extra+' 根据点位控制方式逐项复查搬运信号与定位接口'});
+      assert.equal(st.active.cardId,extra);
+      assert.equal(state().active.packet.sourceIssues[0].part,'absent');
+      const {parameters,checks:priorChecks}=old.results[extra];
+      const partial=await act('submit',{parameters,checks:priorChecks,calculations:'复核本项目的控制接口和信号覆盖范围',unresolved:[]});
+      assert.equal(partial.quotaRefunded,true);
+      assert.deepEqual(Object.keys(partial.repairFields).sort(),['basis','bindings','draftId','recommendation']);
+      const a=state().active,patch={draftId:partial.draftId,parameters,unresolved:[],recommendation:'按点位控制完成接口归属复核',
+        basis:['临时夹具接口确认 R2'],bindings:{decision:{part:'assembly',location:'控制接口',meaning:'运动范围',
+          datum:'基座中心',condition:'桌面搬运',derivation:'按作业平面确定安装条件'}}};
+      assert.equal((await act('submit',{...patch,parameters:{}})).error,'STEP_DRAFT_FIELDS');
+      const issued=await act('submit',patch);
+      assert.equal(issued.phase,'closing',JSON.stringify(issued).slice(0,300));
+      st=await next(a);
+      const current=state();
+      assert.equal(st.active.cardId,'dsh-cad-handoff');
+      assert.notEqual(current.results[extra].receipt.result.sha256,oldReceipt.sha256);
+      assert.ok(readFileSync(oldReceipt.path).equals(original));
+      const ref=extra+'.decision';
+      assert.equal(current.active.dependencies.find(d=>d.name===ref).source.baselineVersion,current.baselineVersion);
+      const full=await act('read',{bindings:[ref]});
+      assert.equal(full.bindings[0].part,'assembly');
+      assert.equal(full.bindings[0].identity.baselineVersion,current.baselineVersion);
+      assert.ok(!current.active.packet.parameterBindings.some(b=>b.part==='absent'));
+    }
     cadSpec.parts[0].dimensions[0].value=150;
     assert.match((await submit(cad,{checks})).error,/CAD_SPEC_INVALID/);
     cadSpec.parts=modelParts.map(p=>({id:p.id,geometry:p.shape==='box'?'矩形连杆':'圆柱底座',materialOrModel:'铝合金',
@@ -405,6 +488,20 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     assert.equal((await finish({verdict:'pass',findings,issues:[],cardAudit})).question.kind,'final');
     gate('EXPERT_HUMAN_APPROVAL_REQUIRED');
     assert.equal((await reply()).phase,'approved');
+    if(parallel){
+      const frozen=state(),job=frozen.codingJob.active;
+      assert.deepEqual(frozen.handoff.pendingDraftParts.sort(),['base','link']);
+      gate('EXPERT_CODING_PENDING');
+      const deliver=scripts=>call(agents.get(job.worker),'submit',{parameters:{scripts},
+        calculations:'按临时夹具方案推导',checks:[],basis:['临时夹具 R1'],unresolved:[]},job.identity);
+      assert.match((await deliver([{...scripts[0],op:'eval'},scripts[1]])).error,/DRAFT_SCRIPT_INVALID/);
+      assert.equal(state().phase,'approved');
+      assert.equal((await deliver(scripts)).phase,'closing');
+      assert.equal((await next(job)).phase,'approved');
+      assert.equal(state().codingJob,undefined);
+      assert.deepEqual(state().handoff,frozen.handoff);
+      assert.deepEqual(state().approval,frozen.approval);
+    }
     gate('OK');
     const saved=state();
     const roles=new Set([...Object.keys(saved.workers),...saved.history.filter(h=>h.parallelTaskId).map(h=>h.role)]);
@@ -478,7 +575,7 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     writeFileSync(statePath,JSON.stringify(wrongOrder));
     gate('PROJECT_ROUTE_STALE');
     writeFileSync(statePath,JSON.stringify(saved));
-    assert.equal(saved.handoff.drafts.link.program.at(-1)[1],20);
+    assert.equal(saved.coding[0].parameters.scripts.find(s=>s.part==='link').program.at(-1)[1],20);
     const probe=spawnSync('python',['-B','-c',`
 import sys,runpy
 from unittest.mock import Mock

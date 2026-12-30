@@ -17,6 +17,42 @@ const equal = (a, b) => FIELDS.every(key => a?.[key] === b?.[key]);
 const copy = value => JSON.parse(JSON.stringify(value));
 const permitFor = (step, message) => step.isolated ? sha(JSON.stringify([message.id, message.content])) : message.id;
 const allowed = (step, name) => (step.tools ?? [TOOL, 'ask_user_question']).includes(name);
+
+// snapshotEvents 是追加日志。压缩后的 replace 只能改写本步同一回执的正文，
+// 不能算作第二次调用、给缺失的原回执补签，或改变成败与所属步骤。
+function stepResults(events, step) {
+  const results = new Map(), calls = new Map();
+  for (const { type, seq, data, surfaceOp, sourceEventSeqs } of events) {
+    if (!Number.isSafeInteger(seq) || seq <= step.floor) continue;
+    if (type === 'assistant/message' && Array.isArray(data?.message?.content) && (surfaceOp === 'append' || surfaceOp === undefined)) {
+      for (const b of data.message.content)
+        if (b?.type === 'tool-call' && !calls.has(b.id)) calls.set(b.id, data);
+    }
+    if (type !== 'tool/result') continue;
+    const m = data?.message, id = m?.toolCallId;
+    if (m?.role !== 'tool' || typeof id !== 'string' || !id || (m.source && (m.source.kind !== 'tool' || m.source.callId !== id)) ||
+        !Array.isArray(m.content) || (m.isError !== undefined && typeof m.isError !== 'boolean')) continue;
+    const content = m.content.filter(b => b?.type === 'text' && typeof b.text === 'string');
+    if (!content.length) continue;
+    const current = results.get(id);
+    if (surfaceOp === 'append' || surfaceOp === undefined) {
+      // 计入工具使用和归档结算的原回执也必须与同一轮调用配对。旧日志可能只有工具回执。
+      const call = calls.get(id);
+      if (call && (call.turn !== data.turn || call.step !== data.step)) continue;
+      if (!current) results.set(id, { seq, latest:seq, data, content });
+      continue;
+    }
+    const target = surfaceOp?.startSeq;
+    if (!current || surfaceOp?.op !== 'replace' || target !== surfaceOp.endSeq || seq <= current.latest ||
+        (target !== current.seq && target !== current.latest) ||
+        (sourceEventSeqs !== undefined && (!Array.isArray(sourceEventSeqs) || sourceEventSeqs.length !== 1 || sourceEventSeqs[0] !== target)) ||
+        data.turn !== current.data.turn || data.step !== current.data.step ||
+        m.id !== current.data.message.id || m.isError !== current.data.message.isError) continue;
+    current.latest = seq;
+    current.content = content;
+  }
+  return results;
+}
 // ══ 【2026-12-18 · BUG-002 修复】退化重复输出不得进入步骤记忆指纹与回放 ══
 // 现场：worker 第 5 回合把同一句「请回答 3 道题」复述到 102091 字符（仅 222 个不同字符），
 //   随后以 EMPTY_RESPONSE 崩掉。旧 stream() 把该回合的 text 块照常写入 outputs 指纹，
@@ -88,6 +124,104 @@ function dependencies(values, key, declaredVersions = new Map()) {
   });
 }
 
+// 主机在 max-tokens 时会丢弃工具块。仅只读预检可补最后一个外层 }，不移动字段。
+// 扫描时跳过带转义的字符串，并拒绝重名键，避免 JSON.parse 悄悄选取最后一个值。
+function repairToolEnvelope(raw, key) {
+  const objects = [];
+  let remove = -1;
+  try {
+    for (const { 0: token, 1: colon, index } of raw.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?|[{}]/g)) {
+      if (token === '{') objects.push(new Set());
+      else if (token === '}') {
+        if (objects.length === 1 && remove < 0) {
+          const tail = raw.slice(index + 1);
+          if (/^\s*}\s*$/.test(tail)) { remove = raw.lastIndexOf('}'); break; }
+          if (!/^\s*,\s*"(?:taskId|stepId|cardId|baselineVersion)"\s*:/.test(tail)) return;
+          remove = index;
+          continue;
+        }
+        objects.pop();
+      } else if (colon) {
+        const name = JSON.parse(token.slice(0, -colon.length)), keys = objects.at(-1);
+        if (!keys || keys.has(name) || (remove >= 0 && !FIELDS.includes(name))) return;
+        keys.add(name);
+      }
+    }
+    const missing = remove < 0;
+    if (missing && (objects.length !== 1 || key.cardId !== 'route' || !raw.trimEnd().endsWith('}'))) return;
+    const fixed = missing ? raw + '}' : raw.slice(0, remove) + raw.slice(remove + 1);
+    const args = JSON.parse(fixed);
+    if (!equal(args, key) || Object.keys(args).length !== FIELDS.length + 2 ||
+        !args.data || typeof args.data !== 'object' || Array.isArray(args.data)) return;
+    const { parameters, previewId } = args.data;
+    if (!(parameters && typeof parameters === 'object' && !Array.isArray(parameters)) &&
+        !(key.cardId === 'route' && typeof previewId === 'string' && previewId.trim())) return;
+    if (args.action !== 'submit' && !(key.cardId === 'route' && args.action === 'validate_route')) return;
+    if (missing && (args.action !== 'validate_route' || FIELDS.some(k => Object.hasOwn(args.data, k)))) return;
+    return { fixed, kind: missing ? 'missing-root-brace' : 'extra-root-brace' };
+  } catch { /* 结构仍不完整，保留原始中断。 */ }
+}
+
+// 只暂存单个工具调用的收尾帧。block-end 是宿主和工具守卫共同采用的最终参数。
+async function* checkedToolStream(chunks, step, options, repair) {
+  const { cardId, stepId } = step.identity;
+  const eligible = (stepId === '2.1' && cardId === 'route') || (stepId === '2.4' && cardId === 'dsh-design-audit');
+  if (!step.isolated || !eligible || !options.tools?.some(t => t.name === TOOL)) {
+    yield* chunks;
+    return;
+  }
+  let index, id, delta = '', tokens, tail, single = true;
+  for await (const chunk of chunks) {
+    if (chunk.type === 'usage') tokens = chunk.usage?.outputTokens;
+    if (chunk.type === 'block-start' && chunk.blockType !== 'reasoning') {
+      if (index !== undefined || chunk.blockType !== 'tool-call' || !Number.isInteger(chunk.index)) single = false;
+      index = chunk.index;
+    }
+    if (chunk.type === 'block-end' && !['reasoning', 'tool-call'].includes(chunk.block?.type)) single = false;
+    if (chunk.type === 'tool-call-delta') {
+      id ??= chunk.id;
+      if (index === undefined || index !== chunk.index || id !== chunk.id || (chunk.name && chunk.name !== TOOL) ||
+          typeof chunk.argumentsDelta !== 'string' || delta.length + chunk.argumentsDelta.length >= 350_000) single = false;
+      if (single) delta += chunk.argumentsDelta;
+    }
+    if (tail) {
+      if (tail.length < 3 && (chunk.type === 'usage' || (chunk.type === 'block-end' && chunk.block?.type === 'reasoning'))) {
+        tail.push(chunk);
+        continue;
+      }
+      if (single && chunk.type === 'finish' && chunk.reason?.kind === 'max-tokens' &&
+          !chunk.replayState && !options.signal?.aborted && Number.isSafeInteger(tokens) && tokens > 0 &&
+          (options.maxTokens == null || tokens < options.maxTokens)) {
+        const result = repairToolEnvelope(delta, step.identity);
+        if (result) {
+          repair.id = id;
+          repair.kind = result.kind;
+          yield { ...tail[0], block: { ...tail[0].block, arguments: result.fixed } };
+          yield* tail.slice(1);
+          tail = undefined;
+          single = false;
+          repair.completed = !options.signal?.aborted;
+          yield repair.completed ? { ...chunk, reason: { kind: 'tool-calls' } } : chunk;
+          continue;
+        }
+      }
+      yield* tail;
+      tail = undefined;
+      single = false;
+    }
+    if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') {
+      if (single && index === chunk.index && typeof id === 'string' && id && id === chunk.block.id &&
+          chunk.block.name === TOOL && !(id in step.calls) && delta === chunk.block.arguments) {
+        tail = [chunk];
+        continue;
+      }
+      single = false;
+    }
+    yield chunk;
+  }
+  if (tail) yield* tail;
+}
+
 export function createStepMemory(ctx) {
   const agents = new Map();
   function entry(agent) {
@@ -95,7 +229,7 @@ export function createStepMemory(ctx) {
     const location = ctx.sessionPersistence.locate(agent.session.header);
     if (!location?.path) throw new Error('STEP_STORAGE_REQUIRED');
     const journal = openJournal(dirname(location.path), agent.session.id);
-    return { agent, journal, state: journal.state() };
+    return { agent, journal, path: location.path, state: journal.state() };
   }
   function save(item, step) {
     item.journal.save({ ...item.journal.state(), stepMemory: step });
@@ -113,6 +247,11 @@ export function createStepMemory(ctx) {
     return entry(agent ?? { session });
   }
   const api = {
+    lastUsage(agent, key) {
+      if (!agent) return;
+      const step=entry(agent).state.stepMemory;
+      if (step && equal(step.identity, identity(key))) return copy(step.lastUsage ?? {});
+    },
     validateDependencies(key, packet, values) {
       dependencies(values, identity(key), declaredDependencyVersions(packet));
     },
@@ -182,6 +321,15 @@ export function createStepMemory(ctx) {
       save(item, step);
       return copy(key);
     },
+    // Only replace the planner's projection. Keep tool permits and the isolation boundary intact.
+    refreshRoute(agent, key, packet) {
+      const item = active(agent, key), step = item.state.stepMemory;
+      if (step.identity.cardId !== 'route' || step.inFlight) throw new Error('STEP_CONTEXT_UNAVAILABLE');
+      const template = JSON.parse(packet)?.submission;
+      const draft = (template?.data ?? template?.dataJson)?.draftId;
+      if (typeof draft !== 'string' || !draft) throw new Error('STEP_ENVELOPE_INVALID');
+      save(item, { ...step, packet });
+    },
     supply(agent, key, values) {
       const item = active(agent, key);
       const step = item.state.stepMemory;
@@ -242,11 +390,9 @@ export function createStepMemory(ctx) {
     usedTool(agent, key, name) {
       const item = active(agent, key);
       const step = item.state.stepMemory;
-      return agent.session.snapshotEvents().some(event => {
-        if (event.seq <= step.floor || event.type !== 'tool/result') return false;
-        const result = event.data.message;
-        return result.isError !== true && step.calls[result.toolCallId]?.name === name;
-      });
+      for (const [id, result] of stepResults(agent.session.snapshotEvents(), step))
+        if (!result.data.message.isError && step.calls[id]?.name === name) return true;
+      return false;
     },
     close(agent, key, receipt) {
       const previous = entry(agent).state.stepMemory;
@@ -267,9 +413,7 @@ export function createStepMemory(ctx) {
       //   · 只忽略「action=submit」且从未拿到回执的幽灵调用：成功提交的 submit 必定有回执
       //     （正是它触发了 pendingClose 与本次 close），失败提交也有回执；没有回执的 submit
       //     只可能是被模型流重试/中断丢弃、从未真正执行的残留记录，不能让它永久阻塞归档。
-      const returned = new Set(agent.session.snapshotEvents()
-        .filter(event => event.seq > step.floor && event.type === 'tool/result')
-        .map(event => event.data.message.toolCallId));
+      const returned = stepResults(agent.session.snapshotEvents(), step);
       const pending = Object.keys(step.calls).filter(id => !returned.has(id) &&
         step.calls[id]?.arguments?.action !== 'submit');
       if (pending.length) throw new Error('STEP_TOOLS_PENDING');
@@ -308,28 +452,35 @@ export function createStepMemory(ctx) {
           ...step.identity, packet: step.packet, dependencies: step.dependencies,
         }) }, ...(confirmedNote ? [confirmedNote] : [])] },
       ];
-      const calls = new Set();
-      for (const event of item.agent.session.snapshotEvents()) {
-        if (event.seq <= step.floor) continue;
-        const message = event.type === 'assistant/message' ? event.data.message
-          : event.type === 'user/message' ? event.data : event.type === 'tool/result' ? event.data.message : null;
-        if (!message) continue;
+      const events = item.agent.session.snapshotEvents();
+      const results = stepResults(events, step);
+      for (const event of events) {
+        if (!Number.isSafeInteger(event.seq) || event.seq <= step.floor ||
+            (event.surfaceOp !== undefined && event.surfaceOp !== 'append')) continue;
+        const message = event.type === 'assistant/message' ? event.data?.message
+          : event.type === 'user/message' ? event.data : null;
+        if (!Array.isArray(message?.content) || event.type !== message.role + '/message') continue;
         if (message.role === 'user' && !step.admitted.includes(permitFor(step, message))) continue;
-        if (message.role === 'tool' && !calls.has(message.toolCallId ?? message.source?.callId)) continue;
-        if (!['user', 'assistant', 'tool'].includes(message.role)) continue;
         // 内容投影与 stream() 记账保持同一白名单：只有 text / tool-call 进入投影与指纹。
         // reasoning 是模型私有草稿：既不在 outputs 指纹里，也可能在签名、redacted 或
         // 不透明 replayState.blocks 上与宿主不一致；一旦带回去，pi-ai replayedAssistant
         // 会因 block 数量/类型不匹配整条降级或报错。所以只搬运已记账的 text/tool-call。
-        const content = message.content.filter(block => block.type === 'text' || block.type === 'tool-call');
+        let content = message.content.filter(block => block?.type === 'text' || (message.role === 'assistant' && block?.type === 'tool-call'));
         // 【2026-12-18 · BUG-002】历史日志里已经记账的退化重复输出同样不得回放。
         if (message.role === 'assistant' && degenerateBlocks(content)) continue;
         if (message.role === 'assistant' && !step.outputs.includes(sha(JSON.stringify(content)))) continue;
-        for (const block of content) {
-          if (block.type !== 'tool-call') continue;
+        // 先核验整条模型输出，再仅回放完整的调用对。并发回执按调用顺序紧随原消息。
+        const paired = [];
+        content = content.filter(block => {
+          if (block.type !== 'tool-call') return true;
           if (!allowed(step, block.name)) throw new Error('STEP_TOOL_FORBIDDEN');
-          calls.add(block.id);
-        }
+          const result = results.get(block.id);
+          if (!result || result.seq <= event.seq || result.data.turn !== event.data.turn || result.data.step !== event.data.step) return false;
+          results.delete(block.id);
+          paired.push({ role:'tool', toolCallId:block.id, source:{ kind:'tool', callId:block.id },
+            content:copy(result.content), isError:result.data.message.isError });
+          return true;
+        });
         // ══ 【2026-12-18 · 修复 replayState 崩溃】assistant 消息必须保留 source ══════════
         // 宿主 dsh-llm.adapterStream → forAdapter() 和 pi-ai 的 toPiAssistant() 都会读
         //   message.source.replayState；旧投影只留下 role/content/toolCallId，source 丢失，
@@ -346,8 +497,6 @@ export function createStepMemory(ctx) {
         if (step.isolated && message.role === 'assistant') {
           // 只重放本步已核验的正文，不带供应商会话引用或不透明的 replayState。
           source = { kind: 'model', provider: message.source?.provider, model: message.source?.model };
-        } else if (step.isolated && message.role === 'tool') {
-          source = { kind: 'tool', callId: message.toolCallId ?? message.source?.callId };
         } else if (message.role === 'assistant' && message.source && typeof message.source === 'object') {
           source = copy(message.source);
           const replay = source.replayState;
@@ -356,12 +505,8 @@ export function createStepMemory(ctx) {
               blocks.some((block, index) => block?.type !== content[index]?.type))) {
             delete source.replayState;
           }
-        } else if (message.role === 'tool' && message.source && typeof message.source === 'object') {
-          source = copy(message.source);
         }
-        if (content.length) messages.push({ role: message.role, content: copy(content),
-          ...(source ? { source } : {}),
-          ...(message.role === 'tool' ? { toolCallId: message.toolCallId, isError: message.isError } : {}) });
+        if (content.length) messages.push({ role: message.role, content: copy(content), ...(source ? { source } : {}) }, ...paired);
       }
       const result = callOptions(options);
       result.sessionId = step.executionId;
@@ -402,22 +547,46 @@ export function createStepMemory(ctx) {
         if (current?.phase !== 'active' || current.inFlight || current.executionId !== step.executionId ||
             !equal(current.identity, step.identity)) throw new Error('STEP_STALE_REQUEST');
         save(item, { ...current, inFlight: true });
-        const blocks = [];
+        const ended = [], repair = {}, lastUsage = {};
+        if (Number.isSafeInteger(projected.options.maxTokens)) lastUsage.maxTokens = projected.options.maxTokens;
+        let verified;
+        function verifyStream() {
+          const record = item.journal.state(), live = record.stepMemory;
+          if (record.pending || live?.phase !== 'active' || !live.inFlight || live.executionId !== step.executionId ||
+              !equal(live.identity, step.identity)) throw new Error('STEP_STALE_RESPONSE');
+          return live;
+        }
         try {
-          for await (const chunk of dispatch(projected.options)) {
-            if (!equal(entry(item.agent).state.stepMemory?.identity, step.identity)) throw new Error('STEP_STALE_RESPONSE');
-            if (chunk.type === 'block-end' && ['text', 'tool-call'].includes(chunk.block?.type)) blocks.push(copy(chunk.block));
+          for await (const chunk of checkedToolStream(dispatch(projected.options), step, projected.options, repair)) {
+            // 高频增量只复用同一日志版本。块边界、结束、登记调用和 guard 始终重验完整记录。
+            if (ctx.sessionPersistence.locate(item.agent.session.header)?.path !== item.path) throw new Error('STEP_STALE_RESPONSE');
+            const revision = item.journal.revision();
+            if (!revision || revision !== verified || !['text-delta','reasoning-delta','tool-call-delta'].includes(chunk.type)) {
+              verifyStream();
+              verified = revision;
+            }
+            if (chunk.type === 'usage') for (const k of ['inputTokens','cacheReadTokens','cacheWriteTokens','outputTokens','totalTokens'])
+              if (Number.isSafeInteger(chunk.usage?.[k])) lastUsage[k] = chunk.usage[k];
+            if (chunk.type === 'block-end' && ['text', 'tool-call'].includes(chunk.block?.type)) {
+              ended.push({ index: chunk.index, block: copy(chunk.block) });
+            }
             yield chunk;
           }
         } finally {
-          const latest = entry(item.agent).state.stepMemory;
+          const latest = verifyStream();
+          if (repair.id && !repair.completed) ended.length = 0;
+          // 宿主按块序号保存消息，正文可能比并发工具更晚结束。无可靠序号时沿用原顺序。
+          if (ended.length > 1 && ended.every(e => Number.isSafeInteger(e.index) && e.index >= 0) &&
+              new Set(ended.map(e => e.index)).size === ended.length) ended.sort((a, b) => a.index - b.index);
+          const blocks = ended.map(e => e.block);
           const calls = { ...latest.calls };
           for (const block of blocks) {
             if (block.type !== 'tool-call') continue;
-            try { calls[block.id] = { name: block.name, arguments: JSON.parse(block.arguments) }; }
-            catch { /* Invalid arguments never acquire a tool execution permit. */ }
+            try { calls[block.id] = { name: block.name, arguments: JSON.parse(block.arguments),
+              ...(repair.id && repair.id === block.id ? { repair: repair.kind } : {}) }; }
+            catch { lastUsage.invalidToolArguments = true; }
           }
-          save(item, { ...latest, inFlight: false, calls,
+          save(item, { ...latest, inFlight: false, calls, lastUsage,
             outputs: blocks.length && !degenerateBlocks(blocks)
               ? [...latest.outputs, sha(JSON.stringify(blocks))] : latest.outputs });
         }

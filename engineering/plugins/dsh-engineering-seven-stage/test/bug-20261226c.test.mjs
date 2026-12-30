@@ -100,6 +100,135 @@ function seedDesignReturn(host, { designId = 'design-1', plannerId = 'planner-1'
   return { s, identity, planner, design };
 }
 
+for (const first of ['replan','decide_evidence']) test('混合退回先 '+first+'，两项处置只启动一轮修订',async()=>{
+  const h=makeHost();
+  try{
+    const gaps=['泵的额定轴功率样本原文未取得，缺少出处','管路压力计算缺少上游阻力系数，须修订依赖。'];
+    const {planner}=seedDesignReturn(h,{gaps,auditReturns:2,missingSpecialty:false});
+    const state=await h.call(h.root,'dispatch');
+    assert.equal(state.evidenceUnavailable.blockingGaps,1);
+    const reason='核查泵站出口设计压力，并重新接入管路阻力系数。'.repeat(12);
+    const actions={replan:{reason},decide_evidence:{choice:'relax',scope:[gaps[0]]}};
+    const second=first==='replan'?'decide_evidence':'replan';
+    const pending=await h.call(h.root,first,actions[first]);
+    assert.equal(pending.ok,true);
+    assert.equal(pending.phase,'returned');
+    assert.equal(pending.auditLoop.returns,2);
+    assert.equal(pending.auditLoop.replans,0);
+    assert.equal(pending.nextAction,second);
+    assert.equal(h.state().active,undefined);
+    assert.equal((await h.call(h.root,'status')).nextAction,second);
+    assert.equal((await h.call(planner,second,actions[second])).ok,false);
+    assert.equal(h.state().baselineVersion,'9');
+    const result=await h.call(h.root,second,actions[second]);
+    assert.equal(result.replanned,true,JSON.stringify(result).slice(0,300));
+    const s=h.state();
+    assert.equal(s.baselineVersion,'10');
+    assert.equal(s.active.identity.cardId,'route');
+    assert.equal(s.lastInvalidation.cause.reason,reason);
+    assert.equal(s.active.packet.request.priorEvidenceDecision.verified,false);
+    assert.deepEqual(s.active.packet.request.priorEvidenceDecision.scope,[gaps[0]]);
+    assert.equal(s.evidenceUnavailable,undefined);
+    assert.equal(s.reauditOnly,undefined);
+    assert.equal(s.auditReplans,1);
+    assert.equal(s.auditReturns,0);
+    assert.equal((await h.call(h.root,second,actions[second])).ok,false);
+    assert.equal(h.state().baselineVersion,'10');
+  }finally{h.cleanup();}
+});
+
+test('制冷系统的验收证据与设计问题并列时，立即一次性列清，补交不等于通过',async()=>{
+  const h=makeHost();
+  try{
+    const gaps=['机组额定制冷量及性能曲线尚未取得原厂样本，不能作为验收依据',
+      '【验收缺证】fan.noise：低速噪声测试缺第三方声学报告','供液管内径大于外径，请重算壁厚。'];
+    seedDesignReturn(h,{gaps,auditReturns:0,missingSpecialty:false});
+    const first=await h.call(h.root,'dispatch');
+    assert.equal(first.nextAction,'decide_evidence');
+    assert.deepEqual(first.evidenceUnavailable.required,gaps.slice(0,2));
+    assert.deepEqual(first.evidenceUnavailable.choices,['supplement','reduce_depth']);
+    assert.equal(first.evidenceUnavailable.blockingGaps,1);
+    assert.equal((await h.call(h.root,'decide_evidence',{choice:'relax'})).error,'EVIDENCE_ACCEPTANCE_REQUIRED');
+    assert.equal((await h.call(h.root,'decide_evidence',{choice:'reduce_depth',scope:[gaps[1]],depth:'外形'})).error,'EVIDENCE_SCOPE_INVALID');
+    assert.equal((await h.call(h.root,'reaudit',{reason:'尚未取得任何新证据'})).error,'EVIDENCE_SUPPLEMENT_REQUIRED');
+    const next=await h.call(h.root,'decide_evidence',{choice:'supplement',sources:['合成试验报告与性能表']});
+    assert.equal(next.nextAction,'replan');
+    assert.equal((await h.call(h.root,'status')).nextAction,'replan');
+    assert.equal(h.state().active,undefined);
+    const result=await h.call(h.root,'replan',{reason:'重新核对验收资料，同时修正供液管壁厚'});
+    assert.equal(result.replanned,true);
+    assert.equal(h.state().active.packet.request.priorEvidenceDecision.verified,false);
+    assert.equal(h.state().auditReplans,1);
+  }finally{h.cleanup();}
+});
+
+test('编排状态只记录岗位工具活动，主会话轮询不伪造进展或消耗提交次数',async()=>{
+  const h=makeHost();
+  try{
+    const {identity,planner}=await openRoute(h);
+    const fail=await h.call(planner,'validate_route',{parameters:{problems:[]}},identity);
+    assert.equal(fail.ok,false);
+    const before=await h.call(h.root,'status');
+    assert.equal(before.routeActivity.action,'validate_route');
+    assert.equal(before.routeActivity.valid,false);
+    assert.ok(before.routeActivity.at>0);
+    const after=await h.call(h.root,'status');
+    assert.equal(after.routeActivity.at,before.routeActivity.at);
+    assert.equal(after.routeMetrics.previews,1);
+    assert.equal(h.state().rounds.used,0);
+  }finally{h.cleanup();}
+});
+
+test('泵站补证可一次登记修订，不能空交来源或重复派发',async()=>{
+  const h=makeHost();
+  try{
+    const gaps=['泵的额定流量和扬程曲线缺少厂家样本','出口管径与接头冲突'];
+    seedDesignReturn(h,{gaps,auditReturns:0});
+    const first=await h.call(h.root,'dispatch');
+    assert.equal(first.nextAction,'decide_evidence');
+    const data={choice:'supplement',replanReason:'按泵的实际曲线重算流量并同步出水口管径'};
+    assert.equal((await h.call(h.root,'decide_evidence',data)).ok,false);
+    assert.equal(h.state().baselineVersion,'9');
+    data.sources=['测试用泵站性能曲线 P-12'];
+    assert.equal((await h.call(h.root,'decide_evidence',data)).replanned,true);
+    const {request}=h.state().active.packet;
+    assert.equal(request.reason,data.replanReason);
+    assert.equal(request.priorEvidenceDecision.verified,false);
+    assert.deepEqual(request.designFeedback.gaps,gaps);
+    assert.equal((await h.call(h.root,'decide_evidence',data)).ok,false);
+    assert.equal(h.state().auditReplans,1);
+  }finally{h.cleanup();}
+});
+
+test('实测已取得但设计仍超限时，不弹出证据决定',async()=>{
+  const h=makeHost();
+  try{
+    seedDesignReturn(h,{gaps:['实测数据与原厂性能曲线均已取得，额定工况压降超限，请修改流道。'],auditReturns:2});
+    const st=await h.call(h.root,'dispatch');
+    assert.equal(st.nextAction,'replan');
+    assert.equal(st.evidenceUnavailable,undefined);
+  }finally{h.cleanup();}
+});
+
+test('先重排再要求补证时，未交来源不派工，补证完成只派一次',async()=>{
+  const h=makeHost();
+  try{
+    const gaps=['样本额定静载出处未取得','安全系数不足，调整截面。'];
+    seedDesignReturn(h,{gaps,auditReturns:2});
+    await h.call(h.root,'dispatch');
+    await h.call(h.root,'replan',{reason:'根据压力计算修订截面'});
+    const noSources=await h.call(h.root,'decide_evidence',{choice:'supplement'});
+    assert.equal(noSources.nextAction,'reaudit');
+    assert.equal((await h.call(h.root,'reaudit',{reason:'没有补齐可验证的出处'})).ok,false);
+    assert.equal(h.state().active,undefined);
+    const result=await h.call(h.root,'reaudit',{sources:['合成测试件试验回执编号 A12']});
+    assert.equal(result.replanned,true);
+    const {request}=h.state().active.packet;
+    assert.equal(request.priorEvidenceDecision.choice,'supplement');
+    assert.equal(request.priorEvidenceDecision.verified,false);
+  }finally{h.cleanup();}
+});
+
 test('BUG-06 只读取证类 action 不计入往返次数；submit 计次且第 3 次仍只允许 submit/support', async () => {
   const host = makeHost();
   try {
@@ -236,15 +365,20 @@ test('BUG-05/06 证据决策与普通重排分开，原路线直接重审并沿�
     const rp2 = await host.call(host.root, 'decide_evidence', { choice:'relax',scope:['公差配合'],reason:'放宽公差配合的题录要求，手册版次待核' });
     assert.equal(rp2.ok, true, JSON.stringify(rp2).slice(0, 300));
     const relaxed = host.state();
-    assert.ok(relaxed.evidenceRelaxed && /放宽/.test(relaxed.evidenceRelaxed.reason), '应记录人工放宽决定');
+    assert.ok(relaxed.evidenceRelaxed && /放宽/.test(relaxed.evidenceRelaxed.reason), '应记录主对话放宽决定');
     assert.equal(relaxed.baselineVersion,beforeVersion);
     assert.deepEqual(relaxed.route,after.route);
     assert.equal(rp2.evidencePolicy.choice,'relax');
-    assert.deepEqual(relaxed.active.packet.humanEvidenceWaiver.scope,['公差配合']);
+    assert.deepEqual(relaxed.active.packet.evidenceWaiver.scope,['公差配合']);
+    assert.equal(relaxed.active.packet.humanEvidenceWaiver,undefined);
+    assert.equal(relaxed.active.packet.evidenceWaiver.decisionSource,'root-session');
+    assert.equal(relaxed.active.packet.evidenceWaiver.actor,host.root.session.id);
+    assert.equal(relaxed.active.packet.evidenceWaiver.humanConfirmed,false);
+    assert.equal(relaxed.evidenceRelaxed.verified,false);
     assert.deepEqual(relaxed.active.packet.standardReceipts,after.designAudit.parameters.standards);
     assert.equal(relaxed.phase, 'solving');
     assert.equal(relaxed.evidenceUnavailable, undefined);
-    // 放宽决定已记录，下一次 Design 审核启动时 startStep 会把它写入任务包（humanEvidenceWaiver）。
+    // 放宽决定已记录，下一次 Design 审核启动时 startStep 会把它写入任务包（evidenceWaiver）。
     assert.equal(relaxed.evidenceRelaxed.at > 0, true);
     assert.equal(relaxed.active?.identity?.cardId, 'dsh-design-audit');
     assert.notEqual(relaxed.active.worker,after.designAudit.worker);
@@ -349,6 +483,8 @@ test('重审仍阻止含额定值和题录字样的结构缺口，模型自报 e
     assert.equal(forged.error,'DESIGN_ALTERNATIVE_REQUIRED');
     const structural='公差配合题录缺失且关节额定载荷未乘动载系数，承载不闭合';
     const notEvidence=['公差配合标准原文待复核，轴承承载能力不足','公差配合题录缺失且缺少额定值','公差配合手册留待复核，预紧力无数值依据',
+      '公差配合题录本页未匹配，厂商样本额定流量与性能曲线仍不可得',
+      '【验收缺证】filter.grade：公差配合题录未匹配，需补过滤等级测试报告',
       '为强度题登记材料牌号与强度的具体来源（标准或手册），明确许用应力折减系数。公差配合题录未匹配。',
       '须给出轴与轴承内圈、座孔与轴承外圈的实际公差带与配合代号。公差配合题录本页未命中。'];
     const result=await submit({verdict:'return',gaps:[structural,...notEvidence,'公差配合题录本页未匹配']});
@@ -357,4 +493,38 @@ test('重审仍阻止含额定值和题录字样的结构缺口，模型自报 e
     assert.equal(h.state().designAudit.parameters.verdict,'return');
     assert.deepEqual(h.state().designAudit.parameters.evidenceGaps,['公差配合题录本页未匹配']);
   }finally{h.cleanup();}
+});
+
+
+// ══ 【2026-12-30 · 机械臂任务 20261230_125025_0C0D2FBD · BUG-02 回归】══════════════════════════
+//   现场：2.4 退回后 nextAction=decide_evidence；主对话按提示先 decide_evidence(relax)，插件自动进入
+//   同路线复审（reauditOnly=true、phase=solving），随后主对话再 replan 被 DESIGN_REPLAN_DENIED 拒绝。
+//   修复：同路线复审在途时 replan 也合法，按原退回缺口重新派工 2.1 修订。
+test('BUG-02 同路线复审在途时主对话仍可 replan 修订设计缺口', async () => {
+  const host = makeHost({ paramDepth: 'full' });
+  try {
+    const gap = '补公差取证链：标准题录中公差配合、几何公差两词未匹配，请补出可复核版本或题录，否则无数值依据。';
+    seedDesignReturn(host, { auditReturns: 2, gaps: [gap], missingSpecialty: false,
+      standards: [{ term: '公差配合', status: '本页未匹配', records: [] }] });
+    await host.call(host.root, 'dispatch');
+    let s = host.state();
+    assert.equal(s.phase, 'returned');
+    assert.equal(s.lastError?.startsWith('EVIDENCE_UNAVAILABLE'), true, '证据不可得应停为 returned: ' + String(s.lastError).slice(0, 120));
+    const relaxed = await host.call(host.root, 'decide_evidence', { choice: 'relax', scope: ['公差配合'], reason: '官方原文抓取 403，仅放宽题录留痕' });
+    assert.equal(relaxed.ok, true, JSON.stringify(relaxed).slice(0, 300));
+    s = host.state();
+    assert.equal(s.phase, 'solving', 'decide_evidence 后进入同路线复审');
+    assert.equal(s.reauditOnly, true);
+    assert.equal(s.active?.identity?.cardId, 'dsh-design-audit');
+    // 关键：此时主对话仍可 replan，而不是被 DESIGN_REPLAN_DENIED 拒绝
+    const rp = await host.call(host.root, 'replan', { reason: '按本轮退回缺口修订：实填 requirements.toolInterface.matchedIds，并修正依赖口径。' });
+    assert.equal(rp.ok, true, JSON.stringify(rp).slice(0, 300));
+    assert.equal(rp.replanned, true);
+    const after = host.state();
+    assert.equal(after.phase, 'solving');
+    assert.equal(after.reauditOnly, undefined, 'replan 后取消同路线复审标记');
+    assert.equal(after.active?.identity?.cardId, 'route', '应重新派工 2.1 总控修订');
+    assert.notEqual(after.baselineVersion, '9', 'replan 后基线版本递增');
+    assert.match(String(after.active?.packet?.request?.reason || after.routeRequest?.reason || ''), /matchedIds/);
+  } finally { host.cleanup(); }
 });

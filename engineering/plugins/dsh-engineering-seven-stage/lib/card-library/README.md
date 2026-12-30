@@ -23,7 +23,13 @@
 
 在有重新分类版卡包的插件目录运行 `node tools/select-cards.mjs --out 选卡.json "输入一" "输入二"`。只做原文预选，不调用模型、联网、代答或修改任务，输出文件须为新路径。selected 是初选，missing 是待确认项。layers.candidates 统计剔除已处理及不可用项后的候选，每层列前十。运行 `node test/catalog-selection.mjs` 检查选排规则。
 
-先看 inputGuide 中的输入、输出和上游线索，再看 selectionOptimization 中的 uncovered 及首批最多四项 readingHints。按实物的尺寸、接口、运动和校核选择，审读建议不会生成 read_cards 回执。validate_route 返回的 sourceGaps 可用真实上游或等价依据解决。
+先看 inputGuide 和 selectionOptimization 中的 requirements、readingHints、readBatches。按工况选择批次，用 `prepare({batchIds:[0,1]})` 合读，批次下标从 0 起。回执如有 remainingBatchIds，继续取剩余批次。同版重读返回摘要，需要正文用 read_cards。首轮落实 dispositionIds，采纳时提交同名设计题和 cardReview，未采纳时用 candidateReviews 说明排除、等价依据或缺口。后两者要指向承担验证的题。第二轮按实际缺口补查，不限死轮次。
+
+2.1 的数值设计题会先交 Math。已确认值用 inputs 中的 key 和 unit 引用。设计初值另填 value，用 question 或 method 说明来源。上游参数用 dependencies 绑定输出，外部资料走核源。validate_route 返回的 sourceGaps 供核对卡面前置，errors 中的派工缺口必须补齐。量纲与操作数检查不能替代 Design 对工况和公式的审核。
+
+总控用 validate_route 做只读预检。回执中的 previewId 仅在当前任务、步骤、版本、总控和草稿下有效。通过后可直接 `submit({previewId})`，有误时只提交 previewId 和变化字段。正式提交仍完整复核并计入原有预算。进程重启后按当前 draftId 或重新预检。正式退稿按最新 draftId 修改，`read({ids:[题号]})` 可查指定草稿题，数组字段整项替换。
+
+status 的 routeMetrics 分开列出归档时首次选卡及卡集变化次数 selectionRounds、2.1 主动读卡调用 readCalls、只读预检 previews、正式提交 submits 和拒收 rejected。预检在下次正式提交时落盘，重启可能丢失尚未落盘的预检统计。选卡计数不代表覆盖率或模型思考次数。
 
 检索先区分设备本体、配套机构和维护工具。场景词可用于核对原卡触发条件，仅凭状态、维护或自主等泛词不能认定适用。卡片缺少可识别的输入或输出时保留空缺。相同正文的字段提取结果可以复用，每次读取仍会重新校验原卡，排除项和引用关系按当前任务计算。
 

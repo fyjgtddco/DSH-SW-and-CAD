@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { optimizeCardSelection } from '../lib/analysis-optimizer.js';
-import { cardInputGuide,planEngineeringCoverage } from '../lib/card-library/engineering-coverage.js';
+import { cardInputGuide,planEngineeringCoverage,syncRequirementCoverage } from '../lib/card-library/engineering-coverage.js';
+import {problem} from '../lib/project-plan.js';
+import {applyRequirementPatch,routePayload} from '../lib/route-revision.js';
 
 const confirmed = value => ({ value, unit: 'text', source: { messageId: 'user-answer' } });
 const row = (id, title = id) => ({ id, title, layer: '按需设计', keywords: ['多少', '不在', '几项', '哪几个', '强度'] });
@@ -212,4 +214,85 @@ test('同行标题、项目符号与输出表分开读取，判据不当作接�
   assert.equal(cardInputGuide(card,'输出：字段 | 数值或状态 | 单位与基准 | 接收岗位 | SW 特征或检验用途：支承面尺寸').outputs,'支承面尺寸');
   assert.equal(cardInputGuide(card,'**输出：候选、数字、模型接口、试验要求或验收结论**\n待实测的中心距').outputs,'待实测的中心距');
   assert.equal(cardInputGuide(card,'**输入**：转速与力矩\n**通过证据 | 失败/缺项**\n校核合格').outputs,undefined);
+});
+
+
+test('同名不能证明需求已满足，原档有实际判据才关联。重新编排清理失效题并保留适用的已选卡',()=>{
+  const opt={requirements:[
+    {id:'duty',goal:'动载荷与工作循环',matchedIds:['V7-J02-R3-01-008']},
+    {id:'toolInterface',goal:'工具接口与末端载荷',source:'inputs.scopePurpose',matchedIds:[]}
+  ],selectedCards:[{id:'V7-J02-R3-01-008',coverage:['动载荷与工作循环']}],uncovered:['工具接口与末端载荷'],complete:false};
+  const duty={id:'V7-J02-R3-01-008',expertCard:{sha256:'a'.repeat(64)}};
+  const item={id:'toolInterface',role:'design',outputs:[{key:'force',unit:'N'}],checks:[{criterion:'杠杆弯矩与最大夹紧力分别验算'}]};
+  assert.deepEqual(syncRequirementCoverage(opt,[item,duty]).requirements[1].matchedIds,[]);
+  item.checks[0].criterion='依据 confirmedInputs.scopePurpose 核对工具质量与作用点的载荷上限';
+  const bound=syncRequirementCoverage(opt,[item,duty]);
+  assert.deepEqual(bound.requirements.map(r=>r.matchedIds),[[duty.id],[item.id]]);
+  assert.deepEqual(bound.uncovered,[]);
+  assert.equal(bound.complete,false);
+  const removed=syncRequirementCoverage(bound,[duty]);
+  assert.deepEqual(removed.requirements.map(r=>r.matchedIds),[[duty.id],[]]);
+  assert.deepEqual(removed.uncovered,opt.uncovered);
+  for(const reissue of [[item],[item,{id:duty.id,role:'design'}]]){
+    const next=syncRequirementCoverage(bound,reissue);
+    assert.deepEqual(next.requirements[0].matchedIds,[]);
+    assert.deepEqual(next.uncovered,['动载荷与工作循环']);
+  }
+  assert.deepEqual(opt.requirements[1].matchedIds,[]);
+});
+
+test('异名题多对多映射可局部更新，验收项或直接取数缺失、错挂、冲突、旧题号都被拒绝',()=>{
+  const opt={requirements:[{id:'hot',goal:'热态压力',source:'inputs.temperature'},{id:'life',goal:'高温寿命',source:'inputs.cycles'}]};
+  const tank={id:'tankLimit',role:'design',problem:'计算容器壁压',method:'按热态许用曲线核验',inputs:[],
+    outputs:[{key:'pressure',unit:'MPa'}],checks:[{id:'test',criterion:'按 cycles 热载历程验算疲劳寿命'}],
+    dependencies:[{cardId:'inlet',field:'flow',unit:'L/s'}]};
+  const inlet={...tank,id:'inlet',dependencies:[],outputs:[{key:'flow',unit:'L/s'}],checks:[{id:'flow',criterion:'峰值流量与泵曲线核对'}]};
+  const model={checks:[{scopeKey:'temperature',basis:'tankLimit.pressure'}]};
+  const matrix=[{id:'hot',matchedIds:['tankLimit','inlet']},{id:'life',matchedIds:['tankLimit']}];
+  const params={problems:[tank,inlet],requirements:matrix};
+  applyRequirementPatch(params,[],opt);
+  const problems=params.problems.map(t=>problem(t));
+  assert.deepEqual(problems[0].requirementIds,['hot','life']);
+  assert.deepEqual(syncRequirementCoverage(opt,problems,model).requirements.map(r=>r.matchedIds),matrix.map(r=>r.matchedIds));
+  assert.throws(()=>syncRequirementCoverage(opt,problems),/PROJECT_REQUIREMENT_INVALID/);
+  assert.throws(()=>syncRequirementCoverage(opt,[{...problems[0],dependencies:[]},problems[1]],model),/PROJECT_REQUIREMENT_INVALID/);
+  assert.throws(()=>syncRequirementCoverage(opt,[{...problems[0],requirementIds:['old']}],model),/PROJECT_REQUIREMENT_INVALID/);
+  for(const requirements of [[{id:'hot',matchedIds:['removed']}],[{id:'gone',matchedIds:[]}],[matrix[0],matrix[0]],[]]){
+    assert.throws(()=>applyRequirementPatch({problems,requirements},[],opt),/ROUTE_PATCH_INVALID/);
+  }
+  assert.throws(()=>applyRequirementPatch({problems,requirements:matrix},[{id:'tankLimit',requirementIds:['life']}],opt),/ROUTE_PATCH_INVALID/);
+  assert.throws(()=>problem({...tank,requirementIds:'life'}),/PROJECT_PROBLEM_FIELDS/);
+  const {parameters}=routePayload({draftId:'next',requirements:[{id:'hot',matchedIds:['tankLimit']}]});
+  parameters.problems=problems;
+  applyRequirementPatch(parameters,[],opt);
+  assert.deepEqual(parameters.problems.map(p=>p.requirementIds),[['hot','life'],[]]);
+  assert.deepEqual(problems[1].requirementIds,['hot']);
+});
+
+test('预检同时列出失效需求、错挂与伪供数，按实际字段核对直接使用方，不沿整条链放行',()=>{
+  const opt={requirements:[
+    {id:'hot',goal:'容器热态限值',source:'inputs.scopeHeat',suggestedChecks:['核对热态压差与壳体承压']},
+    {id:'cycle',goal:'周期寿命',source:'inputs.scopeLife',matchedIds:['verified']}
+  ]};
+  const task=(id,key,criterion,dependencies=[])=>({id,outputs:[{key,unit:'MPa'}],checks:[{criterion}],dependencies,requirementIds:['hot']});
+  const pump=task('inlet','pressure','需求 hot 核对热态压差与壳体承压，pressure 不超过允许上限');
+  const line=task('pipe','drop','需求 hot 核对 drop 和热态压力裕度',[{cardId:'inlet',field:'pressure',unit:'MPa'}]);
+  const wrong=task('gauge','scale','需求 hot 核对 scale 量程',[{cardId:'inlet',field:'unknown',unit:'MPa'}]);
+  const further=task('outlet','loss','需求 hot 核对 loss',[{cardId:'pipe',field:'drop',unit:'MPa'}]);
+  const model={checks:[pump,line,wrong,further].map(t=>({basis:t.id+'.'+t.outputs[0].key,criterion:'核对热态边界'}))};
+  const legacy={...wrong,id:'verified',requirementIds:['cycle']};
+  const evaluate=rows=>syncRequirementCoverage(opt,[...rows,legacy],model,{reviewedIds:['verified']});
+  assert.deepEqual(evaluate([line,pump]).requirements.map(r=>r.matchedIds),[['inlet','pipe'],['verified']]);
+  assert.throws(()=>evaluate([wrong,line,pump,further,{...wrong,id:'bad',requirementIds:['deleted']}]),e=>{
+    assert.deepEqual(e.errors.map(x=>x.problemId).sort(),['bad','gauge','outlet']);
+    assert.ok(e.errors.every(x=>x.fields.includes('requirementIds')&&x.missingPath.includes(x.problemId)));
+    assert.match(e.errors.find(x=>x.problemId==='gauge').hint,/gauge\.scale.*scopeHeat/);
+    return true;
+  });
+  for(const criterion of ['需求 hot','需求 hot，仅登记 pressure','核对热态压差与壳体承压 pressure']){
+    assert.throws(()=>evaluate([{...pump,checks:[{criterion}]}]),/PROJECT_REQUIREMENT_INVALID/);
+  }
+  assert.throws(()=>evaluate([{...line,outputs:[{key:'different'}]},pump]),/PROJECT_REQUIREMENT_INVALID/);
+  assert.throws(()=>evaluate([{...line,dependencies:[]},pump]),/PROJECT_REQUIREMENT_INVALID/);
+  assert.throws(()=>evaluate([{...line,dependencies:[{...line.dependencies[0],unit:'mm'}]},pump]),/PROJECT_REQUIREMENT_INVALID/);
 });

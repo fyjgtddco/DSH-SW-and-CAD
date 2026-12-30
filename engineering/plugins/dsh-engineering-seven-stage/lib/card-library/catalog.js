@@ -1,5 +1,5 @@
-import {fieldNeeds,refineScope,spaceEnvironment,modelSearchTerms,wheelRail,wholeTerm,serviceTool} from './fields.js';
-import {cardEligibility,cardInputGuide,planEngineeringCoverage} from './engineering-coverage.js';
+import {fieldNeeds,refineScope,scopeText,spaceEnvironment,modelSearchTerms,wheelRail,wholeTerm,serviceTool} from './fields.js';
+import {cardEligibility,cardInputGuide,planEngineeringCoverage,scopeFacts} from './engineering-coverage.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,6 +22,7 @@ const bodies = json('逐卡正文校验.json');
 //   注意：仍须以 catalog() 加载成功为前提（未下载卡包时 catalog() 抛 CARD_INDEX_NOT_FOUND），
 //   这里保持纯函数判定，不提前触发加载；暂停卡由调用方/ fullCard 拦截。
 export const canInspect=id=>Object.hasOwn(bodies,id) || Object.hasOwn(pins,id);
+export const cardVersion=id=>pins[id]?.sha256??bodies[id]?.[1];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 // ══ 【2026-12-19 · 专家卡唯一数据源：弹窗下载的专家卡包】══════════════════════════════
 // 只认工程模式首次启动弹窗第 2 步下载并解压到插件目录的 dsh-sw-and-cad-card：
@@ -429,9 +430,9 @@ function scopeTerms(text){
 
 // 每个已确认问题独立提取检索词，词只用于发现候选，不能替代适用性证据。
 function answerGroups(inputs){
-  return Object.entries(inputs).filter(([key,v])=>key.startsWith('scope')&&v.source?.messageId&&v.unit==='text')
+  return Object.entries(inputs).filter(([key,v])=>key.startsWith('scope')&&key!=='scopeInterfaceData'&&v.source?.messageId&&v.unit==='text')
     .map(([key,v])=>{
-      const answer=positiveFacts(v.value);
+      const answer=positiveFacts(scopeText(v.value));
       const keywords=expandTerms([answer],catalog());
       const more=[
         [/沿用现有安装面|安装孔/,'安装基准 配合 定位'],
@@ -471,7 +472,7 @@ export function scopeDetails(baseline) {
     if (!/平面|空间轨迹|姿态|三维|垂直升降/.test(raw))
       add('scopeMotion','末端需要怎样运动？这会影响自由度和构型选择。',['平面内移动','空间定位，工具方向固定','空间定位并改变工具姿态']);
   }
-  const terms=[raw,...Object.values(inputs).filter(r=>r.source?.messageId).map(r=>r.value)];
+  const terms=[raw,...Object.values(inputs).filter(r=>r.source?.messageId).map(r=>scopeText(r.value))];
   if(baseline.expandCards){
     const explicit=positiveFacts(terms.join('，'));
     if(!arm && /液压缸|液压油缸/.test(explicit) && /同步/.test(explicit) && !/同步速度|速度同步|同步位移|位移同步|位置同步|行程同步/.test(explicit))
@@ -512,9 +513,9 @@ export function scopePlan(baseline,limit=8) {
 function recallContext(baseline,limit=8) {
   const raw=baseline.requirement.text;
   const scope=baseline.scopeFirst && scopeDetails(baseline);
-  const text=[raw,...Object.values(baseline.inputs).filter(r=>r.source?.messageId && r.unit==='text').map(r=>r.value),
+  const text=[raw,...Object.values(baseline.inputs).filter(r=>r.source?.messageId && r.unit==='text').map(r=>scopeText(r.value)),
     ...baseline.profile.filter(r=>r.state==='是' && r.key!=='keywords' &&
-    r.origin!=='模型假设').map(r=>r.value)].join(' ');
+    r.origin!=='模型假设').map(r=>scopeText(r.value))].join(' ');
   const gear=/齿轮|齿圈|齿条|啮合/.test(text) && !/(?:不用|禁用|不采用|无需|不涉及)齿轮/.test(raw);
   const hub=/轴毂连接|轮毂.{0,10}传扭|周向连接|轴与毂|轴与轮毂/.test(text) &&
     !/(?:不用|禁用|不采用|无需|不涉及)轴毂连接|仅传递轴向力|不传递转矩/.test(raw);
@@ -526,7 +527,7 @@ function recallContext(baseline,limit=8) {
   if(baseline.expandCards) terms.push(...(baseline.functions??[]),...(baseline.operatingConditions??[]),...(baseline.boundaries??[]));
   const hints=baseline.expandCards&&!scope?.arm?[...(scope?.groups??[]).flatMap(g=>g.keywords),...scopeTerms(positiveFacts(text))]:[];
   return {raw,scope,text,hub,layout,shape,recall:scope?.arm ? scopeRecall(scope,baseline.expandCards,limit) :
-    baseline.expandCards ? recall(terms.map(t=>positiveFacts(String(t))),limit,true,hints,{}) : recall(terms,limit)};
+    baseline.expandCards ? recall(terms.map(t=>positiveFacts(scopeText(String(t)))),limit,true,hints,{}) : recall(terms,limit)};
 }
 
 // 详情按需复算。模型仍只收到每层的前 8 张示例，不扩大任务包。
@@ -542,6 +543,8 @@ const specificUses=[/故障|检修|维修|诊断|失效分布|状态监测|状�
   /军用|军工|军事/,/家用|娱乐机器人/,/医院|楼宇|室内/,/喷砂|插秧|挤奶|采摘/];
 function reviewFit(c,text,conditionConflict){
   if(conditionConflict(c)||specificUses.some(re=>re.test(c.title)&&!re.test(text)))return false;
+  const model=c.title.match(/^[A-Z]+\d[A-Z0-9-]+(?=\s*(?:型|系列|\/))/)?.[0];
+  if(model&&!text.includes(model))return false;
   const fixed=c.trigger?.match(/^(?:已定用|已选定|已确定采用|已指定|已选用)([\p{Script=Han}A-Za-z]{2,12})/u);
   return !fixed||text.includes(fixed[1]);
 }
@@ -583,7 +586,7 @@ function commonMethod(rows,db,eligible){
 
 // Reuse title matches from the project query, independent of the display
 // page. A narrow component must still be discoverable behind a broad one.
-function reviewTopics(text,plan,db,terms){
+function reviewTopics(text,plan,db,terms,extra){
   const allowed=cardEligibility(plan,db,canInspect),conflict=conditionFilter(text);
   const eligible=id=>allowed(id)&&reviewFit(db.cards.get(id),text,conflict);
   const known=new Set(plan.selected.map(c=>c.id));
@@ -618,13 +621,17 @@ function reviewTopics(text,plan,db,terms){
       matches.find(t=>fieldTerms.has(t)&&!qualifier.test(t)&&!generic.test(t)&&card.keywords.includes(t)&&
         title.includes(t+anchor));
     if(!partner)continue;
+    // Two short words in a title are not evidence of a specific operating condition.
+    if(anchor.length<=2&&partner.length<=2&&card.trigger&&
+       !(text.split(/[，。；,;\n]/).some(t=>t.includes(anchor)&&t.includes(partner))&&
+         matches.some(t=>text.includes(t)&&triggerEvidence(card,t))))continue;
     const goal=[anchor,partner].sort().join(' / ');
     if(!pairs.has(goal))pairs.set(goal,[]);
     const ids=pairs.get(goal);
     if(ids.length<2)ids.push(id);
   }
   for(const [goal,candidateIds] of pairs)topics.push({goal,candidateIds,priority:1});
-  for(const term of terms){
+  for(const term of [...terms,...extra]){
     if(topics.length>=10)break;
     if(weakCue.test(term)||terms.some(t=>t!==term&&t.includes(term))||specificUses.some(re=>re.test(term)))continue;
     const rows=termMatches(db,term,true).filter(([c,weight])=>weight===5&&eligible(c.id)).map(([c])=>c);
@@ -639,6 +646,46 @@ function reviewTopics(text,plan,db,terms){
   return topics;
 }
 
+// Delivery checks can follow from the frozen acceptance criteria or from an
+// interface in the selected cards. An inferred connection is still conditional.
+function deliveryTopics(baseline,plan,db,facts){
+  const scope=facts.filter(f=>!f.negative).map(f=>f.text).join('，');
+  const excluded=re=>facts.some(f=>f.negative&&re.test(f.text));
+  const interfaces=Object.values(plan.inputGuide??{}).map(g=>[g.inputs,g.outputs].join(' ')).join(' ');
+  const known=new Set(plan.selected.map(c=>c.id)),eligible=cardEligibility(plan,db,canInspect);
+  const topics=[],conflict=conditionFilter(scope);
+  function suggest(goal,term,context,direct=false){
+    const rows=termMatches(db,term,true).filter(([c,weight])=>weight===5&&context.test(c.title)&&
+      eligible(c.id)&&reviewFit(c,scope,conflict));
+    // Prefer an actual upstream source to a different method on the same topic.
+    const match=rows.find(([c])=>topics.some(t=>db.cards.get(t.candidateIds[0]).up.includes(c.id)))??rows[0];
+    if(match&&!known.has(match[0].id))topics.push({goal,candidateIds:[match[0].id],priority:direct?2:0,direct});
+  }
+  const model=/建模|出图|工程图|装配图|二维|三维|CAD|SolidWorks/i;
+  const assembly=plan.assemblyRequired||/整机|总成|装配体|装配图/.test(scope);
+  if(!excluded(model)&&!/(?:仅|只|纯)(?:做)?仿真/.test(scope)&&(model.test(scope)||baseline.modelScope&&assembly)){
+    if(assembly)suggest('装配基准与坐标变换','装配',/参考系|绝对坐标/,true);
+    if(!excluded(/公差|配合/)){
+      if(/孔轴|轴孔|公差带|配合代号|轴承配合/.test(scope)||assembly&&/配合|轴承/.test(interfaces)){
+        suggest('自选配合时核对优先等级','公差带',/优先/,/公差带/.test(scope));
+        suggest('自选配合时先核限定范围','公差带',/限定/,/公差带/.test(scope));
+      }
+      if(/转轴|轴系|轴承|回转|关节/.test(scope+' '+interfaces))
+        suggest('回转件基准与几何公差','几何公差',/基准|转速/);
+      if(/公差|重复定位|定位精度|精密/.test(scope))
+        suggest('同一要素多项公差的自洽性','公差',/关系校核/,/形位公差|几何公差/.test(scope));
+    }
+  }
+  const fastener=/螺栓|螺纹连接|紧固件/,bolted=fastener.test(scope);
+  if(!excluded(fastener)&&(bolted||/法兰|安装孔|工具接口|可拆连接/.test(scope)&&/防松|松脱|连接可靠|连接强度|预紧/.test(scope))){
+    suggest('采用螺栓时核对预紧控制','螺栓',/控制.*预紧/,bolted);
+    suggest('紧固件抗拉能力依据','紧固件',/应力截面/,bolted);
+    if(!/纯横向|无轴向/.test(scope))suggest('受轴向工作载荷时核对剩余夹紧力','螺栓',/轴向.*预紧/,bolted&&/轴向/.test(scope));
+    if(/防松|松脱|振动|冲击/.test(scope))suggest('变载下防松措施','防松',/螺纹/,bolted);
+  }
+  return topics;
+}
+
 // Reuse only excerpts of the same verified body. Each plan filters its
 // own references and each read still has to pass fullCard's digest check.
 const guides=new Map();
@@ -648,13 +695,33 @@ function verifiedGuide(card,source){
   return guide&&{...guide,...(guide.references?{references:[...guide.references]}:{})};
 }
 
+// Called after binding. A rejected trial must not modify the frozen plan.
+export function selectedInputGuide(plan,chosen=[]){
+  const guide={},cards=new Map([...plan.selected,...chosen].map(c=>[c.id,c.sha256]));
+  let read,eligible;
+  for(const [id,sha256] of cards){
+    if(!canInspect(id)||!sha256){
+      if(plan.inputGuide?.[id])guide[id]=plan.inputGuide[id];
+      continue;
+    }
+    read??=cardReader();
+    eligible??=cardEligibility(plan,catalog(),canInspect);
+    const source=fullCard(id,true,read);
+    requireCard(source.sha256===sha256,'CARD_RECEIPT_STALE: '+id);
+    const item=verifiedGuide(catalog().cards.get(id),source);
+    if(item?.references)item.references=item.references.filter(eligible);
+    if(item)guide[id]=item;
+  }
+  return guide;
+}
+
 export function decide(baseline,limit=8) {
   const db=catalog();
   const read=cardReader();
   const {raw,scope,text,hub,layout,shape,recall}=recallContext(baseline,limit);
   const plan={recall,selected:[],excluded:[],pending:[],alternatives:[],questions:[],relations:[]};
   const expand=baseline.expandCards && db.format==='reclassified';
-  const facts=[raw,...Object.values(baseline.inputs).filter(r=>r.source?.messageId && r.unit==='text').map(r=>r.value)].join('，');
+  const facts=[raw,...Object.values(baseline.inputs).filter(r=>r.source?.messageId && r.unit==='text').map(r=>scopeText(r.value))].join('，');
   const positive=positiveFacts(facts);
   if(expand) {
     plan.expanded=true;
@@ -844,7 +911,11 @@ export function decide(baseline,limit=8) {
       selected('D03-012','精度目标涉及误差源与测量基准，核对阿贝偏差，不能直接推定公差。');
     if(assembly && /减速[机器箱]|增速[机器箱]|变速[机器箱]|(?:传动|减速|变速|增速)系统|动力传递|传动机构|机械传动|运动转换/.test(positive) && !/仅选购|传动型式已定|液力减速/.test(positive))
       selected('V5-A04-001','按输入输出运动与转矩要求区分运动变换和动力变换，不预选传动型式。');
-    if((!hub && !layout && !shape || /整线|物料流|整机设计/.test(positive)) && /分拣|分选|输送|搬运|包装|入料|出料|上下料|码垛|送料|卷绕|废料回收|回收生产线|回收线|连铸|连续铸|整机含出料/.test(positive) && !/仅选购|仅校核|仅更换|只更换|只做|仅做|单个机构/.test(positive))
+    const transfer=baseline.inputs.scopeObject;
+    const handoff=transfer?.source?.messageId&&transfer.unit==='text'&&/交接|输送/.test(positiveFacts(scopeText(transfer.value)));
+    if((!hub && !layout && !shape || /整线|物料流|整机设计/.test(positive)) &&
+       (handoff||/分拣|分选|输送|搬运|包装|入料|出料|上下料|码垛|送料|卷绕|废料回收|回收生产线|回收线|连铸|连续铸|整机含出料/.test(positive)) &&
+       !/仅选购|仅校核|仅更换|只更换|只做|仅做|单个机构/.test(positive))
       selected('V7-J02-R3-01-003','跟踪物料从入口到出口的去向与工位接口，不预设输送结构。');
     if(!/仅承载平台|仅基础|仅外围|仅安装|仅船体|仅后段输送|仅输送配套/.test(positive) && /能耗|能效|发热评审|驱动选型|更换驱动|新能源|混合动力|制冷|空调|热泵|换热|热管理|风力发电|涡轮泵|航空发动机|涡扇|推进器|液压挖掘|采煤|掘进|连续铸|连铸/.test(positive) && !/仅选购|仅更换外壳/.test(positive))
       selected('V7-J02-R3-01-007','核对输入、有效输出、储能与损耗路径，效率和热负荷须另算。');
@@ -1081,23 +1152,45 @@ export function decide(baseline,limit=8) {
     }
     const terms=expandTerms([positive],db).filter(t=>dictionary.has(t)&&t.length<=16&&!qualifier.test(t)&&
       !/^(?:校核|分析|选型|检查|安装|适用|工作|要求|一台|建造|测试|正常|范围|调整|调节|工位|位置|必要|转动|空载|选定|确定|合理|设计|考虑|包含|负责|整体|必须|生产|主要|控制|驱动|性能|安全|用途|精度|传动)$/.test(t));
-    plan.selectionOptimization=planEngineeringCoverage(baseline,plan,db,canInspect,reviewTopics(positive,plan,db,terms));
-    // Preview the verified I/O of the first read batch only. These hints
-    // are not worker read receipts and cannot authorize a card.
+    // Frozen component names can guide local reading. Do not use them to
+    // infer a combination from two weak cues or to expand a public query.
+    const clauses=scopeFacts(baseline);
+    const frozen=clauses.filter(f=>!f.direct&&!f.negative).map(f=>f.text);
+    const extra=frozen.length?expandTerms(frozen,db).filter(t=>dictionary.has(t)&&t.length>=3&&!qualifier.test(t)
+      &&!terms.includes(t)&&!clauses.some(f=>f.direct&&f.negative&&f.text.includes(t))):[];
+    const topics=[...deliveryTopics(baseline,plan,db,clauses),...reviewTopics(positive,plan,db,terms,extra)];
+    plan.selectionOptimization=planEngineeringCoverage(baseline,plan,db,canInspect,topics);
+    // Verified I/O previews are not worker read receipts.
     const opt=plan.selectionOptimization;
     for(const hint of opt.readingHints){
       try{
         const guide=verifiedGuide(db.cards.get(hint.id),fullCard(hint.id,true,read));
         if(guide?.inputs)hint.inputs=guide.inputs.slice(0,120);
         if(guide?.outputs)hint.outputs=guide.outputs;
+        if(guide?.references?.length)hint.sources=guide.references.filter(cardEligibility(plan,db,canInspect));
       }catch(error){
         (opt.unavailable??=[]).push({id:hint.id,error:error.message});
       }
     }
     if(opt.unavailable){
       opt.readingHints=opt.readingHints.filter(h=>!opt.unavailable.some(r=>r.id===h.id));
-      opt.optionalRecommendations=opt.readingHints.map(h=>h.id);
+      opt.optionalRecommendations=opt.readingHints.slice(0,4).map(h=>h.id);
+      if(opt.dispositionIds)opt.dispositionIds=opt.dispositionIds.filter(id=>!opt.unavailable.some(r=>r.id===id));
     }
+    // 候选卡的直接输入来源优先于泛词命中。只给阅读线索，不增加必选或沿引用递归扩读。
+    const required=new Set(opt.dispositionIds);
+    const known=new Set([...plan.selected,...opt.readingHints].map(c=>c.id));
+    const conflict=conditionFilter(positive),sources=[];
+    for(const hint of opt.readingHints)if(required.has(hint.id))for(const id of hint.sources??[]){
+      const card=db.cards.get(id);
+      if(known.has(id)||!reviewFit(card,positive,conflict))continue;
+      known.add(id);
+      sources.push({id,title:card.title,layer:card.layer,for:[hint.id+' 的输入来源'],
+        trigger:card.trigger?.slice(0,80),exclude:card.exclude?.slice(0,80)});
+    }
+    opt.readingHints.splice(required.size,0,...sources);
+    opt.readBatches=[];
+    for(let i=0;i<opt.readingHints.length;i+=4)opt.readBatches.push(opt.readingHints.slice(i,i+4).map(h=>h.id));
     const special=plan.selected.filter(c=>c.layer==='按需设计');
     const gaps=plan.selectionOptimization.uncovered.length;
     if(!opt.complete){

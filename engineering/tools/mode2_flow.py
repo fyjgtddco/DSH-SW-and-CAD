@@ -1402,7 +1402,9 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
     revision = draft.get("revision")
     analyst = draft.get("analyst_session_id")
 
+    limits = {key: draft[key] for key in ("pending_acceptance", "depth_decision") if draft.get(key)}
     plan["seven_stage"] = {
+        **limits,
         "task_id": _tid,
         "ticket": ticket,
         "revision": revision,
@@ -1460,7 +1462,7 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
             })
         except Exception:
             pass
-    return {"ok": True, "count": len(rooms), "rooms": rooms,
+    return {"ok": True, "count": len(rooms), "rooms": rooms, **limits,
             **({"coding_drafts": [{"part": p, "op": d["op"], "note": d["note"]}
                                   for p, d in draft["drafts"].items()],
                 "draft_runner": os.path.join(os.path.dirname(os.path.abspath(__file__)), "expert_draft.py")}
@@ -1553,11 +1555,46 @@ def question_report(work_dir=None, final=False):
                 out["asked"] = out["steps_done"]
                 out["phase"] = st.get("phase")
                 out["revision"] = st.get("baselineVersion")
+                # ══ 【2026-12-28 · 机械臂任务 20261228_171302_DF3A139E · BUG-001 修复】═══════════
+                # 现场：旧任务被用户强停后，engineering_analysis_step(status) 已返回
+                #   WORKER_STOPPED_BY_USER/nextAction=stop，但 seven-status 仍显示 phase=solving、
+                #   stepId=2.1、revision=2，容易诱导模型续跑旧任务。
+                # 处理：与插件 taskStopped 同口径读取 <taskId>.stopped.json（taskId/root 匹配、reason=user），
+                #   命中即把进度视图统一改为 stopped，并明确禁止自动续跑。
+                _stop = _user_stop_receipt(sd, tid, wf.get("seven_stage_root_session_id"))
+                if _stop:
+                    out["phase"] = "stopped"
+                    out["phaseLabel"] = "stopped"
+                    out["stopped"] = True
+                    out["stoppedByUser"] = True
+                    out["stoppedAt"] = _stop.get("at")
+                    out["nextAction"] = "stop"
+                    out["canResumeAutomatically"] = False
+                    out["note"] = ("用户已停止此任务，禁止自动续跑或重试；明确继续时由主对话调用 engineering_analysis_step(action=\"dispatch\")，"
+                                   "开新任务用 workflow_gate.py init 或 mode2_flow.py init。")
     except Exception as e:
         out["read_error"] = repr(e)
         out["ok"] = False
         out["error"] = "工程分析状态读取失败：%r" % (e,)
     return out
+
+
+def _user_stop_receipt(sd, tid, root):
+    """只读：读取 <taskId>.stopped.json 的用户停止回执（taskId、root 匹配且 reason=user）。"""
+    if not sd or not tid or not root:
+        return None
+    try:
+        _sp = os.path.join(sd, "%s.stopped.json" % tid)
+        if not os.path.exists(_sp):
+            return None
+        with open(_sp, "r", encoding="utf-8-sig") as _f:
+            _stop = json.load(_f) or {}
+        if (isinstance(_stop, dict) and _stop.get("taskId") == tid and _stop.get("root") == root
+                and _stop.get("reason") == "user"):
+            return _stop
+    except Exception:
+        return None
+    return None
 
 
 # ═══════════════════════════════════════════════════════════════════════════

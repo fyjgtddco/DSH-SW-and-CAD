@@ -139,24 +139,24 @@ python "$engRoot\tools\workflow_gate.py" init "<任务原文>"
 
 强停后如需另开任务，主会话直接执行 `init "<新任务>"`。即使没有停止记录，只要宿主快照和占用检查能确认旧任务空闲，也会自动归档。原会话用相同需求和模式初始化会保留进度，只有用户明确要求继续才用 `dispatch`。遇 `STOPPED_TASK_NOT_DRAINED` 先确认子代理和建模占用已解除。旧岗位收到 `stopped` 或 `WRONG_DSH_WORKFLOW_TASK` 立即结束。
 
-原文有歧义时，用 `messages` 查看 `source=user` 原话，给 `start` 指定 `data.requirementMessageId`。已经启动时用 `revise({requirementMessageId})` 更正原文，重新确认范围。误选后主对话可随时用 `revise({keys:["scopePurpose"]})` 等重问已答项。范围变更会中断旧派工并回到 1.1。使用返回的新题号，请勿用自拟题号或 `answers` 覆盖真人答复。
+原文有歧义时，用 `messages` 查看 `source=user` 原话，给 `start` 指定 `data.requirementMessageId`。已经启动时用 `revise({requirementMessageId})` 更正原文，重新确认范围。误选后主对话可随时用 `revise({keys:["scopePurpose"]})` 等重问已答项。等待时留意新的真人消息和 `status.scopeChange`。明确变更后优先 `revise({keys})` 仅重开冲突项，普通聊天不能直接改写回执。范围变更会中断旧派工并回到 1.1。使用返回的新题号，请勿用自拟题号或 `answers` 覆盖真人答复。
 
 恢复后检查 `status.question`。若 `receiptMissing` 或 `receiptInvalid` 为真，确认宿主没有在途提问后按本批原题号和选项重问。已有有效回执则直接 `capture`。
 
 1. 主对话立即用 `next_tool.taskId` 调用 `engineering_analysis_step(taskId="<返回的 taskId>", action="start")`。
-2. 1.1 确认用途、工况、约束与验收目标。主对话用 `status` 查看拟定基线和问题，展示功能、边界、实际工况、验收标准及已明确的交付目标后，将 `question.items` 的 ID、题面和选项原样交给 `ask_user_question`。收到真人答复后直接 `capture`，按原题号匹配宿主回执。旧版或未匹配时传 `dataJson={"messageId":"<宿主答复消息 ID>"}`。禁止向用户索取设计值。
+2. 1.1 确认用途、工况、约束与验收目标。主对话用 `status` 查看拟定基线和问题，展示功能、边界、实际工况、验收标准及已明确的交付目标后，将 `question.items` 的 ID、题面和选项原样交给 `ask_user_question`。收到真人答复后直接 `capture`，按原题号匹配宿主回执。旧版或未匹配时传 `data={"messageId":"<宿主答复消息 ID>"}`。禁止向用户索取设计值。沿用条件由 `scopeInterfaceData` 确认资料可得性，主对话另行核对已有原图、规格或实测记录。初值包络和待测登记不能用于现场验收。
 3. 基线确认后，总控按选定专家卡编排任务和依赖，AI 负责设计参数的推导、计算、校核和归档。Design 选后按相关性、完整性、必要性、专业性和组合合理性复核。缺专卡时先查本地库，再通过 `search_standards` 查国家标准全文公开系统。题录不能当条文，实质缺口要退回。Math 推导数值与比较，Design 复核结果，Coding 在上游尺寸齐备后编写受限 SW 工序。子代理用 `support` 申请补充前置题，总控重新校验编排。2.5 签核后由插件在并发上限内并行派发独立题，每名子代理仅处理自己的任务包，有依赖的题须等上游存档、关闭并提交后才派发。用 `record` 查当前记录，也可传 `{"history":true}` 列出存档编号，再按 `archiveId` 查看原记录。
-4. 设计提交 CAD 规格和房间草案后，插件向系统工程师派发独立复核。复核退回时，依据具体问题用 `retry_cards`，在 `dataJson.cardIds` 填入退回的问题编号。复核通过时，主对话展示复核结论与规格，再通过宿主提问收取人工批准。修改已确认的后续现场输入用 `revise`，受影响问题及其下游需重算。
+4. 设计提交 CAD 规格和房间草案后，插件向系统工程师派发独立复核。复核退回时，依据具体问题用 `retry_cards`，在 `data.cardIds` 填入退回的问题编号。复核通过时，主对话展示复核结论与规格，再通过宿主提问收取人工批准。修改已确认的后续现场输入用 `revise`，受影响问题及其下游需重算。
 5. `phase=approved` 后，主对话运行 `python "$engRoot\tools\mode2_flow.py" register-design`。进度用 `python "$engRoot\tools\workflow_gate.py" seven-status` 查看。
 
 分析子代理只使用任务包公布的工具，调用 `engineering_analysis_step` 时原样回填四个身份字段。真人提问、工作流门禁和编制登记由主对话执行。
 
-- 2.1 按已确认的工况和验收要求反查每条设计链，核对输入、单位、输出和实际可读取的数据。查表键要先确定。用 `validate_route` 预检后把 `draftId` 与 `parameters` 放在同一层，`parameters.problems` 只交变化字段。2.4 首轮一次列全实质缺口，之后按 `reviewScope` 复核修改及受影响的接口。
+- 2.1 按已确认的工况和验收要求反查每条设计链，核对输入、单位、输出和实际可读取的数据。查表键要先确定。首轮按工况和排除项集中审读，第二轮只补缺口。`prepare` 分开显示读卡、标准排队和取得原文的状态。已读同版按需 `read_cards` 展开。检索词仅召回，`scope` 要逐字引用已确认的原话。2.4 首轮一次列全实质缺口，之后按 `reviewScope` 复核修改及受影响的接口。
 - 3.x 的 `support` 暂停相关题和下游，其余分支先继续。总控按 `request.targets` 修正，禁止无关重写。仅在分析工具 `status` 确认 `nextAction=wait` 且 `workerAlive=true` 时使用 `wait_agent`，单次最多 30000 毫秒。超时或收到异常通知后立即查分析工具 `status`，按其返回动作处理。用户主动停止后等待明确恢复指令。
 
 - 工程工具缺失时先核对是否使用工程预设及其插件。重启后先 `status`，按 `nextAction` 继续。处于求解中且 `workerAlive` 为 false 或旧版 null 时用 `dispatch`。`phaseLabel=awaiting_user_input` 表示仍需收取真人答复。
-- 2.1 用 `validate_route` 预检与提交相同的数据。已发 `draftId` 时按题号交改动字段，数组整项替换。草稿过期重新 `read`。`STEP_ROUND_LIMIT` 时核对 `pendingFixes`，用 `replan` 写明具体修正，限 8 至 4000 字。
-- 2.4 退回后，原路线补充依据用 `reaudit`，证据不可得按 `evidenceUnavailable` 用 `decide_evidence`。`relax` 仅可留存已查无结果的出处缺口，`supplement` 补交 `sources`，`reduce_depth` 需要真人再次确认。载荷、强度、制动等实质缺口必须修正。
+- 2.1 用 `data` 对象预检，`parameters`、`basis`、`checks`、`calculations`、`unresolved` 同层。按 `changes` 和 `repairFields` 只传变动字段，数组整项替换。使用最新 `previewId` 或有效 `draftId` 之一，`valid=true` 后只交 `submit({previewId})`。旧号失效按 `retryFrom` 或新稿号 `read` 核对，不重抄。`STEP_ROUND_LIMIT` 时核对 `pendingFixes`，用 `replan` 写明具体修正，限 8 至 4000 字。
+- 2.4 退回后，原路线补充依据用 `reaudit`，证据不可得按 `evidenceUnavailable` 用 `decide_evidence`。`relax` 仅可留存已查无结果的出处缺口，`supplement` 补交 `sources`，`reduce_depth` 需要真人再次确认。主对话放宽不代表真人确认，估算和未核来源必须单列。现场资料缺失用 `reaudit({sources})` 补证或 `revise` 确认范围变化。看 `auditLoop.limitReason` 决定下一步，重复意见条数不能当作重排次数。载荷、强度、制动等实质缺口必须修正。
 
 ### 登记后提交已确认的工况
 

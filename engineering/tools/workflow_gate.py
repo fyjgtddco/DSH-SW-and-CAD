@@ -6251,6 +6251,19 @@ def cmd_status():
     state = load_state()
     if state.get("step") in ("direct_modeling", "direct_planning"):
         return _direct_entry(state)
+    # ══ 【2026-12-28 · 机械臂任务 20261228_171302_DF3A139E · BUG-001 修复】══════════════════════
+    # 现场：旧任务被用户强停后，workflow_gate.py status 仍显示 step=context_asked，与
+    #   engineering_analysis_step(status) 的 WORKER_STOPPED_BY_USER/nextAction=stop 口径不一致，
+    #   容易诱导模型继续旧任务。
+    # 处理：检测到宿主写入的用户停止回执（_user_stop_at）时，status 统一报告 stopped，
+    #   明确禁止自动续跑；原有 step/task 字段保留供诊断，不丢失任何状态信息。
+    stopped_at = _user_stop_at(state)
+    if stopped_at:
+        return {"ok": True, "step": "stopped", "stopped": True, "stoppedByUser": True,
+                "stopped_at": stopped_at, "previous_step": state.get("step"),
+                "task": state.get("task", ""), "task_id": state.get("task_id"),
+                "phase": "stopped", "next_action": "stop", "can_resume_automatically": False,
+                "message": "用户已停止此任务，禁止自动续跑或重试旧任务；开新任务用 workflow_gate.py init 重新初始化。"}
     return {"ok": True, "step": state.get("step"), "task": state.get("task",""),
             "requires_subagent": uses_rooms(state),
             "task_mode": state.get("task_mode"), "mode_name": state.get("mode_name"),
@@ -6683,7 +6696,7 @@ def cmd_gate_summary():
     else:
         next_action = "workflow_gate.py select 继续推进"
 
-    return {
+    _summary = {
         "ok": True,
         "phase": phase,
         # ── 【A9 修复】把"读盘生成的状态行"一并返回 ────────────────────────
@@ -6709,6 +6722,13 @@ def cmd_gate_summary():
                  "workflow=任务阶段，rooms=mode_state 房间实况，residue=残留体检。"
                  "三者口径不一致时以本命令的 phase/can_start_new_task 为准。"),
     }
+    # 【2026-12-28 · BUG-001 修复】用户停止回执存在时，gate-summary 同步报告 stopped 与禁止自动续跑。
+    if stopped_at:
+        _summary.update({"stopped": True, "stoppedByUser": True, "stopped_at": stopped_at,
+                         "step": "stopped", "nextAction": "stop", "canResumeAutomatically": False})
+        _summary["workflow"] = {**_summary.get("workflow", {}), "step": "stopped",
+                                "previous_step": step}
+    return _summary
 
 def _run_main_with_defense_exit():
     """[门禁] 包装 __main__：三大防线拦截时以非零码退出。

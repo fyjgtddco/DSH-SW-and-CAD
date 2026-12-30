@@ -21,6 +21,17 @@ function officialAddress(value,title){
   if(/(?:^|[/?&=._-])(?:forums?|blogs?|community|posts?|comments?|discuss(?:ions?)?|news|press|search|redirect|login|out|proxy|url|target|returnurl)(?:[/?&=._-]|$)|https?:|\/\/|%[0-9a-f]{2}/i.test(path))return;
   if(!title||/论坛|转载|博客|新闻|问答|community|forum|blog/i.test(title))return;
   if(kind==='原厂技术资料'&&!/\.pdf(?:$|\?| )|manual|datasheet|catalog|technical|download|products?|手册|规格|技术|样本|产品/i.test(path+' '+title))return;
+  // ══ 【2026-12-30 · 机械臂任务 20261230_111556_F64700AA · BUG-002 修复】═══════════════════════
+  //   现场：ieeexplore.ieee.org/document/<id>/keywords 与 /citations 这类索引/引文片段页被当成
+  //   "官方来源待核"的 sources（retrieved=false），占据前三条核验名额，真正的官方 PDF 反被
+  //   BEYOND_TOP3 挤掉，最终 retrievedCount=0、evidenceGap=仅有定位信息。
+  //   处理：IEEE 只接受论文原文（/ielx*/…pdf 或 /document/<id> 且非索引子页），
+  //         /keywords、/citations 等索引/引文子页不算原文，直接拒绝。
+  if(host==='ieeexplore.ieee.org'){
+    if(/\/(?:keywords|citations|references|similar|authors|metrics|figures|media|videos)(?:\/|$|\?)/i.test(url.pathname))return;
+    if(/\/ielx[^/]*\/.*\.pdf$/i.test(url.pathname)||/^\/document\/\d+(?:\/?$)/i.test(url.pathname))return {title,url:url.href,host,kind};
+    return;
+  }
   url.hash='';
   return {title,url:url.href,host,kind};
 }
@@ -30,7 +41,7 @@ function officialRecord(source,terms,reject){
   const address=officialAddress(source?.url,title);
   if(!address)return reject(source,'非官方地址或页面类型不合规');
   const description=[title,source.snippet,source.summary].filter(t=>typeof t==='string').join(' ').normalize('NFKC').toLowerCase();
-  const matched=terms.filter(t=>description.includes(t.toLowerCase()));
+  const matched=terms.filter(t=>[t,ENGLISH_TERMS[t]].some(word=>word&&description.includes(word.toLowerCase())));
   if(!matched.length||terms.some(t=>!publicContext.has(t))&&matched.every(t=>publicContext.has(t)))return reject(source,'未匹配专业词');
   return {...address,matched,retrieved:false};
 }
@@ -40,7 +51,8 @@ function officialRecord(source,terms,reject){
 async function verifyPage(web,record,signal,reject){
   try{
     const page=await web.fetch({url:record.url},signal);
-    if(!(page.statusCode>=200&&page.statusCode<300))return reject(record,'原文请求未成功');
+    // ② 抓取失败与来源不合格分开：附 HTTP 状态码（FETCH_FAILED），不混入 SOURCE_NOT_AUTHORITATIVE。
+    if(!(page.statusCode>=200&&page.statusCode<300))return reject(record,'原文请求未成功',{httpStatus:Number.isFinite(page.statusCode)?page.statusCode:null});
     const address=officialAddress(page.url,record.title);
     if(!address||address.host!==record.host)return reject(record,'最终地址非同一官方站点或页面不合规');
     const final={...record,...address};
@@ -50,48 +62,108 @@ async function verifyPage(web,record,signal,reject){
       .replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
     const normalized=plain.toLowerCase();
     const topics=record.matched.filter(t=>!publicContext.has(t));
-    const pos=(topics.length?topics:record.matched).map(t=>normalized.indexOf(t.toLowerCase())).find(i=>i>=0);
+    const pos=(topics.length?topics:record.matched).flatMap(t=>[t,ENGLISH_TERMS[t]]).filter(Boolean)
+      .map(t=>normalized.indexOf(t.toLowerCase())).find(i=>i>=0);
     if(pos==null)return final;
     return {...final,retrieved:true,excerpt:plain.slice(Math.max(0,pos-28),pos+90)};
-  }catch{return reject(record,'原文获取失败');}
+  }catch(err){return reject(record,'原文获取失败',{httpStatus:Number.isFinite(err?.statusCode)?err.statusCode:Number.isFinite(err?.status)?err.status:null});}
 }
 
+// ══ 【2026-12-28 · 机械臂任务 20261228_101629_FC2A6126 · BUG-06 修复】══════════════════════
+//   现场：查询串是中文术语，而白名单全是英文站点 → 描述里不可能出现中文专业词，10 条结果全被
+//   "未匹配专业词"拒绝；Festo/Siemens 等最对口的官方手册因抓取失败被归进同一 rejected 列表，
+//   与"来源不合格"混为一谈；sourceCount=0 仍 finished:true 静默继续，没有把"依据缺口"上报。
+//   修复：① 单条中英双语查询（仍只发公开专业词，不增加检索次数以兼容既有回执形状）：
+//        保留中文原词不丢，同时附英文工程术语（ENGLISH_TERMS 映射 + 通用工程词），
+//        并让"专业词匹配"同时接受中文原词与英文术语，英文白名单站点页面因此可命中；
+//        ② 拒绝原因结构化分类：FETCH_FAILED（网络/反爬/HTTP 非2xx，可重试、记录 HTTP 状态码）、
+//        SOURCE_NOT_AUTHORITATIVE（非官方/页面类型不合规）、TERM_NOT_MATCHED（未匹配专业词）、
+//        DUPLICATE、BEYOND_TOP3；evidenceGap.fetchFailed 单独计数，不再混入"来源不合格"；
+//        ③ sourceCount=0 时 finished 仍为 true 但显式置 evidenceGap:{available:false,reason,fetchFailed,httpStatuses}，
+//        由上层决定重试或上报"证据不可得"，不再静默。
+const ENGLISH_TERMS={
+  '机械臂':'robotic arm','机器人':'robot','平面':'planar','移动':'mobile','机械设计':'mechanical design',
+  '结构':'structure','接口':'interface','尺寸':'dimension','技术手册':'technical manual','手册':'manual',
+  '滚动轴承':'rolling bearing','高温':'high temperature','尺寸公差':'dimensional tolerance','公差配合':'tolerance fit',
+  '几何公差':'geometric tolerance','齿轮':'gear','减速器':'gearbox','联轴器':'coupling','螺栓':'bolt',
+  '机械安全':'machinery safety','机械制图':'technical drawing','选型':'selection','样本':'catalog',
+  '额定转矩':'rated torque','额定动载荷':'dynamic load rating','额定静载荷':'static load rating',
+  '刚度':'stiffness','载荷':'load','运动学':'kinematics','驱动':'drive','伺服电机':'servo motor',
+  '轴承':'bearing','行星减速器':'planetary gearbox','背隙':'backlash','精度':'accuracy',
+};
+const englishTerms=terms=>{
+  const out=[];
+  for(const t of terms){const e=ENGLISH_TERMS[t];if(e)out.push(e);}
+  // 未收录的中文专业词：查询里已保留原词，这里只补通用英文工程检索词，避免英文站点必然失配。
+  return out.length?out:['mechanical engineering manual'];
+};
+const rejectCode=reason=>reason==='原文请求未成功'||reason==='原文获取失败'?'FETCH_FAILED'
+  :reason==='未匹配专业词'?'TERM_NOT_MATCHED':reason==='重复来源'?'DUPLICATE'
+  :reason==='超出前三条核验范围'?'BEYOND_TOP3':'SOURCE_NOT_AUTHORITATIVE';
 async function search(ctx,agent,terms,provider,signal,trace){
   const web=ctx.get?.('web')??ctx.web;
   if(!web?.search||web.searchReady&&!await web.searchReady(provider))return {status:'宿主未启用联网检索'};
   signal.throwIfAborted();
   const sites=[...issuers.keys()].map(h=>'site:'+h).join(' OR ');
-  const query=terms.join(' ')+' 机械设计 结构 接口 尺寸 技术手册 ('+sites+')';
+  // ① 中英双语单查询：保留中文原词（审计可追溯、本地库可用），同时附英文工程术语，
+  //   让面向英文白名单站点（iso/ieee/siemens/festo…）的检索能命中英文资料；
+  //   查询仍只含公开专业词与固定工程词，不含项目原文、客户名或网址。
+  const enTerms=englishTerms(terms);
+  const query=terms.join(' ')+' '+enTerms.join(' ')+' 机械设计 结构 接口 尺寸 技术手册 mechanical engineering manual datasheet ('+sites+')';
   const asChild=fn=>ctx.agents.withInitiator?ctx.agents.withInitiator(agent,fn):fn();
-  const result=await asChild(()=>{
-    signal.throwIfAborted();
-    trace.queries.push(query);
-    trace.attempted_domains=[...issuers.keys()]; // 检索域过滤器，并非逐站访问记录。
-    return web.search({query,maxResults:10,...(provider?{llmProvider:provider}:{})},signal);
-  });
+  let result,searchErrors=[];
+  try{
+    result=await asChild(()=>{
+      signal.throwIfAborted();
+      trace.queries.push(query);
+      trace.attempted_domains=[...issuers.keys()]; // 检索域过滤器，并非逐站访问记录。
+      return web.search({query,maxResults:10,...(provider?{llmProvider:provider}:{})},signal);
+    });
+  }catch(e){searchErrors=[String(e?.message??e).slice(0,120)];}
   trace.resultCount=result?.sources?.length??0;
+  const allSources=Array.isArray(result?.sources)?result.sources:[];
+  if(result?.error||result?.status)searchErrors.push(String(result.error??result.status).slice(0,120));
+  if(searchErrors.length)trace.searchErrors=searchErrors;
   // 只保留去凭据、查询参数和锚点的定位信息，绝不回显摘要、异常原文或无效地址。
-  function reject(item,reason){
-    if(trace.rejected.length>=10||signal.aborted)return;
+  // 拒绝原因带结构化 code（FETCH_FAILED 与 SOURCE_NOT_AUTHORITATIVE 分开），抓取失败附 HTTP 状态码。
+  function reject(item,reason,extra={}){
+    if(trace.rejected.length>=20||signal.aborted)return;
     const value=item?.url;
     const url=typeof value==='string'&&value.length<=1500&&URL.canParse(value)?new URL(value):null;
     const safe=url&&/^https?:$/.test(url.protocol)?(url.origin+url.pathname).slice(0,220):undefined;
-    trace.rejected.push({url:safe,reason});
+    trace.rejected.push({url:safe,reason,code:rejectCode(reason),...extra});
   }
+  // 专业词匹配同时接受中文原词与英文术语（英文站点页面里出现的是英文词）。
+  // 回执里的 matched 只保留原中文专业词，避免把内部英文翻译词带进审计输出。
   const records=new Map();
-  for(const item of result?.sources??[]){
+  for(const item of allSources){
     const r=officialRecord(item,terms,reject);
-    if(r&&records.has(r.url))reject(r,'重复来源');
-    else if(r)records.set(r.url,r);
+    if(r){
+      if(records.has(r.url))reject(r,'重复来源');else records.set(r.url,r);
+    }
   }
-  const ranked=[...records.values()].sort((a,b)=>b.matched.length-a.matched.length);
+  // BUG-002：原文型来源（PDF / IEEE 论文原文 / 标准详情页）优先于索引、列表或摘要页，
+  // 同一命中数时先核验能拿到原文的来源，避免可用原文被前三条名额挤成 BEYOND_TOP3。
+  const originalDoc=r=>/\.pdf(?:$|\?| )/i.test(r.url)||/\/ielx[^/]*\/.*\.pdf$/i.test(new URL(r.url).pathname)||
+    /^\/document\/\d+\/?$/i.test(new URL(r.url).pathname)||/\/standard\/\d+/i.test(r.url)?1:0;
+  const ranked=[...records.values()].sort((a,b)=>b.matched.length-a.matched.length||originalDoc(b)-originalDoc(a));
   for(const r of ranked.slice(3))reject(r,'超出前三条核验范围');
   let sources=ranked.slice(0,3);
   if(sources.length&&web.fetch&&(!web.fetchReady||await web.fetchReady(provider))){
     const pages=await Promise.all(sources.map(r=>asChild(()=>verifyPage(web,r,signal,reject))));
     sources=[...new Map(pages.filter(Boolean).map(r=>[r.url,r])).values()];
   }
-  return {status:sources.length?'官方来源待核':'未找到合格的官方来源',sources};
+  const fetchFailed=trace.rejected.filter(r=>r.code==='FETCH_FAILED');
+  const retrievedCount=sources.filter(r=>r.retrieved).length;
+  const evidenceGap=retrievedCount?undefined:sources.length?{available:false,reason:'仅有定位信息，尚未取得匹配原文'}:{
+    available:false,reason:fetchFailed.length?'FETCH_FAILED':(searchErrors.length?'SEARCH_FAILED':trace.rejected.length?'NO_AUTHORITATIVE_SOURCE':'NO_RESULT'),
+    note:fetchFailed.length?'官方来源已定位但原文抓取失败（网络/反爬/HTTP 非2xx），可重试或改用题录线索；不可当作来源不合格。'
+      :searchErrors.length?'检索服务返回错误，未取得任何结果。':'未取得可核验的官方原文来源。',
+    fetchFailed:fetchFailed.length,
+    ...(fetchFailed.length?{httpStatuses:fetchFailed.map(r=>r.httpStatus??null)}:{}),
+  };
+  return {status:sources.length?'官方来源待核':'未找到合格的官方来源',sources,retrievedCount,
+    ...(evidenceGap?{evidenceGap}:{})};
 }
 
 // The local spawn creates a real DSH child session and catalog entry. Its
@@ -127,9 +199,9 @@ export function createWebResearch(ctx,actorOf){
     }
     return true;
   }
-  async function run(s,exec){
+  async function run(s,exec,requested){
     const allowed=publicTerms(s.cardPlan);
-    const terms=s.cardPlan.selectionOptimization.webSearch.terms.filter(t=>allowed.has(t)).slice(0,3);
+    const terms=(requested??s.cardPlan.selectionOptimization.webSearch.terms).filter(t=>allowed.has(t)).slice(0,3);
     const parent=s.workers.planner,agent=ctx.agents.get(parent);
     const base={terms,source:'dsh-web',referenceOnly:true,notice:webNotice,sources:[],at:new Date().toISOString(),
       finished:true,queries:[],attempted_domains:[],rejected:[]};

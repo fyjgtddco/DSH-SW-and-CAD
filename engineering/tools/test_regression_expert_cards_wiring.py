@@ -187,13 +187,16 @@ sec("A2. 【2026-12-10 · BUG-001】固定四岗位 + 状态诚实性")
 # ════════════════════════════════════════════════════════════════════
 _ec = read(os.path.join(PLUGIN, "lib", "expert-cards.js"))
 ck("总控和四个按需执行岗位",
-   "TOPOLOGY = ['planner', 'programmer', 'design', 'analyst', 'review']" in _ec)
+   "TOPOLOGY=['planner','design','coding','review','math']" in re.sub(r"\s+", "", _ec))
 ck("按需复用当前岗位或新建当前会话",
-   "await existingWorker(s,role,parentId)" in _ec and "ensureTopology(" not in _ec)
+   "idleWorker(s,role,identity)" in _ec and "await existingWorker(s,role)" in _ec
+   and "ensureTopology(" not in _ec)
 ck("申请补题只能回总控",
    "s.pendingRoute=true" in _ec and "startRoute(s)" in _ec)
+_spawn = _ec.index("childId:worker,parent,maxDepth:")
 ck("新建时先绑定当前任务再启动",
-   0 <= _ec.find("reserved.set(worker,{s})") < _ec.find("ctx.subagents.startActivation("))
+   0 <= _ec.rfind("reserved.set(worker,{s})", 0, _spawn)
+   < _ec.rfind("ctx.subagents.startActivation(", 0, _spawn))
 
 
 sec("G. 端到端：init 固定引擎 → select 无凭证时 fail-closed")
@@ -236,6 +239,9 @@ try:
         _wd = (json.load(f) or {}).get("work_dir")
     ck("拿到本任务 work_dir", bool(_wd), _wd)
 
+    _sel = _run("select", "B,D")
+    ck("估算载荷先复核", _sel.get("gate") == "LOAD_REVIEW_REQUIRED", _sel.get("gate"))
+    ck("确认测试载荷", _run("confirm-load", "载荷 50000 N").get("ok"))
     _sel = _run("select", "B,D")
     ck("★ 无专家卡凭证 → select 拒绝", _sel.get("ok") is False, _sel.get("ok"))
     ck("★ 拒绝码 EXPERT_HANDOFF_REQUIRED",
@@ -282,4 +288,8 @@ ck("★ sw_bridge 的 Mode2 前置指引已指向专家卡",
    "engineering_analysis_step action=start" in _sbsrc)
 ck("sw_bridge 不再教 set-subagent-plan",
    "python mode2_flow.py set-subagent-plan" not in _sbsrc)
+
+print(f"{PASS} passed, {FAIL} failed")
+if FAIL:
+    sys.exit(1)
 

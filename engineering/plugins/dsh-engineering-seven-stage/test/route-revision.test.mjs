@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {applyRevision, downstream, revisionScope, routePayload, reviewedRepairIds, auditSlice} from '../lib/route-revision.js';
+
+test('路线兼容明确提供但错放一层的证据，禁止歧义和自动编造',()=>{
+  const evidence={calculations:'按载荷推导',basis:['工况表'],checks:['检查'],unresolved:[]};
+  const problems=[{id:'shaft',checks:['独立验收']}];
+  assert.deepEqual(routePayload({parameters:{problems,...evidence}}),{parameters:{problems},...evidence});
+  assert.throws(()=>routePayload({basis:['a'],parameters:{basis:['b']}}),/ROUTE_PATCH_INVALID/);
+  assert.equal(routePayload({parameters:{calculations:null}}).calculations,null);
+  assert.ok(!Object.hasOwn(routePayload({parameters:{problems}}),'basis'));
+});
 import {measured,routePlan,verifyResult} from '../lib/project-plan.js';
 
 const problem=(id,inputs=[])=>({id,role:'design',problem:id,method:'核对设计值',inputs:[],
@@ -93,9 +102,15 @@ test('局部复审只看修改题、相邻接口和相关建模引用，CAD 汇�
   const audit=auditSlice(plan);
   assert.deepEqual(audit.problems.map(c=>c.id),['material','strength']);
   assert.ok(audit.problems[1].interfaceOnly);
-  assert.deepEqual(audit.problems[1].dependencies.map(d=>d.cardId),['material']);
+  // 【2026-12-28 · 机械臂任务 20261228_101629_FC2A6126 · BUG-16】接口题必须携带完整依赖：
+  //   旧断言要求把 strength 的依赖裁成只剩指向核心题的 material，正是审核把"视图裁剪"误判成
+  //   "依赖缺失"的根因（现场 m-flangeCapacity 14 条依赖被裁成 3 条）。保留题仍需标记 interfaceOnly。
+  assert.deepEqual(audit.problems[1].dependencies.map(d=>d.cardId),['load','material']);
   assert.deepEqual(audit.interfaces.find(c=>c.id==='end'),{id:'end'});
-  assert.deepEqual(audit.interfaces.find(c=>c.id==='load').outputs,['force:N']);
+  const loadInterface=audit.interfaces.find(c=>c.id==='load');
+  assert.deepEqual(loadInterface.outputs,['force:N']);
+  assert.equal(loadInterface.interfaceOnly,true);
+  assert.equal(loadInterface.problem,problems.find(c=>c.id==='load').problem,'接口题保留完整题面，不再输出只有 id 的空壳');
   assert.deepEqual(audit.model.parts.map(p=>p.id),['shaft']);
   assert.deepEqual(audit.model.checks.map(c=>c.part),['shaft']);
   assert.deepEqual(audit.lookupChecks,[{cardId:'material'}]);

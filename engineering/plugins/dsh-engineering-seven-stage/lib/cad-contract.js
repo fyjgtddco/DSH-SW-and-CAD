@@ -1,3 +1,5 @@
+import { dependencyCycles } from './project-plan.js';
+
 // 【2026-12-23 · BUG-003 后续修复】usable 的不确定措辞判定不能再裸子串一票否决：
 //   现场（task 20261223_174157_2462AEBA，2.1 route）modelChecks 的 criterion 里
 //   「缺证不采购不填占位」「占位禁止验收：未核型号规格不进入model.parts」都是合规的否定句/规则声明，
@@ -21,6 +23,7 @@ function uncertainIn(v){
   return false;
 }
 const usable = v => typeof v==='string' && v.trim().length>=3 && v.length<=2000 && !uncertainIn(v);
+const noteOk = v => typeof v==='string' && v.trim().length>=3 && v.length<=2000;
 const token = value => typeof value==='string' && /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,79}$/u.test(value) && value!=='ground';
 const vector = value => Array.isArray(value) && value.length===3 && value.every(Number.isFinite);
 const dimensionUnits = ['mm','deg'];
@@ -161,7 +164,7 @@ export function modelPlan(parts,checks,tasks,assembly,reviews=[],requiredChecks=
   for(const key of requiredChecks)if(!checks.some(c=>c.scopeKey===key))fail('缺少 modelChecks 中的现场条件校核 '+key+'，请用 scopeKey 关联',
     `cardPlan.requiredChecks 的每个已确认条件 ${key} 都必须在某条 modelChecks 里用 scopeKey:${JSON.stringify(key)} 引用，并写实际判据。`);
   const byId=new Map(tasks.map(t=>[t.id,t]));
-  for(const id of used)for(const d of byId.get(id).dependencies)used.add(d.cardId);
+  for(const id of used)for(const d of byId.get(id)?.dependencies??[])if(byId.has(d.cardId))used.add(d.cardId);
   const detached=tasks.filter(t=>!used.has(t.id)&&(t.expertCard||reviews.some(r=>r.problemId===t.id)));
   if(detached.length){
     // 【BUG-08】区分两类未接入题：
@@ -176,11 +179,20 @@ export function modelPlan(parts,checks,tasks,assembly,reviews=[],requiredChecks=
     if(structural.length){
       const names=structural.map(t=>t.id);
       const missing=structural.map(t=>{
-        const hasCard=!!t.expertCard;
-        return `${t.id}${hasCard?'（专家卡）':''}：既未出现在任何零件尺寸的 dimensions 引用里，也未被 modelChecks 的 basis 引用，也没有设计/计算题依赖它`;
+        // 反向遍历判断是否接到终点，正向寻找一条实际中断的链，不能把二者混为一谈。
+        const path=[t.id];
+        let last=t;
+        for(;;){
+          const child=tasks.find(row=>!path.includes(row.id)&&row.dependencies.some(d=>d.cardId===last.id));
+          if(!child)break;
+          path.push(child.id);last=child;
+        }
+        const outputs=last.outputs.map(o=>last.id+'.'+o.key+' ('+o.unit+')');
+        return path.join(' → ')+(path.length===1?' 没有下游消费者':' 已有下游，但未接到验收终点')+
+          '。核对末端输出 '+outputs.join('、');
       });
       fail('没有接入尺寸或校核的题 '+names.join('、'),
-        `以下题目悬空：${missing.join('；')}。请任选其一修正：① 在某个零件 dimensions 里引用它的 mm 输出（题号.输出名）；② 在 modelChecks 里用 basis 引用它的输出；③ 让下游题在 dependencies 登记它。若它是方法/条款类卡（如公差选法、停止类别、安全等级）且确不需要接入尺寸，请在其题内 cardReview.why 写明本项目采用证据（≥6 字），系统将按方法类卡放行。`);
+        `以下题目悬空：${missing.join('；')}。沿真实取数方向接至 dimensions 的 mm 输出或 modelChecks[].basis 的最终判据，保留原有校核。不要只引用上游中间量。方法类卡按适用条件写清 cardReview.why。`,'modelChecks');
     }
     if(methodOnly.length) return {parts,checks,methodOnly:methodOnly.map(t=>t.id)};
   }
@@ -203,19 +215,46 @@ export function readyParts(model,results,drafts) {
   });
 }
 
-export const codingHelp='为 parts 中每件编写受限 SW COM 初版。提交 parameters:{scripts:[{part,op,dimensions,plane,note}]}。op 为 box、cylinder、tube、sphere，dimensions 只填尺寸名数组，依次为宽高深、直径和深度、外径内径和深度、球直径。plane 为 Front Plane、Top Plane 或 Right Plane，球用 Front Plane。note 写依据、未完成特征与后续加工。异形件如有明确基础特征，可用已有尺寸建立该特征并标明尚缺内容。无法表达时仅异形件用 op:"manual",dimensions:[],note 写明原因。严禁估尺寸、写任意 Python 或声称已建模。';
+export const codingHelp='为 parts 中每件编写受限 SW COM 初版。提交 parameters:{scripts:[{part,op,dimensions,plane,note}]}，scripts 必须逐件覆盖 parts（每件一个条目，part 用该件 id）。op 必须等于该件 shape：box 尺寸为 [宽,高,深] 3 项、cylinder 为 [直径,深度] 2 项、tube 为 [外径,内径,深度] 3 项（外径须大于内径）、sphere 为 [直径] 1 项；dimensions 只填该件尺寸名数组且按上述顺序。plane 为 Front Plane、Top Plane 或 Right Plane，球用 Front Plane。note 写依据、未完成特征与后续加工。异形件（shape=custom）只能用 op:"manual",dimensions:[],note 写明原因；或如有明确基础特征，可用已有尺寸建立该特征并标明尚缺内容。严禁估尺寸、写任意 Python 或声称已建模。';
 
 export function compileDrafts(parts,scripts) {
   if(!Array.isArray(scripts)||scripts.length!==parts.length)throw Error('DRAFT_PARTS_REQUIRED');
+  const shapeHint=shape=>shape==='custom'?'异形件（custom）只能用 op:"manual"、dimensions:[]，并在 note 写明原因；或如有明确基础特征用可用尺寸建立该特征并标明尚缺内容。'
+    : 'op 必须是 '+shape+'（或该件为异形件时 manual）；dimensions 必须按顺序列出该零件的尺寸名：'+
+      ({box:'[宽,高,深] 3 项',cylinder:'[直径,深度] 2 项',tube:'[外径,内径,深度] 3 项，且外径须大于内径',sphere:'[直径] 1 项'}[shape]??'按该件形状')+'；plane 只能是 Front Plane、Top Plane、Right Plane（球只能用 Front Plane）。';
+  const fail=(p,reason)=>{const e=Error('DRAFT_SCRIPT_INVALID: '+p.id+'，核对 op、基准面和尺寸名称及顺序');e.hint='零件 '+p.id+'：'+reason+' '+shapeHint(p.shape);e.cardId=p.id;throw e;};
   return parts.map(p=>{
-    const {op,plane,dimensions,note}=scripts.find(x=>x?.part===p.id)??{};
-    const fail=()=>{throw Error('DRAFT_SCRIPT_INVALID: '+p.id+'，核对 op、基准面和尺寸名称及顺序')};
-    if(!usable(note)||!Array.isArray(dimensions)||p.shape!=='custom'&&op!==p.shape)fail();
-    if(op==='manual'&&!dimensions.length)return {part:p.id,op,note,program:[]};
-    if(!Object.hasOwn(minimum,op)||op==='custom'||dimensions.length!==minimum[op]||
-      !['Front Plane','Top Plane','Right Plane'].includes(plane)||op==='sphere'&&plane!=='Front Plane')fail();
+    const script=scripts.find(x=>x?.part===p.id);
+    if(!script)fail(p,'scripts 中没有 part="'+p.id+'" 的条目（parts 为 '+parts.map(x=>x.id).join('、')+'）。');
+    const {op,plane,dimensions,note}=script;
+    const declared=p.dimensions.map(d=>d.name+'='+d.mm+'mm').join('、');
+    if(!noteOk(note))fail(p,'note 不能为空：写清依据、未完成特征与后续加工。');
+    if(!Array.isArray(dimensions))fail(p,'dimensions 必须是尺寸名数组（当前 '+(dimensions===undefined?'undefined':typeof dimensions)+'）。');
+    if(p.shape==='custom'&&op!=='manual'&&op!=='box'&&op!=='cylinder'&&op!=='tube'&&op!=='sphere')
+      fail(p,'op='+JSON.stringify(op)+' 不适用于异形件。');
+    if(p.shape!=='custom'&&op!==p.shape)fail(p,'op='+JSON.stringify(op)+' 与该件形状 shape='+JSON.stringify(p.shape)+' 不一致。');
+    if(op==='manual'&&!dimensions.length){
+      if(p.shape!=='custom')fail(p,'仅异形件（custom）可用 op:"manual"，该件 shape='+JSON.stringify(p.shape)+'。');
+      return {part:p.id,op,note,program:[]};
+    }
+    if(!Object.hasOwn(minimum,op)||op==='custom')fail(p,'op='+JSON.stringify(op)+' 不在允许的工序中（box、cylinder、tube、sphere 或异形件 manual）。');
+    if(p.shape!=='custom'&&dimensions.length!==minimum[op])
+      fail(p,'op='+op+' 需要 '+minimum[op]+' 个尺寸名（'+shapeHint(p.shape)+'），实际 '+dimensions.length+' 个：'+JSON.stringify(dimensions)+'。该件可用尺寸名：'+declared+'。');
+    if(p.shape==='custom'&&dimensions.length!==minimum[op])
+      fail(p,'op='+op+' 需要 '+minimum[op]+' 个尺寸名（'+shapeHint(p.shape)+'），实际 '+dimensions.length+' 个：'+JSON.stringify(dimensions)+'。该件可用尺寸名：'+declared+'。');
+    if(!['Front Plane','Top Plane','Right Plane'].includes(plane)||op==='sphere'&&plane!=='Front Plane')
+      fail(p,'plane='+JSON.stringify(plane)+' 不合格（球只能用 Front Plane，其余可用 Front Plane、Top Plane、Right Plane）。');
     const mm=dimensions.map(name=>p.dimensions.find(d=>d.name===name)?.mm);
-    if(!mm.every(v=>Number.isFinite(v)&&v>0)||new Set(dimensions).size!==dimensions.length||op==='tube'&&mm[0]<=mm[1])fail();
+    const badIndex=mm.findIndex(v=>!Number.isFinite(v)||v<=0);
+    if(badIndex>=0)fail(p,'dimensions 第 '+(badIndex+1)+' 项 '+JSON.stringify(dimensions[badIndex])+' 不是该零件的可用尺寸名。可用尺寸名（按 op 所需顺序填写）：'+declared+'。');
+    if(new Set(dimensions).size!==dimensions.length)fail(p,'dimensions 中尺寸名重复：'+JSON.stringify(dimensions)+'。');
+    if(op==='tube'&&mm[0]<=mm[1]){
+      const inner=/inner|内径|内孔|bore/i, outer=/outer|外径|外圆|外圈|^od$/i;
+      const reversed=inner.test(String(dimensions[0]))&&outer.test(String(dimensions[1]));
+      fail(p,reversed
+        ?'tube 的尺寸顺序应为 [外径, 内径, 深度]，当前第 1 项是内径 '+JSON.stringify(dimensions[0])+'='+mm[0]+'mm、第 2 项是外径 '+JSON.stringify(dimensions[1])+'='+mm[1]+'mm。请按外径在前、内径在后的顺序提交。'
+        :'tube 的外径必须大于内径：第 1 项 '+JSON.stringify(dimensions[0])+'='+mm[0]+'mm，第 2 项 '+JSON.stringify(dimensions[1])+'='+mm[1]+'mm。');
+    }
     const [a,b]=mm;
     const program=op==='sphere' ? [['create_sphere',0,0,0,a/2]] : [
       ['begin_sketch',plane],op==='box'?['rect',0,0,a,b]:['circle',0,0,a/2],
@@ -228,17 +267,156 @@ export function compileDrafts(parts,scripts) {
 export function checkModel(spec,model,results){
   if(!model)return;
   const fail=msg=>{throw Error('CAD_SPEC_INVALID: '+msg+'，用 support 退回补算或修订建模清单')};
-  if(spec.parts.length!==model.parts.length)fail('零件数量与编排不一致');
+  const show=v=>v===undefined?'(缺失)':JSON.stringify(v);
+  // 【2026-12-29 · 机械臂任务 20261228_171302_DF3A139E · BUG-001 修复】
+  //   现场 v19 的 dsh-cad-handoff 首次提交被「basePedestal 零件或装配基准不一致」整份拒绝，
+  //   但报错不列期望值与实际值，岗位只能盲猜 placement[].to/datum 与 model.parts[] 的差异。
+  //   现在：零件数量/缺失零件/基准不一致都列出期望值与实际值，一次即可改正。
+  if(spec.parts.length!==model.parts.length)fail('零件数量与编排不一致：期望 '+model.parts.length+' 件（'+model.parts.map(p=>p.id).join('、')+'），实际 '+spec.parts.length+' 件（'+spec.parts.map(p=>p.id).join('、')+'）');
+  const ids=model.parts.map(p=>p.id);
   for(const item of model.parts){
     const part=spec.parts.find(p=>p.id===item.id), pose=spec.placement.find(p=>p.part===item.id);
-    if(!part||pose?.to!==item.to||pose.datum!==item.datum)fail(item.id+' 零件或装配基准不一致');
+    if(!part||pose?.to!==item.to||pose.datum!==item.datum){
+      const actual=!part?'parts[] 缺少该零件':!pose?'placement[] 缺少 part='+JSON.stringify(item.id)+' 的位姿记录'
+        :'placement[] 实际 part='+show(pose.part)+'、to='+show(pose.to)+'、datum='+show(pose.datum);
+      fail(item.id+' 零件或装配基准不一致：期望 to='+show(item.to)+'、datum='+show(item.datum)+'；实际 '+actual+
+        '。placement[].part 必须是真实零件 id，placement[].to/datum 必须逐字复制 model.parts[] 的 to/datum');
+    }
     for(const [name,ref] of Object.entries(item.dimensions)){
       if(!part.dimensions.some(d=>d.name===name&&d.basis===ref&&d.unit==='mm'))fail(item.id+' 缺少 '+name+' ← '+ref);
     }
     for(const d of part.dimensions){
       const [id,key]=d.basis.split('.');
       const b=results[id]?.boundParameters?.[key];
-      if(b && b.part!==item.id && b.part!=='assembly')fail(d.basis+' 属于 '+b.part+'，不能用作 '+item.id+' 的尺寸');
+      if(b && b.part!==item.id && b.part!=='assembly' && !bindingMentions(b.part,item.id))
+        fail(d.basis+' 属于 '+b.part+'，不能用作 '+item.id+' 的尺寸');
     }
   }
+}
+
+// ══ 【2026-12-28 · 机械臂任务 20261228_171302_DF3A139E · BUG-019 修复】═══════════════
+// 现场：V5-C01-014 归档的 gravityTorqueNM / waistOverturningMomentNM 的绑定 part 是
+//   "basePedestal/waistBearing(J1)"（装配级复合标签），V5-C01-015 的 armMaterial 是
+//   "link1Arm,link2Arm"。旧校验只认 'assembly' 或单一 parts[].id，导致 3.29 dsh-cad-handoff
+//   无论怎样按 9 个真实零件提交都被 CARD_BINDING_PART_UNKNOWN 永久阻断（formatRetry 已退款 3 次）。
+// 处理：统一识别"装配级标签"——'assembly'，或由已声明零件 id 用 / , ， 、 + & 及连接词组成的复合标签，
+//   允许带括注（如 (J1) / （J1））。每一段都必须能落到真实零件 id；出现任何未知零件或单段未知标签仍拒绝。
+// 返回：null 表示 assembly 通配；数组表示命中的零件 id（空数组 = 非法标签）。
+export function bindingPartIds(part,ids){
+  const raw=typeof part==='string'?part.trim():'';
+  const list=[...(ids??[])].filter(x=>typeof x==='string'&&x);
+  if(!raw)return [];
+  if(raw==='assembly')return null;
+  if(list.includes(raw))return [raw];
+  const segments=raw.split(/[\/,，、+&]|(?:\s+(?:and|和|及|与)\s+)/i).map(s=>s.trim()).filter(Boolean);
+  if(segments.length<2)return [];
+  const matched=[];
+  for(const seg of segments){
+    const bare=seg.replace(/\s*[（(][^（）()]*[）)]\s*$/,'').trim();
+    const hit=list.find(id=>id===seg)??list.find(id=>id===bare);
+    if(!hit)return [];
+    if(!matched.includes(hit))matched.push(hit);
+  }
+  return matched;
+}
+export function bindingPartAllowed(part,ids){
+  const matched=bindingPartIds(part,ids);
+  if(matched===null||matched.length>0)return true;
+  // 复合标签中至少有一段命中真实零件 id 即视为装配级归属标签（其余段可能属于未在本模型声明的部件）。
+  const list=[...(ids??[])].filter(x=>typeof x==='string'&&x);
+  const segments=bindingSegments(part);
+  return segments.length>=2&&segments.some(seg=>list.includes(seg.bare)||list.includes(seg.raw));
+}
+function bindingSegments(part){
+  const raw=typeof part==='string'?part.trim():'';
+  if(!raw)return [];
+  return raw.split(/[\/,，、+&]|(?:\s+(?:and|和|及|与)\s+)/i).map(s=>s.trim()).filter(Boolean)
+    .map(raw=>({raw,bare:raw.replace(/\s*[（(][^（）()]*[）)]\s*$/,'').trim()}));
+}
+export function bindingMentions(part,id){
+  if(typeof id!=='string'||!id)return false;
+  const raw=typeof part==='string'?part.trim():'';
+  if(raw===id||raw==='assembly')return true;
+  return bindingSegments(raw).some(seg=>seg.bare===id||seg.raw===id);
+}
+
+// 旧档保留装配级复合标签兼容性。新签发必须逐段命中；两者都要覆盖实际用到该尺寸的零件。
+export function bindingPartIssues(cardId,bindings,parts,record) {
+  if(!Array.isArray(parts))return [];
+  const ids=parts.map(p=>p.id);
+  return Object.entries(bindings).flatMap(([key,b])=>{
+    const part=b?.part, ref=cardId+'.'+key;
+    const unknown=!ids.length?part!=='assembly':record?!bindingPartAllowed(part,ids):bindingPartIds(part,ids)?.length===0;
+    const targets=parts.filter(p=>Object.values(p.dimensions??{}).includes(ref)).map(p=>p.id);
+    if(!unknown&&targets.every(id=>bindingMentions(part,id)))return [];
+    const result=record?.receipt?.result;
+    const {stepId,baselineVersion}=record?.identity??b?.identity??{};
+    return [{error:(unknown?'CARD_BINDING_PART_UNKNOWN: ':'CARD_BINDING_PART_MISMATCH: ')+String(part),
+      cardId,key,part,stepId,baselineVersion,recordId:result?.path?.split(/[\\/]/).pop().replace(/\.result\.json$/,''),
+      sha256:result?.sha256,missingPath:(record?'results.'+cardId+'.boundParameters.':'bindings.')+key+'.part',
+      ...(targets.length?{targets}:{}),hint:ref+' 归属 '+JSON.stringify(part)+
+        (unknown?' 不在真实零件清单内':' 未覆盖尺寸使用方 '+targets.join('、'))}];
+  });
+}
+
+export function bindingIssues(s,parts=s.simulationOnly?[]:s.route?.parameters?.model?.parts) {
+  return Object.entries(s.results??{}).flatMap(([cardId,r])=>
+    r?.boundParameters?bindingPartIssues(cardId,r.boundParameters,parts,r):[]);
+}
+
+export const roomRule='rooms 每组 name 唯一，depends_on 仅填本表中其他组名，无前置填 []，禁止自指和环。题号.字段写在尺寸 basis。每个真实零件在各组 parts 合计恰好一次，跨组复核写在 why。';
+const roomTypes=['structural','transmission','housing','support','spring','thermal','corrosion'];
+function roomIssues(rooms,ids) {
+  const errors=[],path='parameters.rooms.value';
+  const invalid=(suffix,received,hint)=>errors.push({error:'EXPERT_ROOMS_INVALID',missingPath:path+suffix,received,hint});
+  const mismatch=(suffix,received,hint)=>errors.push({error:'EXPERT_ROOM_PARTS_MISMATCH',missingPath:path+suffix,received,hint});
+  if(!Array.isArray(rooms)||!rooms.length){
+    invalid('',undefined,'须给出非空分组数组');
+    return errors;
+  }
+  const graph=new Map(),owners=new Map();
+  for(const [i,r] of rooms.entries()){
+    if(typeof r?.name!=='string'||!r.name.trim()||graph.has(r.name))
+      invalid('['+i+'].name',r?.name,'组名不能为空或重复');
+    else graph.set(r.name,new Set());
+  }
+  for(const [i,r] of rooms.entries()){
+    const row='['+i+'].';
+    if(!roomTypes.includes(r?.type))invalid(row+'type',r?.type,'分组类型应为 '+roomTypes.join('/'));
+    if(typeof r?.why!=='string'||!r.why.trim())invalid(row+'why',r?.why,'缺分组依据');
+    if(!Array.isArray(r?.parts)||!r.parts.length)invalid(row+'parts',undefined,'须指定本组负责的零件');
+    else for(const [j,id] of r.parts.entries()){
+      const field=row+'parts['+j+']';
+      if(ids&&!ids.includes(id))mismatch(field,id,'未知零件');
+      else if(owners.has(id))mismatch(field,id,'已归属 '+owners.get(id)+'，请只保留一个主归属');
+      else owners.set(id,r.name);
+    }
+    if(r?.depends_on===undefined)continue;
+    if(!Array.isArray(r.depends_on))invalid(row+'depends_on',r.depends_on,'应为其他组名数组');
+    else for(const [j,name] of r.depends_on.entries()){
+      if(name===r.name||!graph.has(name))invalid(row+'depends_on['+j+']',name,name===r.name?'禁止自指':'须引用同表其他组名');
+      else graph.get(r.name)?.add(name);
+    }
+  }
+  for(const cycle of dependencyCycles(graph))invalid('[].depends_on',cycle,'分组依赖成环 '+cycle.join(' → '));
+  for(const id of ids??[])if(!owners.has(id))mismatch('[].parts',id,'零件缺少归属');
+  return errors;
+}
+
+export function checkHandoff(s,cad,rooms,dependencies,model=s.route?.parameters?.model) {
+  const parts=model?.parts??(Array.isArray(cad?.parts)&&cad.parts.length&&cad.parts.every(p=>token(p?.id))?cad.parts:undefined);
+  const ids=parts?.map(p=>p.id),errors=bindingIssues(s,parts);
+  const hints=errors.length?['核对 errors 中的来源题和档号。'+(model?'由来源岗修订后重新签发，交接稿不得覆盖上游绑定。':'核对交付零件 ID。')]:[];
+  try {
+    checkCadSpec(cad,dependencies);
+    checkModel(cad,model,s.results);
+  } catch(e) {
+    if(!e.message.startsWith('CAD_SPEC_INVALID:'))throw e;
+    errors.push({error:e.message,missingPath:'parameters.cadSpec.value'});
+    hints.push(e.message);
+  }
+  const groups=roomIssues(rooms,ids);
+  if(groups.length){errors.push(...groups);hints.push(roomRule);}
+  if(errors.length)throw Object.assign(Error(errors[0].error),{errors,missingPath:errors[0].missingPath,
+    allowed:{partIds:ids,roomNames:Array.isArray(rooms)?rooms.map(r=>r?.name).filter(Boolean):[]},hint:hints.join(' ')});
 }

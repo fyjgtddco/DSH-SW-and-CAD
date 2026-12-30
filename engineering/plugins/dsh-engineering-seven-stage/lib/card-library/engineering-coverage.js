@@ -1,4 +1,5 @@
 import { optimizeCardSelection } from '../analysis-optimizer.js';
+import { scopeText } from './fields.js';
 
 // A short excerpt from a verified card. References are reading leads only,
 // never extra mandatory dependencies or proof that an input was supplied.
@@ -100,11 +101,11 @@ export function cardInputGuide(card,body) {
 // A frozen engineering baseline may describe scope in prose, even on tasks
 // predating the current workflow. Never promote keyword hints, question text,
 // an unconfirmed input or a depth preset into an engineering obligation.
-function scopeFacts(baseline) {
+export function scopeFacts(baseline) {
   const facts = [];
   function add(source, value, direct) {
     if (typeof value !== 'string') return;
-    for (const clause of value.split(/[，。；,;!?！？\n]|但(?:仍|需|要)?|而是/)) {
+    for (const clause of scopeText(value).split(/[，。；,;!?！？\n]|但(?:仍|需|要)?|而是/)) {
       const text = clause.trim();
       if (!text || /^(?:full|lite)$/i.test(text)) continue;
       // Preserve an entire negative enumeration, e.g. 不含视觉、测温和寿命校核.
@@ -231,6 +232,53 @@ export function cardEligibility(plan, db, canInspect) {
   };
 }
 
+// An alternative never changes the original guide or grants an extra card.
+export function bindInputSources(guide,raw,tasks){
+  const byId=new Map(tasks.map(t=>[t.id,t]));
+  for(const row of raw){
+    if(row.inputSources===undefined)continue;
+    const task=byId.get(row.id),refs=guide?.[row.id]?.references??[];
+    const seen=new Set();
+    if(!task||!Array.isArray(row.inputSources)||row.inputSources.length>refs.length||row.inputSources.some(r=>{
+      if(!refs.includes(r?.reference)||seen.has(r.reference))return true;
+      seen.add(r.reference);
+      return typeof r.basis!=='string'||r.basis.trim().length<8||r.basis.length>900||r.basis.includes('\uFFFD')||
+        !(r.from==='self'||task.dependencies.some(d=>d.cardId+'.'+d.field===r.from&&d.unit===r.unit));
+    }))throw Object.assign(Error('ROUTE_INPUT_SOURCE_INVALID: '+row.id),{problemId:row.id,
+      missingPath:'parameters.problems[id='+row.id+'].inputSources',
+      hint:'逐项登记原卡 reference、from（self 或已声明的直接上游 题号.字段）、上游 unit 与可复核的等价推导 basis，交独立审核。'});
+    if(row.inputSources.length)task.inputSources=row.inputSources.map(({reference,from,unit,basis})=>({
+      reference,from,...(from==='self'?{}:{unit}),basis,status:'pending_review'}));
+  }
+}
+
+// Numeric results can remain unconsumed even when an earlier method card is connected.
+export function reviewSignals(tasks,model,requirements=[]){
+  if(!model?.parts)return [];
+  const rows=tasks.filter(t=>t.id!=='dsh-cad-handoff');
+  const refs=new Set([...model.parts.flatMap(p=>Object.values(p.dimensions??{})),...(model.checks??[]).map(c=>c.basis)]);
+  for(const t of rows)for(const d of t.dependencies??[])refs.add(d.cardId+'.'+d.field);
+  const signals=[];
+  for(const row of rows){
+    const unused=(row.outputs??[]).filter(o=>o.unit!=='text'&&!refs.has(row.id+'.'+o.key));
+    const terminal=unused.filter(o=>/margin|safetyfactor|utilization|liferatio|裕量|安全系数|利用率/i.test(o.key));
+    if(terminal.length)signals.push({id:row.id,kind:'endpoint',fields:terminal.map(o=>o.key+':'+o.unit),
+      check:'最终量未被消费，核对是否应作为 modelChecks.basis，不能只挂中间量。'});
+  }
+  const topics=rows.map(t=>t.problem+' '+t.method).join('。');
+  for(const [pattern,check] of [
+    [/螺栓|螺钉|定位销/,'区分定位与承载，核对连接受力、预紧或挤压、载荷变化的上游依据。'],
+    [/滚动轴承|轴承选型|回转支承/,'核对实际载荷、动静额定值、寿命与适用的样本来源。'],
+    [/疲劳|循环寿命/,'区分方法、应力历程、曲线及修正依据、寿命计算和最终判据。'],
+    [/带传动|链传动|传动链/,'核对传力路径、各级效率与峰值工况，逐级落实强度和寿命。']
+  ])if(pattern.test(topics))signals.push({kind:'component',check});
+  if(requirements.some(r=>r.id==='toolInterface')){
+    const forces=rows.flatMap(r=>r.outputs.filter(o=>/^(?:k|m)?N$/.test(o.unit)).map(o=>r.id+'.'+o.key));
+    signals.push({kind:'toolInterface',forces,check:'分别核对自重、作业反力及作用点到刚度、强度和验收的取数方向与单位。'});
+  }
+  return signals;
+}
+
 // A reference may be satisfied transitively or by a different method.
 // Surface missing links for review without imposing another approval step.
 export function inputSourceGaps(guide,rows,focus=rows) {
@@ -242,9 +290,82 @@ export function inputSourceGaps(guide,rows,focus=rows) {
     const upstream=new Set([id]);
     for(const key of upstream)for(const d of byId.get(key)?.dependencies??[])upstream.add(d.cardId);
     const missing=refs.filter(ref=>!upstream.has(ref));
-    if(missing.length)gaps.push({id,missing,inputs:guide[id].inputs});
+    if(missing.length){
+      const alternatives=byId.get(id)?.inputSources?.filter(r=>missing.includes(r.reference));
+      gaps.push({id,missing,inputs:guide[id].inputs,...(alternatives?.length?{alternatives}:{})});
+    }
   }
   return gaps;
+}
+
+// Rebuild associations from the current plan. matchedIds is a review index,
+// never a verdict or a source of authority for the next revision.
+export function syncRequirementCoverage(opt, problems, model, {reviewedIds=[]}={}) {
+  const tasks=(problems??[]).filter(p=>p?.id&&p.id!=='dsh-cad-handoff');
+  const known=new Set(opt?.requirements?.map(r=>r.id));
+  const errors=[];
+  const report=(p,id,why)=>{
+    errors.push({error:'PROJECT_REQUIREMENT_INVALID: '+p.id,problemId:p.id,requirementId:id,
+      missingPath:'parameters.problems[id='+p.id+'].requirementIds',fields:known.has(id)?['requirementIds','checks']:['requirementIds'],
+      hint:p.id+' → '+id+' '+why});
+  };
+  for(const p of tasks)for(const id of p.requirementIds??[])if(!known.has(id))
+    report(p,id,'需求不存在或已失效。请从该题 requirementIds 移除此项。当前可用 '+([...known].join('、')||'无')+'。');
+  const byId=new Map(tasks.map(p=>[p.id,p]));
+  const references=d=>byId.get(d.cardId)?.outputs?.some(o=>o.key===d.field&&o.unit===d.unit);
+  const checked=new Set((model?.checks??[]).filter(c=>typeof c?.criterion==='string'&&c.criterion.trim()).map(c=>c.basis));
+  const requirements=(opt?.requirements??[]).map(r=>{
+    const linked=new Set();
+    // Catalogue matches survive only while the reviewed method is in the plan.
+    const methods=opt.selectedCards?.filter(c=>c.coverage?.includes(r.goal)).map(c=>c.id)??r.matchedIds??[];
+    for(const id of methods)if(byId.get(id)?.expertCard||byId.has(id)&&reviewedIds.includes(id))linked.add(id);
+    const key=r.source?.startsWith('inputs.')?r.source.slice(7):undefined;
+    const scoped=new Set((model?.checks??[]).filter(c=>key&&c.scopeKey===key).map(c=>c.basis));
+    // A label alone cannot prove applicability. Require a specific check
+    // that names both the requirement and an output used by model acceptance.
+    const proven=new Map();
+    for(const p of tasks)for(const c of p.checks??[]){
+      if(typeof c?.criterion!=='string')continue;
+      const terms=c.criterion.split(/[^\w-]+/);
+      if(terms.includes(r.id)&&p.outputs?.some(o=>terms.includes(o.key)&&checked.has(p.id+'.'+o.key))){
+        const match=r.suggestedChecks?.some(t=>t&&c.criterion.includes(t));
+        proven.set(p.id,proven.get(p.id)||match||false);
+      }
+    }
+    const unassigned=!linked.size&&!tasks.some(p=>p.requirementIds?.includes(r.id));
+    const anchors=tasks.filter(p=>{
+      if(!p.outputs?.length||!p.checks?.length)return false;
+      if(proven.get(p.id)&&(unassigned||p.requirementIds?.includes(r.id)))return true;
+      const named=r.goal&&p.problem?.includes(r.goal);
+      if(p.requirementIds?!p.requirementIds.includes(r.id):p.id!==r.id&&!named)return false;
+      return p.outputs.some(o=>scoped.has(p.id+'.'+o.key))||p.checks.some(c=>
+        r.goal&&c.criterion?.includes(r.goal)||key&&c.criterion?.split(/[^\w-]+/).includes(key));
+    });
+    for(const p of anchors)linked.add(p.id);
+    // A method supplied by another problem must actually consume a declared
+    // field of that provider. The aggregate CAD handoff cannot serve as proof.
+    const providers=new Set(tasks.filter(p=>linked.has(p.id)).flatMap(p=>(p.dependencies??[])
+      .filter(references).map(d=>d.cardId)));
+    // Only one real edge from an acceptance anchor. Do not make the
+    // outcome depend on task order or propagate to arbitrary descendants.
+    const consumers=tasks.filter(p=>proven.has(p.id)&&(unassigned||p.requirementIds?.includes(r.id))&&
+      p.dependencies?.some(d=>linked.has(d.cardId)&&references(d)));
+    for(const p of consumers)linked.add(p.id);
+    for(const p of tasks)if(p.requirementIds?.includes(r.id)&&!linked.has(p.id)){
+      if(providers.has(p.id)&&p.checks?.length){linked.add(p.id);continue;}
+      const basis=p.outputs?.map(o=>p.id+'.'+o.key).find(ref=>checked.has(ref));
+      report(p,r.id,'缺少「'+r.goal+'」的验收或直接供数依据。'+
+        (key&&basis?'若该输出确为验收项，请核实 modelChecks 中 '+basis+' 并按原 part+basis 填 scopeKey="'+key+'" 和真实判据。':'')+
+        '或在 checks.criterion 引用 '+(key||r.goal)+' 并说明实际核验条件。若仅为背景题，仅移除本题 requirementIds 中的 '+r.id+'，保留其他关联。');
+    }
+    return {...r,matchedIds:[...linked]};
+  });
+  if(errors.length)throw Object.assign(Error(errors[0].error),{...errors[0],errors});
+  if(!known.size)return opt;
+  const goals=new Set(requirements.map(r=>r.goal));
+  const select=(prior,covered)=>[...new Set([...(prior??[]).filter(g=>!goals.has(g)),
+    ...requirements.filter(r=>Boolean(r.matchedIds.length)===covered).map(r=>r.goal)])];
+  return {...opt,requirements,covered:select(opt.covered,true),uncovered:select(opt.uncovered,false)};
 }
 
 export function planEngineeringCoverage(baseline, plan, db, canInspect,topics=[]) {
@@ -266,8 +387,8 @@ export function planEngineeringCoverage(baseline, plan, db, canInspect,topics=[]
       coverage: requirements.filter(r => r.matchedIds.includes(card.id)).map(r => r.goal)
     }))
   });
-  // Optimize the first read_cards batch separately. A card can help investigate
-  // several gaps, but its predicted utility must not become actual coverage.
+  // Rank the whole review, not just the first tool page. Multiple candidates
+  // for one requirement may cover different methods or exclusion conditions.
   const leads = new Map();
   const sources=Object.entries(plan.inputGuide??{}).flatMap(([id,guide])=>{
     const references=guide.references?.filter(ref=>!selected.has(ref)&&eligible(ref))??[];
@@ -282,16 +403,20 @@ export function planEngineeringCoverage(baseline, plan, db, canInspect,topics=[]
       if(!lead.coverage.includes(goal))lead.coverage.push(goal);
     }
   }
-  const optionalRecommendations = optimizeCardSelection({
-    goals: [...selection.uncovered,...sources.map(r=>r.goal),...topics.map(r=>r.goal)], candidates: [...leads.values()], maxCards: 4
+  const ranked = optimizeCardSelection({
+    goals: [...selection.uncovered,...sources.map(r=>r.goal),...topics.map(r=>r.goal)], candidates: [...leads.values()]
   }).selected;
-  const readingHints = optionalRecommendations.map(id => {
+  const direct=new Set([...requirements,...sources,...topics.filter(t=>t.direct)].flatMap(r=>r.candidateIds));
+  const review=[...new Set([...ranked,...direct])].filter(id=>leads.has(id))
+    .sort((a,b)=>Number(direct.has(b))-Number(direct.has(a)));
+  const readingHints = review.map(id => {
     const {title, layer, trigger, exclude,up=[]} = db.cards.get(id);
     const prerequisites=up.filter(ref=>!selected.has(ref));
     return {id, title, layer, for:leads.get(id).coverage,trigger: trigger?.slice(0, 80), exclude: exclude?.slice(0, 80),
       ...(prerequisites.length?{prerequisites}: {})};
   });
-  return { ...selection, requirements, optionalRecommendations, readingHints,...(topics.length?{topics}:{}),
+  return { ...selection, requirements, optionalRecommendations:review.slice(0,4), readingHints,...(topics.length?{topics}:{}),
+    ...(plan.expanded&&baseline.modelScope&&baseline.scopeFirst!==false?{dispositionIds:review.filter(id=>direct.has(id))}:{}),
     complete: selection.complete && !sources.length && !topics.length && plan.selected.some(card => card.layer === '按需设计') &&
       !plan.questions?.length && !plan.pending?.length &&
       !plan.alternatives?.length && !plan.requiredReview?.length && !plan.specialtySearchRequired };

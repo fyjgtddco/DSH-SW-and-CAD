@@ -1,8 +1,25 @@
 import {isDeepStrictEqual as same} from 'node:util';
+import {compileDrafts,readyParts} from './cad-contract.js';
 
-const fields=['problems','modelParts','modelChecks','choice','specialtyReviews','cardDecisions','noMatchReason'];
+const fields=['problems','requirements','modelParts','modelChecks','replaceModelChecks','choice','specialtyReviews','candidateReviews','cardDecisions','noMatchReason'];
 function reject(code,hint) {
   throw Object.assign(Error(code),{hint});
+}
+
+// Show the planner exactly which input fields changed. Sign-off still uses revisionScope on the full plan.
+export function routeChanges(previous,next){
+  if(!Array.isArray(previous?.problems)||!Array.isArray(next?.problems))return;
+  const rows=new Map(previous.problems.map(r=>[r.id,r])),problems=[];
+  for(const row of next.problems){
+    const before=rows.get(row.id);
+    if(!before)problems.push({id:row.id,added:true});
+    else{
+      const keys=[...new Set([...Object.keys(row),...Object.keys(before)])].filter(k=>!same(row[k],before[k]));
+      if(keys.length)problems.push({id:row.id,fields:keys});
+    }
+    rows.delete(row.id);
+  }
+  return {problems,omitted:[...rows.keys()],fields:fields.filter(k=>k!=='problems'&&!same(previous[k],next[k]))};
 }
 
 // Some hosts flatten route fields while converting the model's arguments.
@@ -13,20 +30,103 @@ export function routePayload(data) {
   const p=row.parameters;
   if(p!==undefined && (!p||typeof p!=='object'||Array.isArray(p)))reject('ROUTE_PATCH_INVALID','parameters 必须是对象。');
   const parameters={...p};
-  if(Object.hasOwn(parameters,'draftId')){
-    if(Object.hasOwn(row,'draftId'))reject('ROUTE_PATCH_INVALID','draftId 只能提供一次。');
-    row.draftId=parameters.draftId;delete parameters.draftId;
+  // Some tool arguments close the parameters object after the evidence block.
+  // Move only explicitly supplied fields, never synthesize or choose between two versions.
+  for(const key of ['calculations','basis','checks','unresolved'])if(Object.hasOwn(parameters,key)){
+    if(Object.hasOwn(row,key))reject('ROUTE_PATCH_INVALID',key+' 重复。证据只填一次，与 parameters 同级。');
+    row[key]=parameters[key];
+    delete parameters[key];
   }
+  if(row.requirementIds!==undefined||parameters.requirementIds!==undefined||row.matchedIds!==undefined||parameters.matchedIds!==undefined)
+    reject('ROUTE_PATCH_INVALID','requirementIds 归属具体题，matchedIds 归属具体需求。请用 parameters.problems 或 parameters.requirements。');
+  for(const key of ['draftId','previewId'])if(Object.hasOwn(parameters,key)){
+    if(Object.hasOwn(row,key))reject('ROUTE_PATCH_INVALID',key+' 只能提供一次。');
+    row[key]=parameters[key];delete parameters[key];
+  }
+  if(Object.hasOwn(row,'draftId')&&Object.hasOwn(row,'previewId'))
+    reject('ROUTE_PATCH_INVALID','previewId 与 draftId 二选一。');
   for(const key of fields)if(Object.hasOwn(row,key)){
     if(Object.hasOwn(parameters,key))reject('ROUTE_PATCH_INVALID',key+' 重复，请只提交 parameters.'+key+'。');
     parameters[key]=row[key];delete row[key];
   }
-  if(Object.hasOwn(row,'draftId')&&!fields.some(k=>Object.hasOwn(parameters,k))&&
+  if(parameters.cardDecisions?.requirements!==undefined){
+    if(parameters.requirements!==undefined)reject('ROUTE_PATCH_INVALID','requirements 重复。');
+    const {requirements,...rest}=parameters.cardDecisions;
+    parameters.requirements=requirements;
+    parameters.cardDecisions=rest;
+  }
+  if(Object.hasOwn(parameters,'replaceModelChecks')&&
+     (parameters.replaceModelChecks!==true||!Array.isArray(parameters.modelChecks)))
+    reject('ROUTE_PATCH_INVALID','整表替换须同时提供 replaceModelChecks:true 和完整 modelChecks 数组。');
+  if((Object.hasOwn(row,'draftId')||Object.hasOwn(row,'previewId'))&&!fields.some(k=>Object.hasOwn(parameters,k))&&
     (Object.keys(parameters).some(k=>k!=='revisionNote')||
-     Object.keys(row).some(k=>!['draftId','basis','checks','calculations','unresolved','parameters','revisionNote','evidenceStatus'].includes(k))))
+     Object.keys(row).some(k=>!['draftId','previewId','basis','checks','calculations','unresolved','parameters','revisionNote','evidenceStatus'].includes(k))))
     reject('ROUTE_PATCH_INVALID','未识别的草稿字段。请在 parameters.problems 提交改动。');
   if(p!==undefined||Object.keys(parameters).length)row.parameters=parameters;
   return row;
+}
+
+// Canonical storage is on problems. A matrix patch replaces only the named
+// requirement rows. Never let an old preview's matrix override a newer edit.
+export function applyRequirementPatch(parameters,patchRows,selection){
+  const matrix=parameters.requirements;
+  if(matrix===undefined)return;
+  const fail=reason=>reject('ROUTE_PATCH_INVALID',reason+'。用 requirements:[{id,matchedIds:[题号]}] 或题内 requirementIds:[需求id]，按当前题和基线需求修订。');
+  if(!Array.isArray(parameters.problems)||parameters.problems.some(p=>!p?.id)||!matrix||typeof matrix!=='object')
+    fail('缺少题目或需求映射格式错误');
+  const rows=Array.isArray(matrix)?matrix:Object.entries(matrix).map(([id,r])=>{
+    if(!r||typeof r!=='object'||r.id!==undefined&&r.id!==id)fail('需求 id 冲突 '+id);
+    return {...r,id};
+  });
+  const known=new Map(selection?.requirements?.map(r=>[r.id,r]));
+  const ids=new Set(parameters.problems.map(p=>p?.id)),seen=new Set();
+  const provided=new Map((patchRows??[]).filter(p=>p?.requirementIds!==undefined).map(p=>[p.id,p.requirementIds]));
+  if(!rows.length)fail('需指定要更新的需求');
+  for(const r of rows){
+    const def=known.get(r?.id);
+    if(!def||seen.has(r.id))fail('未知或重复需求 '+r?.id);
+    seen.add(r.id);
+    if(['source','goal','evidence'].some(k=>r[k]!==undefined&&r[k]!==def[k]))fail('不得改写基线需求 '+r.id);
+    if(!Array.isArray(r.matchedIds)||new Set(r.matchedIds).size!==r.matchedIds.length)fail('未给出唯一题号列表 '+r.id);
+    for(const id of r.matchedIds)if(!ids.has(id)||id==='dsh-cad-handoff')fail('未声明或已失效的题 '+id);
+    parameters.problems=parameters.problems.map(p=>{
+      const add=r.matchedIds.includes(p.id),given=provided.get(p.id),prior=p.requirementIds??[];
+      if(!Array.isArray(prior)||given!==undefined&&(!Array.isArray(given)||given.includes(r.id)!==add))
+        fail(p.id+' 的 requirementIds 与需求 '+r.id+' 映射冲突');
+      if(add===prior.includes(r.id))return p;
+      return {...p,requirementIds:add?[...prior,r.id]:prior.filter(id=>id!==r.id)};
+    });
+  }
+  delete parameters.requirements;
+}
+
+// Resolve against one snapshot so two edits cannot silently overwrite the same row.
+export function patchModelChecks(previous,patch){
+  if(!Array.isArray(patch))reject('ROUTE_PATCH_INVALID','modelChecks 须为数组。');
+  const merged=previous.slice(),changed=new Set();
+  const named=s=>typeof s==='string'&&s.trim();
+  for(const [i,row] of patch.entries()){
+    const error=why=>reject('ROUTE_PATCH_INVALID','modelChecks['+i+'] '+why+'。用 read({modelChecks:true}) 取原表，整表替换须明确 replaceModelChecks:true。');
+    if(!row||typeof row!=='object'||Array.isArray(row)||'delete' in row||('scopeKey' in row&&!named(row.scopeKey)))
+      error('须按唯一 scopeKey 或 part+basis 定位，局部修改不支持删除');
+    const pair=named(row.part)&&named(row.basis);
+    const matches=previous.filter(c=>c&&(row.scopeKey?c.scopeKey===row.scopeKey:
+      pair&&c.part===row.part&&c.basis===row.basis));
+    const refined=matches.length>1?matches.filter(c=>pair&&c.part===row.part&&c.basis===row.basis):matches;
+    if(matches.length&&refined.length!==1)error('有多条对应判据，须同时提供原 part 和 basis 以唯一定位');
+    if(!refined.length){
+      if(!pair||!named(row.criterion))error('未找到对应判据，新增须提交 part、basis、criterion');
+      if(merged.slice(previous.length).some(c=>c.scopeKey===row.scopeKey&&c.part===row.part&&c.basis===row.basis))
+        error('新增重复');
+      merged.push(row);
+    }else{
+      const index=previous.indexOf(refined[0]);
+      if(changed.has(index))error('重复修改同一判据，请合并改动');
+      changed.add(index);
+      merged[index]={...previous[index],...row};
+    }
+  }
+  return merged;
 }
 
 export function downstream(cards,ids) {
@@ -89,6 +189,13 @@ export function revisionScope(before,after,targets,named=[]) {
 
 // Invalidation follows the entire downstream graph. Review needs the changed
 // contracts and their immediate interfaces, not a copy of the whole graph.
+// ══ 【2026-12-28 · 机械臂任务 20261228_101629_FC2A6126 · BUG-16 修复】═══════════════
+//   现场：v12 的 m-flangeCapacity 实际 14 条依赖、m-loadMargin 实际 2 条(含 m-flangeCapacity.flangeAllowLoadN)，
+//   但 v13 审核说前者"只剩 3 条依赖"、后者"缺 A 侧来源"——审核看到的是被裁过的接口视图，不是真实题目。
+//   根因：旧 auditSlice 把保留题(interfaces)裁成只含指向核心题的依赖边，且没有 problem/outputs 时只留 {id}，
+//   审核于是把"视图裁剪"当成"题目缺失/依赖缺失"，每次退回都让 2.1 去补本来就在的字段 → 永不收敛(死锁)。
+//   修复：审核范围(哪些题要逐题重审)仍按增量收敛，但接口题必须携带完整的题面、输出、依赖与 checks，
+//   并显式标明 interfaceOnly(保留题、未要求重审)，审核不得据裁剪后的字段判缺失。
 export function auditSlice({reviewScope:scope,problems,model,selected,lookupChecks}) {
   const full={problems,model,selected,lookupChecks};
   if(scope?.mode!=='delta'||scope.targets?.includes('dsh-cad-handoff'))return full;
@@ -102,14 +209,29 @@ export function auditSlice({reviewScope:scope,problems,model,selected,lookupChec
   if(!review.length)return full;
   const ids=new Set(review.map(c=>c.id));
   const providers=new Set(review.flatMap(c=>c.dependencies.map(d=>d.cardId)));
-  const interfaces=rows.filter(c=>!ids.has(c.id)).map(c=>providers.has(c.id)
-    ? {id:c.id,problem:c.problem.slice(0,80),outputs:c.outputs.map(o=>o.key+':'+o.unit)}:{id:c.id});
+  // 接口题保留完整题目契约（problem/outputs/dependencies/checks/role），仅以 interfaceOnly 标记"保留、未要求重审"。
+  // 不再输出只有 {id} 的空壳，也不再把依赖裁剪成只剩指向核心题的边。
+  // 接口题保留完整题目契约（problem/outputs/dependencies/checks/role），仅以 interfaceOnly 标记"保留、未要求重审"。
+  // 不再输出只有 {id} 的空壳，也不再把依赖裁剪成只剩指向核心题的边：旧视图让审核把"视图裁剪"误判成
+  // "依赖缺失/题目未立题"，退回 2.1 去补本来就在的字段，形成永不收敛的死锁。
+  // 被 model.checks/model.parts 引用的题（即使不是 review 题的直接依赖）也必须给全契约：
+  //   现场 v13 的 m-reachMargin、B07-011 只被 model.checks 引用，旧视图只回 {id}，审核据此误判"未立题"。
+  const modelRefs=new Set();
+  for(const c of model?.checks??[])modelRefs.add(String(c?.basis??'').split('.')[0]);
+  for(const p of model?.parts??[])for(const v of Object.values(p?.dimensions??{}))modelRefs.add(String(v).split('.')[0]);
+  const interfaces=rows.filter(c=>!ids.has(c.id)).map(c=>(providers.has(c.id)||modelRefs.has(c.id)||c.requirementIds?.length)
+    ? {id:c.id,role:c.role,problem:c.problem,method:c.method,inputs:c.inputs,rule:c.rule,
+       ...(c.requirementIds?.length?{requirementIds:c.requirementIds}:{}),
+       outputs:c.outputs.some(o=>o.context)?c.outputs:c.outputs.map(o=>o.key+':'+o.unit),
+       checks:c.checks,dependencies:c.dependencies,interfaceOnly:true}
+    : {id:c.id});
   if(model&&!scope.modelChanged){
     const refers=ref=>ids.has(String(ref).split('.')[0]);
     const checks=model.checks?.filter(c=>refers(c.basis));
     const parts=model.parts?.filter(p=>checks?.some(c=>c.part===p.id)||Object.values(p.dimensions??{}).some(refers));
     model={...model,parts,checks};
   }
+  // selected 仅列与本次复审直接相关的卡；完整已选卡清单由任务包 selectedAll 单独给出，不裁剪。
   const cards=selected?.filter(c=>ids.has(c.id)||providers.has(c.id)).map(c=>{
     if(!core.has(c.id))return {id:c.id,title:c.title,layer:c.layer,sha256:c.sha256,interfaceOnly:true};
     if(!c.review)return c;
@@ -117,11 +239,46 @@ export function auditSlice({reviewScope:scope,problems,model,selected,lookupChec
     return proof;
   });
   const tasks=review.map(c=>core.has(c.id)?c:{
-    id:c.id,role:c.role,problem:c.problem,interfaceOnly:true,checks:c.checks,
-    dependencies:c.dependencies.filter(d=>core.has(d.cardId)),outputs:c.outputs
+    id:c.id,role:c.role,problem:c.problem,method:c.method,inputs:c.inputs,rule:c.rule,interfaceOnly:true,checks:c.checks,
+    ...(c.requirementIds?.length?{requirementIds:c.requirementIds}:{}),
+    dependencies:c.dependencies,outputs:c.outputs
   });
   return {problems:tasks,interfaces,model,selected:cards,
     lookupChecks:lookupChecks?.filter(c=>ids.has(c.cardId))};
+}
+
+const batchScripts=batch=>batch.parameters.scripts.filter(d=>!batch.retainedParts||batch.retainedParts.includes(d.part));
+export const drafts=s=>Object.fromEntries((s.coding??[]).flatMap(r=>batchScripts(r).map(d=>[d.part,d])));
+
+// 不改写原批次的参数和回执。只有原输入、取数档和重编译程序全部相同的零件才参与本版交付。
+export function retainDrafts(s,model) {
+  if(!s.coding?.length)return;
+  const parts=new Map((model?.parts??[]).map(p=>[p.id,p]));
+  s.coding=s.coding.flatMap(batch=>{
+    const {partInputs,sources,sourceResults}=batch.parameters;
+    if(!partInputs?.length||!sources?.length||batch.identity?.taskId!==s.taskId||batch.identity?.cardId!=='dsh-coding')return [];
+    // 旧批次未记来源摘要，从脚本签发前的台账核对当前取数档。
+    const issued=sourceResults?-1:s.history?.findIndex(h=>h.receipt?.result?.sha256===batch.receipt?.result?.sha256);
+    const retainedParts=[];
+    for(const script of batchScripts(batch)){
+      const part=parts.get(script.part),input=partInputs.find(p=>p.id===script.part);
+      if(!part||!input?.dimensions?.length||!input.dimensions.every(d=>{
+        const id=d.basis.split('.')[0],source=s.results[id],hash=source?.receipt?.result?.sha256;
+        return sources.includes(id)&&hash&&source.identity?.taskId===s.taskId&&source.identity.cardId===id&&
+          (sourceResults?sourceResults[id]===hash:s.history?.some((h,i)=>i<issued&&h.identity.cardId===id&&h.receipt?.result?.sha256===hash));
+      }))continue;
+      try{
+        const [current]=readyParts({parts:[part]},s.results);
+        if(!same(current,input))continue;
+        const [compiled]=compileDrafts([current],[script.op==='manual'?{...script,dimensions:[]}:script]);
+        if(same(compiled,script))retainedParts.push(script.part);
+      }catch(e){
+        if(!e.message.startsWith('DRAFT_'))throw e;
+      }
+    }
+    if(!retainedParts.length)return [];
+    return [retainedParts.length===batch.parameters.scripts.length?batch:{...batch,retainedParts}];
+  });
 }
 
 export function applyRevision(s,plan,revision) {
@@ -136,7 +293,7 @@ export function applyRevision(s,plan,revision) {
       row.parameters?.target===card.id&&fields.length>0&&fields.length===Object.keys(values??{}).length&&
       fields.every(f=>values?.[f.key]?.unit===f.unit&&Number.isFinite(values[f.key].value));
   });
-  if(s.coding)s.coding=s.coding.filter(r=>r.parameters.sources.every(id=>s.results[id]));
+  retainDrafts(s,plan.find(c=>c.id==='dsh-cad-handoff')?.model);
   if(s.cards.length){
     s.retainedCompleted=Object.keys(s.results);
     s.lastRevision={...revision,baselineVersion:s.baselineVersion,retainedMath:Object.keys(s.mathResults??{})};

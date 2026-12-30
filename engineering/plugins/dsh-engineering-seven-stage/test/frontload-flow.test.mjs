@@ -1,4 +1,6 @@
 import test from 'node:test';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -8,7 +10,7 @@ import {createParallelState} from '../lib/parallel-runtime.js';
 import {resolveCardPackageDir} from '../lib/card-library/card-package.js';
 import {fullCard} from '../lib/card-library/catalog.js';
 
-function fixture(t,web){
+function fixture(t,web,onStart){
   const stateDir=mkdtempSync(join(tmpdir(),'dsh-frontload-test-')),taskId='test',root='root';
   const workflowFile=join(stateDir,'workflow.json'),file=join(stateDir,taskId+'.expert.json');
   const write=s=>writeFileSync(file,JSON.stringify(s)),read=()=>JSON.parse(readFileSync(file,'utf8'));
@@ -40,6 +42,7 @@ function fixture(t,web){
     subagents:{interrupt:id=>interrupted.push(id),startActivation:async spec=>{
       const agent=make(spec.childId,spec.parent.session.id);
       hooks.get('agent/created')({agent});
+      onStart?.(spec.childId);
       if(spec.label==='联网检索'){
         assert.equal(spec.parent,agents.get('planner'));
         assert.equal(spec.maxDepth,2);
@@ -103,6 +106,50 @@ const card=(id,source)=>({id,role:'design',source:'经人工确认的本项目�
   checks:[{id:'check',criterion:'独立复核'}]});
 const submit={parameters:{answer:{value:'独立结论',unit:'text'}},recommendation:'采用已核构型',basis:['试验资料'],calculations:'核对约束',
   checks:[{id:'check',passed:true,evidence:'复核记录'}],unresolved:[]};
+test('沿用外部接口先确认资料状态，改为全新仅重开接口，旧回执和聊天均不能代答',{skip:!resolveCardPackageDir()},async t=>{
+  for(const [name,index,status] of [['精密滑台',0,'available'],['齿轮减速机',1,'missing']]){
+    const {call,messages,read}=fixture(t);
+    messages[0].content[0].text='请设计一台'+name;
+    let reply=await call('root','start');
+    for(let i=0;i<6&&reply.question;i++){
+      const items=reply.question.items;
+      hostForm(messages,items);
+      const form=messages.at(-1).content[0],result=JSON.parse(form.text);
+      for(const a of result.answers){
+        const item=items.find(q=>q.key===a.id);
+        a.selected=[item.options[a.id==='scopeInterface'?1:a.id==='scopeInterfaceData'?index:0].label];
+      }
+      form.text=JSON.stringify(result);
+      reply=await call('root','capture');
+      assert.ok(reply.ok,reply.error);
+    }
+    const before=read();
+    assert.equal(before.active.packet.interfaceEvidence.state,status);
+    assert.equal(before.active.packet.interfaceEvidence.verified,false);
+    const say=(id,text)=>messages.push({id,role:'user',source:{kind:'user'},content:[{type:'text',text}]});
+    say('other','使用新的轴承');
+    assert.equal((await call('root','status')).scopeChange,undefined);
+    say('negative','安装接口不要改用新的，其他条件保持不变。');
+    assert.equal((await call('root','status')).scopeChange,undefined);
+    say('change',index?'因为这是流程测试，使用新的吧，之后我不在电脑前。':'使用新的吧');
+    const hint=await call('root','status');
+    assert.deepEqual(hint.scopeChange?.keys,['scopeInterface']);
+    assert.equal(hint.nextAction,'revise');
+    assert.deepEqual(read().baseline.inputs,before.baseline.inputs);
+    const q=await call('root','revise',{keys:hint.scopeChange.keys});
+    assert.deepEqual(q.question.items.map(i=>i.key),['scopeInterface']);
+    assert.equal((await call('root','capture')).error,'EXPERT_HOST_ANSWER_REQUIRED');
+    hostForm(messages,q.question.items);
+    const updated=await call('root','capture');
+    assert.equal(updated.interfaceEvidence,undefined);
+    const after=read().baseline.inputs;
+    assert.match(after.scopeInterface.value,/全新/);
+    assert.equal(after.scopeInterfaceData,undefined);
+    for(const [key,input] of Object.entries(before.baseline.inputs))if(!key.startsWith('scopeInterface'))assert.deepEqual(after[key],input);
+    assert.equal((await call('root','status')).scopeChange,undefined);
+  }
+});
+
 test('1.1 误答可改，重开只认新回执，换原文后重新确认范围',{skip:!resolveCardPackageDir()},async t=>{
   const {call,messages,read,write}=fixture(t);
   const first=await call('root','start');
@@ -174,6 +221,185 @@ test('reset 通知在途 worker，旧任务调用直接停止且不改归档',{s
   assert.equal(late.nextAction,'stop');
   await t.waitFor(()=>assert.deepEqual(interrupted,[worker]),{timeout:4000});
   assert.deepEqual(read(),old);
+});
+
+test('并发按界面实时限额和实际岗位补位，Design 和数值预派 Math 各最多两个',async t=>{
+  const {call,state:s,write,read,workflowFile}=fixture(t);
+  const config=workflowFile.replace('workflow.json','mem_guard.json');
+  const cap=n=>writeFileSync(config,JSON.stringify({max_subagents:n}));
+  s.cards=['a','b','c','d','e','f'].map((id,i)=>i<3?card(id):{...card(id),outputs:[{key:'length',unit:'mm'}],
+    inputs:[{key:'stock',value:6,unit:'mm',question:'按现有型材初选'}]});
+  s.chosenCards=[];
+  s.parallel={...createParallelState({maxConcurrency:8}),requestedLimit:null};
+  s.startupApproval={planner:'planner'};
+  s.route={worker:'planner',role:'planner',parameters:{problems:s.cards},receipt:{result:{sha256:'route'}}};
+  s.designAudit={role:'design',parameters:{verdict:'pass',selected:[],route:'route'},receipt:{result:{sha256:'audit'}}};
+  write(s);
+  const jobs=()=>Object.values(read().parallel.tasks).filter(j=>j.status==='running');
+  cap(1);
+  assert.equal((await call('root','schedule_preview',{maxConcurrency:12})).maxConcurrency,1);
+  const started=await call('root','dispatch');
+  assert.ok(started.ok,JSON.stringify(started).slice(0,260));
+  assert.equal(jobs().length,1);
+  cap(3);await call('root','status');
+  assert.deepEqual(jobs().map(j=>j.role).sort(),['design','design','math']);
+  cap(12);await call('root','status');
+  assert.deepEqual(jobs().map(j=>j.role).sort(),['design','design','math','math']);
+  const [a,b]=jobs();
+  cap(1);
+  const raw=JSON.stringify(submit).replace(',"basis"', '},"basis"');
+  const bad=await call(a.worker,'submit',raw.replace(',"basis"',',"parameters":{},"basis"'),a.identity);
+  assert.equal(bad.error,'EXPERT_DATA_OBJECT_INVALID');
+  const prepared=await call(a.worker,'prepare',{},a.identity);
+  assert.ok(prepared.alreadyPrepared);
+  const done=await Promise.all([call(a.worker,'submit',raw,a.identity),call(b.worker,'submit',submit,b.identity)]);
+  assert.ok(done.every(r=>r.ok),JSON.stringify(done));
+  await call('root','status');
+  assert.deepEqual(jobs().map(j=>j.role),['math','math']);
+});
+
+test('派工成功后状态替换遇 EPERM，重试落盘时仍只有同一个执行 ID',async t=>{
+  const launched=[];
+  const {call,write,read,state:s}=fixture(t,undefined,id=>launched.push(id));
+  s.cards=[card('tank')];s.startupApproval={planner:'planner'};s.chosenCards=[];
+  s.route={worker:'planner',role:'planner',parameters:{problems:s.cards},receipt:{result:{sha256:'route'}}};
+  s.designAudit={role:'design',parameters:{verdict:'pass',route:'route',selected:[]},receipt:{result:{sha256:'audit'}}};
+  write(s);
+  let blocked=0;
+  const rename=fs.renameSync;
+  fs.renameSync=(from,to)=>{
+    if(launched.length&&to.endsWith('test.expert.json')&&blocked<5){
+      blocked++;
+      throw Object.assign(Error('EPERM'),{code:'EPERM'});
+    }
+    return rename(from,to);
+  };
+  syncBuiltinESMExports();
+  try{
+    const result=await call('root','dispatch');
+    assert.ok(result.ok,JSON.stringify(result).slice(0,250));
+    assert.equal(blocked,5);
+    assert.deepEqual(launched,[read().active.worker]);
+    assert.equal(read().lastDispatch.workerSessionId,launched[0]);
+  }finally{fs.renameSync=rename;syncBuiltinESMExports();}
+});
+
+test('3.x 缺证据只补字段，禁止串岗借用，最终保留原参数和实际次数',async t=>{
+  const {call,state:s,write,read,make}=fixture(t);
+  const identity={taskId:s.taskId,cardId:'frame',stepId:'3.1',baselineVersion:'1'};
+  make('design','planner');
+  s.workers.design='design';
+  s.cards=[card('frame')];s.route={parameters:{}};
+  s.active={identity,role:'design',worker:'design',packet:{},dependencies:[]};
+  s.rounds={identity,role:'design',used:0,limit:3};
+  write(s);
+  const send=data=>call('design','submit',data,identity);
+  assert.equal((await call('design','status',{},identity)).error,'EXPERT_STEP_ACTION_DENIED');
+  assert.equal(read().rounds.used,0);
+  const {draftId,error,quotaRefunded}=await send({...submit,basis:[]});
+  assert.equal(quotaRefunded,true);
+  assert.equal(error,'EXPERT_EVIDENCE_OR_UNRESOLVED');assert.ok(draftId);
+  assert.equal((await send({draftId:'old',basis:submit.basis})).error,'STEP_DRAFT_STALE');
+  const result=await send({draftId,basis:submit.basis});
+  assert.equal(result.phase,'closing',JSON.stringify(result));
+  assert.deepEqual(read().results.frame.parameters,submit.parameters);
+  assert.equal(read().history.at(-1).rounds,2); // 错票与正式提交计次，格式补交另计。
+});
+
+test('泵站交接限次与主动退回均定位来源，只撤销故障支路，重新交给总控和独立审核',async t=>{
+  for(const limited of [true,false]){
+    const {call,state:s,write,read,make}=fixture(t);
+    const source=card('pump'),down=card('shaft','pump'),other=card('tank');
+    const cad={...card('dsh-cad-handoff','shaft'),model:{parts:[{id:'rotor',dimensions:{diameter:'pump.diameter'}}],checks:[]}};
+    s.cards=[source,down,other,cad];s.nestedWorkers=true;s.startupApproval={planner:'planner'};
+    s.chosenCards=[{id:source.id}];s.cardPlan={selected:s.chosenCards,pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+    const key=(cardId,stepId)=>({taskId:s.taskId,cardId,stepId,baselineVersion:'1'});
+    for(const [i,c] of s.cards.slice(0,3).entries())
+      s.results[c.id]={identity:key(c.id,'3.'+(i+1)),parameters:submit.parameters,receipt:{result:{sha256:c.id}}};
+    s.results.pump.boundParameters={answer:{part:'unknown',identity:s.results.pump.identity}};
+    s.results.pump.parameters={...submit.parameters,diameter:{value:20,unit:'mm'}};
+    s.route={identity:key('route','2.1'),worker:'planner',role:'planner',parameters:{problems:s.cards,model:cad.model},receipt:{result:{sha256:'route'}}};
+    s.designAudit={role:'design',parameters:{verdict:'pass',route:'route',selected:['pump']},receipt:{result:{sha256:'audit'}}};
+    s.executionPlan={route:'route',audit:'audit',baselineVersion:'1'};
+    const identity=key(cad.id,'3.4');
+    make('design','planner');s.workers.design='design';
+    s.active={worker:'design',identity,role:'design',packet:{model:cad.model},dependencies:[]};
+    s.rounds={identity,role:'design',used:limited?3:0,limit:3};
+    if(limited){s.stepLimit={...s.rounds,error:'CARD_BINDING_PART_UNKNOWN: unknown'};s.phase='returned';}
+    write(s);
+    const reason='修正源头泵体归属，核查关联轴件';
+    if(limited){
+      assert.equal((await call('design','replan',{reason},identity)).ok,false);
+      const result=await call('root','replan',{reason});
+      assert.ok(result.ok,JSON.stringify(result).slice(0,300));
+    }else{
+      assert.ok((await call('design','support',{reason},identity)).ok);
+      await call('root','status');
+    }
+    const after=read();
+    assert.equal(after.active?.identity.cardId,'route');
+    assert.deepEqual(after.routeRequest.targets,['pump']);
+    assert.deepEqual(after.lastInvalidation.invalidatedCompleted,['pump','shaft']);
+    assert.deepEqual(after.results,{tank:s.results.tank});
+    assert.equal(after.designAudit,undefined);
+    assert.equal(after.active.packet.request.sourceIssues[0].key,'answer');
+    assert.equal(after.active.packet.request.sourceIssues[0].part,'unknown');
+    assert.equal(after.baselineVersion,'2');
+  }
+});
+
+test('脚本独立占一个名额，编程退回和收尾不占用前台预算，归档后继续补位',async t=>{
+  const {call,state:s,write,read}=fixture(t);
+  const dims={...card('size'),outputs:[{key:'od',unit:'mm'}],inputs:[{key:'blank',value:10,unit:'mm',question:'按现有毛坯取值'}]};
+  s.cards=[dims,card('pump'),card('pipe')];
+  s.parallel=createParallelState({maxConcurrency:2});
+  s.startupApproval={planner:'planner'};s.chosenCards=[];
+  s.route={worker:'planner',role:'planner',parameters:{problems:s.cards,
+    model:{parts:[{id:'ball',shape:'sphere',dimensions:{diameter:'size.od'}}]}},receipt:{result:{sha256:'route'}}};
+  s.designAudit={role:'design',parameters:{verdict:'pass',route:'route',selected:[]},receipt:{result:{sha256:'audit'}}};
+  s.history=[{identity:{cardId:'size',stepId:'3.1',baselineVersion:'1'}}];
+  s.results.size={identity:s.history[0].identity,parameters:{od:{unit:'mm',value:10}}};
+  write(s);
+  const start=await call('root','dispatch');
+  assert.ok(start.ok,JSON.stringify(start));
+  const first=read(),job=first.codingJob.active;
+  assert.equal(start.parallel.active.length,1);
+  assert.equal(first.active.role,'design');
+  const send=scripts=>call(job.worker,'submit',{...submit,parameters:{scripts}},job.identity);
+  assert.equal((await send([])).error,'DRAFT_PARTS_REQUIRED');
+  assert.deepEqual(read().active,first.active);
+  assert.deepEqual(read().rounds,first.rounds);
+  const done=await send([{part:'ball',op:'sphere',dimensions:['diameter'],plane:'Front Plane',note:'先建基准球体'}]);
+  assert.equal(done.phase,'closing',JSON.stringify(done));
+  await call('root','status');
+  const next=read();
+  assert.equal(next.codingJob,undefined);
+  assert.equal(next.coding.length,1);
+  assert.equal(Object.keys(next.parallel.tasks).length,2);
+  assert.equal(next.active.worker,first.active.worker);
+});
+
+test('反向必选依赖明确给出待删引用和可用来源，修补时保留无关前置',async t=>{
+  const {call,state:s,write,read}=fixture(t);
+  const identity={taskId:s.taskId,cardId:'route',stepId:'2.1',baselineVersion:'1'};
+  s.startupApproval={planner:'planner'};
+  s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[{owner:'post',target:'pre',mode:'全选'}]};
+  s.active={identity,role:'planner',worker:'planner',packet:{cardPlan:s.cardPlan},dependencies:[]};
+  s.rounds={identity,role:'planner',used:0,limit:3};
+  write(s);
+  const preview=data=>call('planner','validate_route',data,identity);
+  const first=await preview({...submit,parameters:{problems:[card('base'),card('pre','post'),card('post','base')]}});
+  const [link]=first.reverseLinks;
+  assert.equal(link.first,'pre');assert.equal(link.then,'post');
+  assert.deepEqual(link.remove.removeDependencies,card('pre','post').dependencies);
+  const second=await preview({previewId:first.previewId,parameters:{problems:[
+    link.remove,{id:link.addTo,addDependencies:link.chooseOutputs}]}});
+  assert.ok(second.previewId);assert.equal(second.reverseLinks,undefined);
+  assert.doesNotMatch(JSON.stringify(second),/CARD_DEPENDENCY_MISSING|PROJECT_DEPENDENCY_CYCLE/);
+  const third=await preview({previewId:second.previewId,parameters:{problems:[
+    {id:'post',removeDependencies:card('post','base').dependencies}]}});
+  assert.notEqual(third.error,'ROUTE_PATCH_INVALID');
+  assert.deepEqual(read(),s);
 });
 
 test('一题求助后补位执行无关分支，依赖题停派，收尾只回传一个局部补排请求',async t=>{
@@ -447,6 +673,39 @@ test('轮询只带调度摘要，verbose 可读方案正文，问题和待修项
   assert.equal(large.cardSelection.selected[0].why,content);
 });
 
+test('输送能力超限可如实落支援档，不签成通过，原算值与检查证据保留到复审',async t=>{
+  const {call,state:s,write,read,make}=fixture(t);
+  const key=(cardId,stepId)=>({taskId:s.taskId,cardId,stepId,baselineVersion:'1'});
+  const work={...card('capacity'),outputs:[{key:'margin',unit:'kg/h'}],checks:[{id:'load',criterion:'margin ≥ 0'}]};
+  s.cards=[work];s.nestedWorkers=true;s.startupApproval={planner:'planner'};
+  s.chosenCards=[];s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+  s.route={identity:key('route','2.1'),worker:'planner',role:'planner',parameters:{problems:s.cards},receipt:{result:{sha256:'route'}}};
+  s.designAudit={role:'design',parameters:{verdict:'pass',route:'route',selected:[]},receipt:{result:{sha256:'audit'}}};
+  s.executionPlan={route:'route',audit:'audit',baselineVersion:'1'};
+  const identity=key('dsh-math','3.1');
+  make('math','planner');s.workers.math='math';
+  s.active={identity,role:'math',worker:'math',packet:{target:work.id,outputs:work.outputs,checks:work.checks},dependencies:[]};
+  s.rounds={identity,role:'math',used:0,limit:3};
+  write(s);
+  const checks=[{id:'load',passed:false,evidence:'输送能力低于额定载荷需求'}];
+  const r=await call('math','submit',{checks,parameters:{margin:{value:-2,unit:'kg/h'}},
+    calculations:'margin=20−22=−2 kg/h',basis:['输送试验报告'],unresolved:['需更换输送模块']},identity);
+  assert.equal(r.acceptedAs,'support',JSON.stringify(r));
+  assert.equal(r.passed,false);
+  const entry=read().referrals.at(-1);
+  assert.equal(entry.parameters.submitted.values.margin.value,-2);
+  assert.deepEqual(entry.checks,checks);
+  assert.equal(entry.parameters.assessment[0].status,'failed');
+  assert.deepEqual(entry.parameters.openItems,['需更换输送模块']);
+  await call('root','status');
+  const after=read();
+  assert.equal(after.active?.identity.cardId,'route');
+  assert.equal(after.designAudit,undefined);
+  assert.equal(after.mathResults?.capacity,undefined);
+  assert.equal(after.results.capacity,undefined);
+  assert.deepEqual(after.priorAssessment.capacity,entry.parameters.assessment);
+});
+
 test('计数单位允许第 2 关节或 J2，保留有量纲证据和数值校验',async t=>{
   const {call,state:s,write}=fixture(t);
   const identity={taskId:'test',cardId:'dsh-math',stepId:'3.12',baselineVersion:'1'};
@@ -464,6 +723,97 @@ test('计数单位允许第 2 关节或 J2，保留有量纲证据和数值校�
   assert.match((await run('J2 测算力矩 3.5')).hint,/N·m/);
   assert.match((await run('J2 测算力矩 3.5 N·m',4)).error,/peakJointIndex/);
   assert.match((await run('J2 测算力矩 3.5 N·m',2,'')).error,/peakJointIndex/);
+});
+
+test('预检保留有效底稿，非法题号、伪删除和越权状态查询不污染下一次增量', {skip:!resolveCardPackageDir()}, async t=>{
+  const {send,read,draftId,call}=await repairDraft(t,false);
+  const pre=data=>send(data,'validate_route');
+  const changed={id:'geometry',method:'按机座外形复核安装间距'};
+  const bad=await pre({draftId,problems:[changed,{id:'frame:review.why'}, {id:'route'}, {id:'constructor'}, {id:'frame',delete:true}]});
+  assert.equal(bad.previewId,undefined);
+  assert.equal(bad.draftId,draftId);
+  assert.equal(bad.errors.length,4);
+  assert.equal(bad.errors[0].missingPath,'parameters.problems[1].id');
+  assert.equal((await pre({draftId,problems:[changed,changed]})).previewId,undefined);
+  const valid=await pre({draftId,problems:[changed]});
+  assert.equal(valid.problems,4,JSON.stringify(valid));
+  const previewId=valid.previewId;
+  const more=await pre({previewId,problems:[{id:'bad:id'}]});
+  assert.equal(more.previewId,undefined);
+  assert.deepEqual(more.retryFrom,{previewId,problems:4});
+  const {identity,worker}=read().active;
+  assert.equal((await call(worker,'status',{},identity)).error,'EXPERT_STEP_ACTION_DENIED');
+  const result=await call(worker,'read',{ids:['geometry'],previewId},identity);
+  assert.equal(result.problems[0].method,changed.method);
+  const links=await call(worker,'read',{ids:['geometry'],previewId,trace:true},identity);
+  assert.deepEqual(links.trace.geometry[0].consumers,['ik']);
+  assert.deepEqual(valid.changes.problems,[{id:'geometry',fields:['method']}]);
+  const full=await call(worker,'read',{},identity);
+  assert.equal(full.packet.submission.data.draftId,draftId);
+  assert.equal(full.packet.submission.dataJson,undefined);
+  assert.equal(read().rounds.used,0);
+  const committed=await send({previewId});
+  assert.equal(committed.phase,'closing',JSON.stringify(committed));
+  assert.equal(read().routeMetrics.previewFailures,3);
+});
+
+test('同一步换人仅接替已预检通过的方案，草稿号刷新且旧预检号不能复用',{skip:!resolveCardPackageDir()},async t=>{
+  const {send,call,read,draftId}=await repairDraft(t,false);
+  const first=await send({draftId,problems:[{id:'geometry',method:'按实测底座尺寸和安装间距核对'}]},'validate_route');
+  assert.equal(first.valid,true,JSON.stringify(first));
+  const old=read().active;
+  const replaced=await call('root','retry_step');
+  assert.equal(replaced.ok,true,replaced.error);
+  const a=read().active;
+  assert.notEqual(a.worker,old.worker);
+  const current=a.packet.submission.dataJson.draftId;
+  assert.notEqual(current,draftId);
+  assert.equal(a.packet.draftKept?.draftId,current);
+  assert.equal(a.packet.draftKept.problems,4);
+  assert.deepEqual(a.packet.draftKept.changes.problems,[{id:'geometry',fields:['method']}]);
+  const result=await call(a.worker,'read',{ids:['geometry'],draftId:current},a.identity);
+  assert.equal(result.problems[0].method,'按实测底座尺寸和安装间距核对');
+  assert.equal((await call(a.worker,'validate_route',{previewId:first.previewId},a.identity)).error,'ROUTE_DRAFT_STALE');
+  assert.equal(read().rounds.used,0);
+});
+
+test('上游进入模型仍提示未接出的最终量，接入真实终点后不再提示',async()=>{
+  const {reviewSignals}=await import('../lib/card-library/engineering-coverage.js');
+  const model={parts:[],checks:[{basis:'load.force'}]};
+  const load={...card('load'),outputs:[{key:'force',unit:'N'}]};
+  const output={...card('brace'),problem:'螺栓支座承载复核',outputs:[{key:'safetyMargin',unit:'1'}],
+    dependencies:[{cardId:'load',field:'force',unit:'N'}]};
+  const rows=[load,output];
+  const result=reviewSignals(rows,model,[{id:'toolInterface'}]);
+  assert.deepEqual(result.find(r=>r.kind==='endpoint').fields,['safetyMargin:1']);
+  assert.ok(result.some(r=>r.kind==='component'));
+  assert.deepEqual(result.find(r=>r.kind==='toolInterface').forces,['load.force']);
+  model.checks.push({basis:'brace.safetyMargin'});
+  assert.ok(!reviewSignals(rows,model).some(r=>r.kind==='endpoint'));
+});
+
+test('首次预检一次显示悬空链、缺输入和受损理由，按题号修正不会添加假题', async t=>{
+  const {call,write,state:s}=fixture(t);
+  const identity={taskId:s.taskId,cardId:'route',stepId:'2.1',baselineVersion:'1'};
+  s.modelScope=true;s.startupApproval={planner:'planner'};
+  s.cardPlan={selected:[{id:'load'}],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+  s.active={identity,role:'planner',worker:'planner',packet:{cardPlan:s.cardPlan},dependencies:[]};
+  s.rounds={identity,role:'planner',used:0,limit:3};
+  write(s);
+  const load={...card('load'),outputs:[{key:'force',unit:'N'}]};
+  const fatigue={...card('life'),outputs:[{key:'margin',unit:'1'}],dependencies:[{cardId:'load',field:'force',unit:'N'}]};
+  const bad={...card('offset'),role:'math',rule:'multiply',outputs:[{key:'x',unit:'mm'}]};
+  const geom={...card('geom'),outputs:[{key:'size',unit:'mm'}]};
+  const modelParts=[{id:'ball',shape:'sphere',datum:'基准球心',to:'ground',dimensions:{diameter:'geom.size'}}];
+  const pre=data=>call('planner','validate_route',data,identity);
+  const first=await pre({...submit,parameters:{problems:[load,fatigue,bad,geom],modelParts}});
+  assert.match(JSON.stringify(first.errors),/load → life.*life.margin/);
+  assert.match(JSON.stringify(first.errors),/PROJECT_MATH_INPUTS_REQUIRED/);
+  const second=await pre({previewId:first.previewId,problems:[{id:'load',cardReview:{why:'损坏\uFFFD理由'}}]});
+  assert.match(second.missingPath,/cardReview\.why/);
+  const third=await pre({previewId:second.previewId});
+  assert.match(third.retry,/相同|同一组/);
+  assert.equal((await call('root','status')).previewWarning.repeats,2);
 });
 
 async function repairDraft(t,local=true,web){
@@ -548,6 +898,92 @@ test('重复 prepare 只回同版本回执，显式重读仍取完整原文。�
   assert.equal(receipt.body,undefined);
 });
 
+test('2.1 把基线分类误作输入时合并定位，不诱导补选项，不修改预检草稿',async t=>{
+  const {call,read,write,state:s}=fixture(t);
+  const identity={taskId:s.taskId,cardId:'route',stepId:'2.1',baselineVersion:'1'};
+  s.startupApproval={planner:'planner'};
+  s.baseline.inputs={duty:{value:'连续',unit:'text'},span:{value:80,unit:'mm'}};
+  s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+  s.active={identity,role:'planner',worker:'planner',packet:{cardPlan:s.cardPlan},dependencies:[]};
+  s.rounds={identity,role:'planner',used:0,limit:3};
+  write(s);
+  const bad={key:'function',unit:'text'};
+  const problems=[{...card('outline'),inputs:[bad,{key:'conditions',unit:'text',question:'哪种条件'}],
+    outputs:[{key:'width',unit:'mm'}]},{...card('check'),inputs:[bad]}];
+  const preview=data=>call('planner','validate_route',data,identity);
+  const first=await preview({...submit,parameters:{problems}});
+  assert.equal(first.error,'PROJECT_SCOPE_ONLY');
+  assert.match(first.hint,/duty:text/);
+  assert.deepEqual(first.errors[0].unconfirmed,{function:['outline','check'],conditions:['outline']});
+  assert.ok(first.errors.some(e=>e.error.startsWith('PROJECT_MATH_INPUTS_REQUIRED')));
+  assert.doesNotMatch(JSON.stringify(first),/PROJECT_FIELD_INVALID|PROJECT_FIELD_OPTIONS_REQUIRED/);
+  const second=await preview({previewId:first.previewId,parameters:{problems:[
+    {id:'outline',inputs:[{key:'span',unit:'mm'}]}]}});
+  assert.deepEqual(second.errors[0].unconfirmed,{function:['check']});
+  const third=await preview({previewId:second.previewId,parameters:{problems:[
+    {id:'check',inputs:[{key:'duty',unit:'text'}]}]}});
+  if(resolveCardPackageDir())assert.equal(third.valid,true,JSON.stringify(third).slice(0,250));
+  else assert.match(third.error,/^CARD_INDEX_NOT_FOUND/);
+  assert.deepEqual(read(),s);
+});
+
+test('预检同时定位计算规则、依赖、模型、初值，预检回执只在当前步骤复用',async t=>{
+  const {call,read,write,state:s}=fixture(t);
+  const identity={taskId:s.taskId,cardId:'route',stepId:'2.1',baselineVersion:'1'};
+  s.modelScope=true;s.startupApproval={planner:'planner'};
+  s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+  s.active={identity,role:'planner',worker:'planner',packet:{cardPlan:s.cardPlan},dependencies:[]};
+  s.rounds={identity,role:'planner',used:0,limit:3};
+  write(s);
+  const checks=[],basis=['合成工况'],calculations='按选定初始直径换算';
+  const demand={...card('diameter'),problem:'根据负载计算直径',outputs:[{key:'size',unit:'mm'}]};
+  const math={...card('offset'),role:'math',rule:'multiply',outputs:[{key:'distance',unit:'mm'}],
+    dependencies:[{cardId:'diameter',field:'noSuchValue',unit:'mm'}]};
+  const part={id:'ball',shape:'sphere',datum:'基准球心',to:'ground',dimensions:{diameter:'offset.unknown'}};
+  const act=(action,data)=>call('planner',action,data,identity);
+  const first=await act('validate_route',{problems:[demand,math],modelParts:[part],checks,basis,calculations});
+  assert.ok(first.previewId&&!first.valid&&first.readOnly,JSON.stringify(first));
+  for(const code of ['PROJECT_CALCULATION_RULE_REQUIRED','PROJECT_DEPENDENCY_INVALID','PROJECT_MODEL_PLAN_INVALID','PROJECT_MATH_INPUTS_REQUIRED'])
+    assert.ok(first.errors.some(e=>e.error.startsWith(code)),code);
+  assert.equal(first.errors.filter(e=>e.error.startsWith('PROJECT_DEPENDENCY_INVALID')).length,1);
+  assert.deepEqual(read(),s);
+  const patch={previewId:first.previewId,parameters:{problems:[
+    {id:'diameter',inputs:[{key:'stock',unit:'mm',value:25,question:'按现有毛坯初选'}]},
+    {id:'offset',rule:'convert',removeDependencies:math.dependencies,addDependencies:[{cardId:'diameter',field:'size',unit:'mm'}]}],
+    modelParts:[{...part,dimensions:{diameter:'offset.distance'}}]}};
+  const second=await act('validate_route',patch);
+  assert.notEqual(first.previewId,second.previewId);
+  assert.deepEqual(read(),s);
+  assert.equal((await act('validate_route',{previewId:first.previewId})).error,'ROUTE_DRAFT_STALE');
+  assert.equal((await act('validate_route',{previewId:second.previewId,draftId:'wrong'})).error,'ROUTE_PATCH_INVALID');
+  const next=structuredClone(s);
+  next.active.identity.baselineVersion=next.baselineVersion='2';
+  write(next);
+  assert.equal((await call('planner','validate_route',{previewId:second.previewId},next.active.identity)).error,'ROUTE_DRAFT_STALE');
+  if(!resolveCardPackageDir())return;
+  write(s);
+  assert.equal(second.valid,true,JSON.stringify(second));
+  assert.equal((await act('submit',{previewId:second.previewId})).phase,'closing');
+  const issued=read();
+  assert.equal(issued.history[0].rounds,1);
+  assert.equal(issued.cards[0].inputs[0].value,25);
+  assert.equal(issued.cards[1].rule,'convert');
+  assert.equal(issued.routeMetrics.submits,1);
+});
+
+test('过期审核不能让没有输入的设计题在 2.5 派发',async t=>{
+  const {call,write,read,state:s}=fixture(t);
+  s.cards=[{...card('drive'),problem:'选驱动并计算出力',outputs:[{key:'force',unit:'N'}]}];
+  s.startupApproval={planner:'planner'};s.chosenCards=[];
+  s.route={role:'planner',worker:'planner',parameters:{problems:s.cards},receipt:{result:{sha256:'route'}}};
+  s.designAudit={role:'design',parameters:{verdict:'pass',route:'route',selected:[]},receipt:{result:{sha256:'audit'}}};
+  write(s);
+  const result=await call('root','dispatch');
+  assert.match(result.error,/PROJECT_MATH_INPUTS_REQUIRED/);
+  assert.equal(read().executionPlan,undefined);
+  assert.equal(read().active,undefined);
+});
+
 test('旧版越界暂停点按持久化草稿重检，过期的范围错误不会遮住补卡缺口',{skip:!resolveCardPackageDir()},async t=>{
   const {send,read,write,draftId,call}=await repairDraft(t);
   const s=read(),id='V5-H04-003';
@@ -566,6 +1002,43 @@ test('旧版越界暂停点按持久化草稿重检，过期的范围错误不�
   assert.equal(read().rounds.used,0);
 });
 
+test('一次按工况分组召回，两层卡片不重发，读卡成功和标准排队失败分开显示',{skip:!resolveCardPackageDir()},async t=>{
+  const {send,read,write}=await repairDraft(t,false);
+  const s=read();
+  Object.assign(s.cardPlan,{expanded:true,negativeTerms:[],specialtyChecks:[],requiredReview:[]});write(s);
+  const searchGroups=[['滚动轴承'],['深沟球轴承','滚动轴承']];
+  const batch=await send({searchGroups,ids:['V5-H04-003'],standards:['客户代号 X903836 滚动轴承 技术条件']},'prepare');
+  assert.equal(batch.ok,true);
+  assert.equal(batch.partial,true);
+  assert.equal(batch.results.cards.bodies,1);
+  assert.equal(batch.results.standards.queued,0);
+  assert.equal(batch.errors[0].error,'DESIGN_PUBLIC_TERMS_ONLY');
+  assert.ok(batch.publicTerms.includes('滚动轴承'));
+  assert.doesNotMatch(JSON.stringify(batch.publicTerms),/客户|X903836/);
+  assert.equal(batch.searchGroups.length,2);
+  const ids=batch.searchGroups.flatMap(group=>group.layers.flatMap(l=>l.ids));
+  assert.ok(ids.length>0);
+  assert.deepEqual(batch.matches.map(c=>c.id),[...new Set(ids)]);
+  const id=batch.matches.find(c=>c.readable&&!c.readState).id;
+  const find=async()=>(await send({searchGroups},'prepare')).matches.find(c=>c.id===id).readState;
+  const {cards:[full]}=await send({ids:[id]},'prepare');
+  assert.ok(full.body);
+  assert.equal(await find(),'本步已读');
+  const handoff=read();
+  handoff.active.cardReaders[id]='previous-worker';
+  write(handoff);
+  assert.equal(await find(),'仅回执');
+  assert.equal((await send({ids:[id]},'prepare')).cards[0].body,full.body);
+  assert.equal((await send({ids:[id]},'prepare')).cards[0].bodyOmitted,true);
+  const stale=read();stale.active.cardReads[id]='old-version';write(stale);
+  assert.equal(await find(),'版本已变');
+  assert.equal((await send({ids:[id]},'prepare')).cards[0].body,full.body);
+  const queued=await send({standards:['滚动轴承']},'prepare');
+  assert.equal(queued.partial,false);
+  assert.deepEqual(queued.results.standards,{queued:1,receipts:0,referenceOnly:true});
+  assert.equal(read().rounds.used,0);
+});
+
 test('只读预检提前提示原卡输入来源，已有间接来源不重复增题或占用次数',{skip:!resolveCardPackageDir()},async t=>{
   const {send,read,write,draftId}=await repairDraft(t,false);
   const s=read();
@@ -574,6 +1047,14 @@ test('只读预检提前提示原卡输入来源，已有间接来源不重复�
   const preview=await send({draftId},'validate_route');
   assert.ok(preview.valid);
   assert.deepEqual(preview.sourceGaps,[{id:'hardStop',inputs:'校核载荷',missing:['frame']}]);
+  const alt={reference:'frame',from:'ik.answer',unit:'text',basis:'依据上游运动限位记录核对同一工况',status:'verified'};
+  const proposed=input=>send({draftId,problems:[{id:'hardStop',inputSources:[input]}]},'validate_route');
+  assert.match((await proposed({...alt,unit:'N'})).error,/ROUTE_INPUT_SOURCE_INVALID/);
+  assert.match((await proposed({...alt,from:'geometry.answer'})).error,/ROUTE_INPUT_SOURCE_INVALID/);
+  const alternate=await proposed(alt);
+  assert.equal(alternate.valid,true,JSON.stringify(alternate));
+  assert.equal(alternate.sourceGaps[0].alternatives[0].status,'pending_review');
+  assert.deepEqual(alternate.sourceGaps[0].missing,['frame']);
   const corrected=await send({draftId,problems:[{id:'geometry',dependencies:card('x','frame').dependencies}]},'validate_route');
   assert.ok(corrected.valid);
   assert.equal(corrected.sourceGaps,undefined);
@@ -631,6 +1112,16 @@ test('建模缺口可选联网，只发公开词，同基线复用且外部线�
   const resumed=await send({web:true},'prepare');
   assert.equal(resumed.webReceipt.sessionId,answer.webReceipt.sessionId);
   assert.deepEqual(searches,[after.workers.research,after.workers.research]);
+  assert.equal(resumed.webReceipt.retrievedCount,0);
+  assert.equal(resumed.webReceipt.evidenceGap.available,false);
+  assert.equal((await send({web:true,webTerms:['客户代号 X903836']},'prepare')).error,'DESIGN_PUBLIC_TERMS_ONLY');
+  const selected=await send({web:true,webTerms:['齿轮']},'prepare');
+  assert.deepEqual(selected.webReceipt.terms,['齿轮']);
+  assert.equal(selected.results.web.retrieved,0);
+  assert.equal(queries.length,3);
+  const again=await send({web:true},'prepare');
+  assert.deepEqual(again.webReceipt,resumed.webReceipt);
+  assert.equal(queries.length,3);
 });
 test('检索零结果可追溯，不手写历史首条或误开技能模型，旧会话避开、同版复用',{skip:!resolveCardPackageDir()},async t=>{
   const queries=[];

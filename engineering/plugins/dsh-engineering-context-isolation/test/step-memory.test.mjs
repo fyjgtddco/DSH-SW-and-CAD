@@ -208,6 +208,8 @@ try {
     yield { type: 'block-end', block: { type: 'text', text: '已收到真人确认。' } };
     yield { type: 'block-end', block: { type: 'tool-call', id: 'call-2', name: 'engineering_analysis_step', arguments: '{}' } };
   })) {}
+  events.push({ seq: 4, type: 'tool/result', data: { message: { role: 'tool', toolCallId: 'call-2',
+    source: { kind: 'tool', callId: 'call-2' }, content: [{ type: 'text', text: 'ok' }] } } });
   const replayed = api.project(assistantInput).options.messages.filter(m => m.role === 'assistant');
   const second = replayed[replayed.length - 1];
   assert.ok(second.source.replayState, '内容与 replayState.blocks 对齐时 replayState 必须保留');
@@ -219,7 +221,7 @@ try {
     yield { type: 'block-end', block: { type: 'reasoning', text: '思考' } };
     yield { type: 'block-end', block: { type: 'text', text: '只投影正文。' } };
   })) {}
-  events.push({ seq: 4, type: 'assistant/message', data: { message: { id: 'a3', role: 'assistant',
+  events.push({ seq: 5, type: 'assistant/message', data: { message: { id: 'a3', role: 'assistant',
     source: { ...source1, replayState: { version: 1, blocks: [{ type: 'reasoning' }, { type: 'text' }] } },
     content: [{ type: 'reasoning', text: '思考' }, { type: 'text', text: '只投影正文。' }] } } });
   const third = api.project(assistantInput).options.messages.filter(m => m.role === 'assistant').pop();
@@ -230,7 +232,7 @@ try {
   for await (const chunk of api.stream(assistantInput, async function* () {
     yield { type: 'block-end', block: { type: 'text', text: '无来源文本。' } };
   })) {}
-  events.push({ seq: 5, type: 'assistant/message', data: { message: { id: 'a4', role: 'assistant', content: [{ type: 'text', text: '无来源文本。' }] } } });
+  events.push({ seq: 6, type: 'assistant/message', data: { message: { id: 'a4', role: 'assistant', content: [{ type: 'text', text: '无来源文本。' }] } } });
   const fourth = api.project(assistantInput).options.messages.filter(m => m.role === 'assistant').pop();
   assert.equal(fourth.content[0].text, '无来源文本。');
   console.log('PASS replayState 根因回归 · assistant.source 保留、replayState 一致性、tool.source、流式派发一致');

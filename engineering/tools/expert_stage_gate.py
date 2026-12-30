@@ -90,6 +90,54 @@ def _cad_part_ids(cad):
     return ids
 
 
+def _binding_part_ids(part, ids):
+    """【2026-12-28 · 机械臂任务 20261228_171302_DF3A139E · BUG-019 修复】
+    绑定 part 允许：'assembly'（装配级通配），单一真实零件 id，或装配级复合标签
+    （如 basePedestal/waistBearing(J1)、link1Arm,link2Arm——由已声明零件 id 以 / , ， 、 + & 及
+    连接词 and/和/及/与 连接，可带括注）。返回 None 表示 assembly 通配；返回命中的零件 id 集合；
+    返回空集合表示非法标签（含未知零件或单段未知）。与 lib/cad-contract.js 的 bindingPartIds 同口径。
+    """
+    raw = part.strip() if isinstance(part, str) else ""
+    if not raw:
+        return set()
+    if raw == "assembly":
+        return None
+    known = {x for x in (ids or ()) if isinstance(x, str) and x}
+    if raw in known:
+        return {raw}
+    segments = [s.strip() for s in re.split(r"[/,，、+&]|\s+(?:and|和|及|与)\s+", raw, flags=re.I) if s.strip()]
+    if len(segments) < 2:
+        return set()
+    matched = set()
+    for seg in segments:
+        bare = re.sub(r"\s*[（(][^（）()]*[）)]\s*$", "", seg).strip()
+        hit = seg if seg in known else (bare if bare in known else None)
+        if hit is None:
+            return set()
+        matched.add(hit)
+    return matched
+
+
+def _binding_part_allowed(part, ids):
+    """与 lib/cad-contract.js 的 bindingPartAllowed 同口径：assembly、单一真实 id、或至少含一个真实 id 的
+    复合标签（由 / , ， 、 + & 或连接词分隔，至少两段）放行；单一未知 id、空标签、仅括注的标签拒绝。"""
+    matched = _binding_part_ids(part, ids)
+    if matched is None or matched:
+        return True
+    raw = part.strip() if isinstance(part, str) else ""
+    if not raw:
+        return False
+    segments = [s.strip() for s in re.split(r"[/,，、+&]|\s+(?:and|和|及|与)\s+", raw, flags=re.I) if s.strip()]
+    if len(segments) < 2:
+        return False
+    known = {x for x in (ids or ()) if isinstance(x, str) and x}
+    for seg in segments:
+        bare = re.sub(r"\s*[（(][^（）()]*[）)]\s*$", "", seg).strip()
+        if seg in known or bare in known:
+            return True
+    return False
+
+
 def _workflow_state_path():
     """权威 workflow_state.json 的绝对路径（读不到返回 None）。
 
@@ -154,13 +202,19 @@ def _handoff_mismatch(state, handoff):
 def progress_snapshot(state):
     """磁盘快照只报告已结算的结果，在线状态由宿主 status 核实。"""
     phase = state["phase"]
+    coding = state.get("codingJob") or {}
     items = (state.get("question") or {}).get("items") or []
     closing = set((state.get("parallel") or {}).get("closing") or {})
     pending = state.get("pendingClose") or {}
     if pending:
         closing.add(pending["identity"]["cardId"])
     action = "status"
-    if phase == "approved":
+    if phase == "approved" and coding:
+        if coding.get("stepLimit"):
+            action = "replan"
+        elif coding.get("phase") == "dispatch_failed" or (coding.get("active") or {}).get("userStopped"):
+            action = "dispatch"
+    elif phase == "approved":
         action = "none"
     elif state.get("stepLimit"):
         action = "replan"
@@ -177,6 +231,9 @@ def progress_snapshot(state):
             "steps_done": sum(c["id"] in state["results"] and c["id"] not in closing for c in state["cards"]),
             "steps_total": len(state["cards"]), "nextAction": action,
             "current": (state.get("active") or pending).get("identity"),
+            **({"codingProgress": {"phase": coding.get("phase"), "independent": True,
+                                   "worker": (coding.get("active") or coding.get("pendingClose") or {}).get("worker")}}
+               if coding else {}),
             "pendingFixes": (state.get("stepLimit") or {}).get("pendingFixes", [])}
 
 
@@ -279,8 +336,107 @@ def _assigned_worker(state, role, row, target=None):
     return None
 
 
+def _delivery_scripts(state, handoff, pending):
+    """只提取本版使用的脚本。调用方仍须验证所有批次的原始双档、身份及最终审核。"""
+    cad = {p["id"]: p for p in handoff["cadSpec"]["parts"]}
+    model = state["route"]["parameters"].get("model") or {}
+    planned = {p["id"]: p for p in model.get("parts", [])}
+    if not pending.issubset(cad):
+        return None
+    scripts = []
+    for batch in state.get("coding", []):
+        data = batch["parameters"]
+        selected = data["scripts"]
+        reused = "retainedParts" in batch
+        if reused:
+            keep = batch["retainedParts"]
+            if not isinstance(keep, list) or not keep or len(set(keep)) != len(keep):
+                return None
+            selected = [d for d in selected if d["part"] in keep]
+            if [d["part"] for d in selected] != keep or pending.intersection(keep):
+                return None
+        inputs = {p["id"]: p for p in data.get("partInputs", [])}
+        for script in selected:
+            part = script["part"]
+            if part in pending and batch["identity"]["baselineVersion"] != state["baselineVersion"]:
+                return None
+            if reused or part in pending or "partInputs" in data or "sourceResults" in data:
+                item = inputs.get(part)
+                if not item or not item.get("dimensions") or part not in cad:
+                    return None
+                actual = {d["name"]: (d["basis"], d["value"]) for d in cad[part]["dimensions"] if d["unit"] == "mm"}
+                refs = {d["name"]: d["basis"] for d in item["dimensions"]}
+                if (len(refs) != len(item["dimensions"]) or planned.get(part) != {**item, "dimensions": refs}):
+                    return None
+                for d in item["dimensions"]:
+                    origin, key = d["basis"].split(".", 1)
+                    source = state["results"][origin]
+                    value = source["parameters"][key]
+                    if (origin not in data["sources"] or actual.get(d["name"]) != (d["basis"], d["mm"])
+                            or int(source["identity"]["baselineVersion"]) > int(batch["identity"]["baselineVersion"])
+                            or value["value"] != d["mm"] or value["unit"] != "mm"
+                            or ("sourceResults" in data and data["sourceResults"].get(origin) != source["receipt"]["result"]["sha256"])):
+                        return None
+            scripts.append(script)
+    return scripts
+
+
+def _legacy_pending_checks(cards, scope):
+    """旧基线只存缺证原文。只恢复明确题号的检查，不从数值或裸字段反推验收范围。"""
+    checks = {c["id"] + "." + k["id"] for c in cards for k in c.get("checks", [])}
+    outputs = {c["id"] + "." + k["key"] for c in cards for k in c.get("outputs", [])}
+    pending = {}
+    token = re.compile(r"(?<![\w.-])(?:([a-zA-Z][\w-]*)\.(?:(outputs|checks)\.)?)?([a-zA-Z][\w-]*)(?![\w.-])", re.ASCII)
+    for gap in scope:
+        listed = re.match(r"^【验收缺证】([^：:\n]+)", gap.strip())
+        if not listed:
+            continue
+        text, owner, end = listed[1], None, 0
+        for ref in token.finditer(text):
+            explicit, kind, key = ref.groups()
+            if explicit or not re.fullmatch(r"\s*[/／、,，]\s*", text[end:ref.start()]):
+                owner = explicit
+            end = ref.end()
+            if not owner or kind == "outputs":
+                continue
+            name = owner + "." + key
+            if name in checks and (name not in outputs or kind == "checks"):
+                pending[name] = None
+    return list(pending)
+
+
+def _signed_field_matches(source, current, key):
+    # Python 比较时 True == 1。检查状态与批准标记还必须保留原来的 JSON 类型。
+    return json.dumps(source.get(key), sort_keys=True) == json.dumps(current.get(key), sort_keys=True)
+
+
+def _depth_metadata(state, handoff):
+    """只读投影。初审和终审的原档与哈希仍由 _read_expert_design 分别核实。"""
+    baseline = state["baseline"]
+    frozen = baseline["frozen"]
+    initial = state["baselineAssessment"]["parameters"]
+    decision = initial.get("depthDecision")
+    if not all(_signed_field_matches(initial, copy, "depthDecision") for copy in (frozen, baseline)):
+        return None
+    if decision is None:
+        return {} if not handoff.get("pendingAcceptance") else None
+    if (not isinstance(decision, dict) or decision.get("humanConfirmed") is not True
+            or decision.get("verified") is not False or not decision.get("messageId")
+            or not decision.get("depth") or decision["depth"] != frozen.get("depth")
+            or decision["depth"] != baseline.get("depth") or not isinstance(decision.get("scope"), list)
+            or not decision["scope"] or not all(isinstance(g, str) and g.strip() for g in decision["scope"])):
+        return None
+    pending = (decision["excludedChecks"] if "excludedChecks" in decision
+               else _legacy_pending_checks(state["cards"], decision["scope"]))
+    if (not isinstance(pending, list) or not all(isinstance(k, str) and k for k in pending)
+            or handoff.get("pendingAcceptance", pending) != pending):
+        return None
+    return {"depth_decision": decision, "pending_acceptance": pending}
+
+
 def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_records, denied):
     state = json.loads(path.read_text(encoding="utf-8"))
+    verified_drafts = {}
     handoff = state.get("handoff") or {}
     approval = state.get("approval") or {}
     if (state.get("schema") != _SCHEMA or state.get("taskId") != task_id
@@ -295,11 +451,15 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
         return denied("工程分析结果须由真人批准对应版本后才能登记。", code="EXPERT_HUMAN_APPROVAL_REQUIRED")
     archive = path.parent / f"{task_id}.expert-records"
     project = state.get("analysisKind") == "project"
+    depth_metadata = {}
     if project:
         startup = state["startupApproval"]
         initial, final = state["baselineAssessment"], state["independentReview"]
         reviewer = state["workers"]["review"]
         frozen = state["baseline"]["frozen"]
+        depth_metadata = _depth_metadata(state, handoff)
+        if depth_metadata is None:
+            return denied("交付范围或待核检查与已批准的基线不一致。", code="PROJECT_REVIEW_STALE")
         routed = state.get("routingVersion") == 2
         owner = state["workers"]["planner"] if routed else reviewer
         merged = state.get("flowVersion") == 3
@@ -321,7 +481,14 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                 audit = state["designAudit"]
                 math = state.get("mathResults", {})
                 coding = state.get("coding", [])
-                scripts = [d for r in coding for d in r["parameters"]["scripts"]]
+                if state.get("codingJob"):
+                    return denied("工程审核已完成，SW 初版脚本仍在独立编写或归档。", code="EXPERT_CODING_PENDING")
+                pending = set(handoff.get("pendingDraftParts", []))
+                scripts = _delivery_scripts(state, handoff, pending)
+                if scripts is None:
+                    return denied("复用或后交脚本与审核版本的零件、尺寸或来源不一致。", code="PROJECT_REVIEW_STALE")
+                verified_drafts = {d["part"]: d for d in scripts}
+                reviewed = {k: v for k, v in verified_drafts.items() if k not in pending}
                 numeric = {c["id"]: {f["key"] for f in c["outputs"] if f["unit"] not in ("text", "yes-no")}
                            for c in state["cards"] if c["role"] == "design" and c["id"] != "dsh-cad-handoff"}
                 reused = merged and state["route"]["parameters"].get("reusedAudit") == audit["receipt"]["result"]["sha256"]
@@ -345,7 +512,7 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                         or {k for k, fields in numeric.items() if fields} != set(math)
                         or len(scripts) != len(handoff["cadSpec"]["parts"])
                         or {d["part"] for d in scripts} != {p["id"] for p in handoff["cadSpec"]["parts"]}
-                        or handoff.get("drafts") != {d["part"]: d for d in scripts}):
+                        or handoff.get("drafts") != reviewed):
                     return denied("岗位记录与复核版本不一致。", code="PROJECT_REVIEW_STALE")
                 records.append((audit, "dsh-design-audit", "2.4" if merged else "2.1", _assigned_worker(state, "design", audit)))
                 for target, calc in math.items():
@@ -420,7 +587,10 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                 if (hashlib.sha256(raw).hexdigest() != proof["sha256"]
                         or body["identity"] != identity or body["worker"] != expected_worker
                         or (name == "result" and (body["parameters"] != row["parameters"]
-                                                  or body.get("role") != row.get("role")))):
+                                                  or body.get("role") != row.get("role")
+                                                  or not _signed_field_matches(body, row, "checks")
+                                                  or (card_id == "baseline" and not _signed_field_matches(
+                                                      body["parameters"], row["parameters"], "depthDecision"))))):
                     return denied("审核证据缺失或已改动。", code="PROJECT_REVIEW_STALE")
     record_list = []
     reviewed_index = []
@@ -449,8 +619,8 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                                        (name == "result" and any(body.get(key) != row.get(key)
                                         for key in ("role", "recommendation", "sensitivity", "boundParameters")))):
                 return denied("执行岗位或结论与存档不符。", code="PROJECT_ROUTE_STALE")
-            if name == "result" and any(body.get(k) != row.get(k) for k in
-                                        ("parameters", "basis", "checks", "unresolved")):
+            if name == "result" and (not _signed_field_matches(body, row, "checks") or any(
+                    body.get(k) != row.get(k) for k in ("parameters", "basis", "unresolved"))):
                 return denied("专家卡结果和存档不一致。", code="EXPERT_RECORD_INVALID")
         reviewed_index.append({"id": card["id"], "result": row["receipt"]["result"]["sha256"],
                                "calculations": row["receipt"]["calculations"]["sha256"]})
@@ -517,7 +687,7 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                   "analyst_session_id": state["workers"]["design"],
                   "rationale": "纯仿真交付：总控已整卡排除制造级 CAD 交接，不建建模房间；按已批准的仿真规格直接生成可运行仿真程序",
                   "scope": state["baseline"]["depth"], "cad_spec": handoff["cadSpec"],
-                  "design_inputs": state["baseline"]["inputs"]}
+                  "design_inputs": state["baseline"]["inputs"], **depth_metadata}
         if sealed_ticket is not None and result["ticket"] != sealed_ticket:
             return denied("专家卡已审版本变更，必须重新登记。", code="EXPERT_REVIEW_STALE")
         if include_records:
@@ -527,8 +697,11 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
     specs = [row["parameters"]["cadSpec"]["value"] for row in record_list if "cadSpec" in row["parameters"]]
     cad = handoff["cadSpec"]
     ids = _cad_part_ids(cad)
-    if any(b["part"] != "assembly" and b["part"] not in ids for b in bindings):
-        return denied("参数绑定的零件不在本版规格中。", code="CARD_BINDING_PART_UNKNOWN")
+    # 【BUG-019】装配级复合标签（如 basePedestal/waistBearing(J1)）只要每段都落到真实零件 id 即放行；
+    # 单一未知零件、含未知零件的标签或空标签仍拒绝。
+    for b in bindings:
+        if not _binding_part_allowed(b.get("part"), ids):
+            return denied("参数绑定的零件不在本版规格中。", code="CARD_BINDING_PART_UNKNOWN")
     parts = [p for room in handoff["rooms"] for p in room["parts"]]
     if specs != [cad] or not ids or len(parts) != len(ids) or set(parts) != ids:
         return denied("专家卡 CAD 规格或房间零件与已审结果不一致。", code="EXPERT_CAD_SPEC_INVALID")
@@ -539,9 +712,9 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
     result = {"ok": True, "task_id": task_id, "ticket": ticket, "revision": int(state["baselineVersion"]),
               "analyst_session_id": state["workers"]["design"], "rooms": handoff["rooms"],
               "rationale": "按人工批准的工程分析结果分配建模零件", "scope": state["baseline"]["depth"],
-              "design_inputs": state["baseline"]["inputs"], "cad_spec": cad}
-    if handoff.get("drafts"):
-        result["drafts"] = handoff["drafts"]
+              "design_inputs": state["baseline"]["inputs"], "cad_spec": cad, **depth_metadata}
+    if verified_drafts:
+        result["drafts"] = verified_drafts
     if bindings:
         result["parameter_bindings"] = [dict(b, status="当前版本已签核") for b in bindings]
     if include_records:

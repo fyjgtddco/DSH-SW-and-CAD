@@ -16,7 +16,7 @@ export function createParallelState(options = {}) {
     schema: 'dsh-parallel-runtime@1',
     requested: true,
     enabled: false,
-    maxConcurrency: Number.isFinite(max) ? Math.max(1, Math.min(8, Math.floor(max))) : 2,
+    maxConcurrency: Number.isFinite(max) ? Math.max(1, Math.min(12, Math.floor(max))) : 3,
     tasks: {},
     workerToTask: {},
     closing: {},

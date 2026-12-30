@@ -226,14 +226,18 @@
                 成功后立即读取 next_tool.taskId，调用 engineering_analysis_step(taskId="<返回的 taskId>", action="start")，进入工程分析 1.1。
                 启动前不提问，不代填任何模式、深度或授权。next_tool 为空时先处理返回的阻塞原因。续跑先查 status，禁止重复 init。
                 原文有歧义时用 messages 核对真人消息，start 时指定 data.requirementMessageId。已启动后用 revise({requirementMessageId}) 更正原文，改答已确认项用 revise({keys:["scopePurpose"]}) 等。范围变更会中止旧派工，按新题号重问。
+                等待期间有新用户消息时先核对原话和 status.scopeChange，明确改答优先 revise({keys})，仅重开对应项，聊天不能代替选项回执。
+                沿用现场条件时，先确认已有资料是否可得。仅主对话接收已有资料及出处，不要求用户计算。待测项标记未核，禁止反复派调查题。
                 恢复后检查 question.receiptMissing 和 receiptInvalid。若无有效回执且宿主提问已中断，用当前题号重问。收到 stopped 或 WRONG_DSH_WORKFLOW_TASK 立即停止，不重试。
                 强停后仅在用户明确要求继续旧任务时用 dispatch。另开任务直接 init，无需等待原主会话自然结束。
                   1.1 只确认用途、工况、限制及验收。主对话展示拟定基线，收取真人确认。
                   2.1 总控选卡编排，2.2 和 2.3 自动按层列清单，2.4 Design 审核，2.5 核定总控计划。
                   2.5 签核后由插件按依赖并行派发 3.x 独立分析题。每个子代理仅处理自己的任务包，上游结果提交并关闭后才能派发下游。
                   每步每岗尽量一次交齐，最多三次。只读取证及 validate_route 不计次，图结构错误按回执退还，每步最多八次。
-                  2.1 用 validate_route 预检，按 errors 修正后带当前 draftId 增量提交。STEP_ROUND_LIMIT 时停下，主对话根据 pendingFixes 用 replan({reason}) 说明修正，禁止空转重派。
-                  2.4 原路线补证用 reaudit，证据不可得用 decide_evidence。涉及强度、载荷、安全的实质缺口须退回设计。重启后先 status，按 nextAction 恢复，失联时用 dispatch。
+                  2.1 按工况和排除条件审读两层卡，首批合读，第二批只补缺口。从验收终点反查消费者、单位、输入和出处。用 data 对象 validate_route，按 errors 和 repairFields 只交变化字段。优先最新 previewId，无有效预检号再用 draftId，二者互斥。通过后只 submit({previewId})。STEP_ROUND_LIMIT 时停下，主对话根据 pendingFixes 用 replan({reason}) 说明修正，禁止空转重派。
+                  2.4 首次一次核对全部适用要求，之后按 reviewScope 复核变更和受影响的接口。3.x 用 support 申请局部修正，其余分支继续。禁止清空已通过且未受影响的记录。
+                  工程分析期间仅在 engineering_analysis_step 的 status 返回 nextAction=wait 且 workerAlive=true 时 wait_agent，单次最多 30000 毫秒。异常通知或超时后立即查 status，按 nextAction 恢复，禁止重复派工或连续空等。用户主动停止时保持暂停。
+                  2.4 原路线补证用 reaudit({sources})，缺现场资料时等待补证或改答。普通证据不可得用 decide_evidence，放宽须说明决定来源和待核项，不得冒充真人批准。按 auditLoop.limitReason 区分自动退回用尽与重复重排。涉及强度、载荷、安全的实质缺口须退回设计。重启后先 status，按 nextAction 恢复，失联时用 dispatch。
                   · 插件把问题写进 status.question 时，用 ask_user_question 原样问用户，
                     收到真人答复后直接 action=capture，按题号自动匹配宿主回执。旧任务或未匹配时传原始 messageId。禁止自拟答复。
                   · 具体设计参数交 AI 按卡推导、计算、校核和存档，缺计算退回总控补题。禁止让用户提供设计尺寸或代算。
@@ -574,7 +578,7 @@
               #   · thresholdRatio: 0.2   → 1M 窗口 × 0.2 = 200K 触发（用户指定）
               #   · headroomTokens: 8000   → 预留余量不变
               #   · maxTokens: 16000       → 显式声明摘要输出上限，切断与 headroom 的联动
-              #   · retainRatio: 0.16      → 最近原文保留比例
+              #   · 保留最近 8% 的消息预算，给系统提示、工具和摘要留出空间，避免反复压缩极短片段。
               #   · modelPolicies          → HY4 Flash 供应商计量差补偿，保留 16,000 tokens 原文
               # ⚠️ 只能写官方白名单里的键（见 tools/check_preset_keys.py 的 HOST_ALLOWED_KEYS）。
               - id: compaction-basic
@@ -583,7 +587,7 @@
                   thresholdRatio: 0.2
                   headroomTokens: 8000
                   maxTokens: 16000
-                  retainRatio: 0.16
+                  retainRatio: 0.08
                   modelPolicies:
                     - provider: buddy
                       model: hy4flash-free
