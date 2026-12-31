@@ -4,6 +4,31 @@ import {excludedEvidence,routeConsistencyGaps} from '../lib/route-consistency.js
 
 const check=method=>routeConsistencyGaps([{id:'roller',method}]);
 
+test('首轮同时核对减法方向和操作数系数，按输入、依赖的实际顺序提示',()=>{
+  const fit={id:'fit',role:'math',rule:'difference',inputs:[{key:'width',unit:'mm'}],
+    dependencies:[{cardId:'rail',field:'thickness',unit:'mm'}],outputs:[{key:'gap',unit:'mm'}]};
+  const head={id:'head',role:'math',rule:'compare',outputs:[{key:'margin',unit:'m'}],
+    dependencies:['demand','pump-A'].map(cardId=>({cardId,field:'lift',unit:'m'}))};
+  const errors=routeConsistencyGaps([{...fit,method:'B−A：width − 2×thickness，算两侧导轨净间隙'},
+    {...head,method:'margin = demand.lift － pump-A.lift'}]);
+  assert.deepEqual(errors.map(e=>e.problemId),['fit','head']);
+  assert.match(errors[0].hint,/A−B.*width.*rail\.thickness.*系数/);
+  assert.match(errors[1].hint,/B−A.*pump-A\.lift.*demand\.lift/);
+  for(const method of ['B−A','gap=rail.thickness-width','A−B：width-3*rail.thickness']){
+    assert.equal(routeConsistencyGaps([{...fit,method}]).length,1,method);
+  }
+  for(const method of ['A−B：width − rail.thickness，旧式 width − 2×thickness 已撤回',
+    '旧稿 B−A，改用 A−B','A−B 或 B−A 待核','间隙应大于 −2 mm','gap=width-thickness+offset']){
+    assert.deepEqual(routeConsistencyGaps([{...fit,method}]),[],method);
+  }
+  assert.deepEqual(routeConsistencyGaps([
+    {...head,method:'B−A：pump-A.lift - demand.lift'},
+    {...head,id:'ambiguous',method:'lift − lift'},
+    {...fit,id:'converted',inputs:[{key:'width',unit:'m'}],method:'1000*width - thickness'},
+    {...fit,id:'custom',role:'design',method:'B−A：width − 2×thickness'}
+  ]),[]);
+});
+
 test('降深按签发的检查号和字段分别定位，同题简写不扩散到其他题或比较数值',()=>{
   const cards=[
     {id:'fan-A',outputs:[{key:'power-in',unit:'W'},{key:'noise',unit:'dB'},{key:'note',unit:'text'}],

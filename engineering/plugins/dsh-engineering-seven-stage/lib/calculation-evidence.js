@@ -210,19 +210,51 @@ const needsReview=issue=>issue.status==='failed'||issue.requiresProof;
 // from a packet or treat a suffix of a longer calculation as a standalone sum.
 function arithmeticConflict(text){
   const equality=new RegExp('(?:^|[=≥≤；，：:;\\n])\\s*('+number+')\\s*([+*/×÷-])\\s*('+number+')\\s*=\\s*'+quantity,'g');
-  for(const [line,x,op,y,answer] of String(text??'').replace(/[−－]/g,'-').matchAll(equality)){
+  const source=unitText(String(text??'').replace(/[−－]/g,'-').replace(/％/g,'%').replace(/＝/g,'='));
+  for(const [line,x,op,y,answer,unit] of source.matchAll(equality)){
     const a=Number(x), b=Number(y);
-    const value=op==='+'?a+b:op==='-'?a-b:op==='*'||op==='×'?a*b:a/b;
-    if(!Number.isFinite(value)||Math.abs(Number(answer)-value)>Math.max(1,Math.abs(value))*5e-4)
-      return line.trim()+'，复算 '+value;
+    const scale=unit==='%'?100:unit==='‰'?1000:1;
+    const value=(op==='+'?a+b:op==='-'?a-b:op==='*'||op==='×'?a*b:a/b)*scale;
+    // Only round displayed substitutions. Limits and signed values use their own checks.
+    const digits=answer.split(/[eE]/)[0].replace(/^[+-]/,'').replace('.','').replace(/^0+/,'').length;
+    if(Number.isFinite(value)&&Number.isFinite(Number(answer))&&(
+      Math.abs(Number(answer)-value)<=4*Number.EPSILON*Math.abs(value)||
+      digits>=3&&digits<=100&&Number(value.toPrecision(digits))===Number(answer)))continue;
+    return line.trim()+'，复算 '+value+(unit??'');
   }
+}
+
+// Numeric limits inherit the unit of the actual operand, not of the prose.
+export function comparisonContract(card,check){
+  if(!check?.comparison)return;
+  const units=new Map([...(card.inputs??[]),...(card.outputs??[]),...(card.dependencies??[])].map(f=>
+    [f.key??f.cardId+'.'+f.field,f.unit]));
+  const {actual,limit}=check.comparison;
+  return {...check.comparison,unit:units.get(actual),...(typeof limit==='string'?{limitUnit:units.get(limit)}:{})};
+}
+
+export function sameFailureInputs(s,card,issue){
+  if(!issue.inputs?.length)return false;
+  const {inputRows}=calculationInputs(s,card);
+  return digest(inputRows.filter(([key])=>issue.inputs.includes(key)))===issue.fingerprint;
+}
+
+export function recalculationCandidates(s){
+  const issues=s.route.parameters.reviewScope?.sourceIssues??[];
+  return issues.filter(i=>{
+    if(!needsReview(i)||!i.inputs?.length||!i.method)return false;
+    const card=s.cards.find(c=>c.id===i.target);
+    const criterion=card?.checks.find(c=>c.id===i.checkId);
+    if(!criterion||digest(criterion)!==i.criterionHash||compact(card.method)===compact(i.method))return false;
+    return sameFailureInputs(s,card,i);
+  });
 }
 
 // A re-analysis authorizes a different calculation, never a weaker criterion.
 // The independent reviewer quotes the changed formula from this signed route.
 export function checkRecalculations(s,entries){
   if(entries===undefined)return [];
-  const issues=s.route.parameters.reviewScope?.sourceIssues??[];
+  const issues=recalculationCandidates(s);
   const valid=e=>{
     const prior=issues.find(i=>e&&i.target===e.target&&needsReview(i)&&i.checkId===e.checkId&&i.fingerprint===e.fingerprint);
     const card=s.cards.find(c=>c.id===e?.target);
@@ -233,17 +265,16 @@ export function checkRecalculations(s,entries){
       compact(card.method).includes(formula)&&!compact(prior.method).includes(formula)&&
       card.outputs.some(f=>formula.startsWith(f.key+'='))&&prior.inputs.some(key=>e.evidence.includes(key));
   };
-  if(!Array.isArray(entries)||!s.active.worker||!s.route.worker||s.active.worker===s.route.worker||!entries.every(valid))
-    throw Object.assign(Error('DESIGN_RECALCULATION_INVALID'),{hint:'独立审核复算须对应原失败题、检查项、指纹，保留判据。formula 摘自新 method 的 输出键=公式，evidence 指明原输入键及改法依据。'});
+  const bad=Array.isArray(entries)?entries.filter(e=>!valid(e)).map(e=>e?.target+'.'+e?.checkId):[];
+  if(!Array.isArray(entries)||!s.active.worker||!s.route.worker||s.active.worker===s.route.worker||bad.length)
+    throw Object.assign(Error('DESIGN_RECALCULATION_INVALID'),{hint:'需更正 '+bad.join('、')+'。'+
+      (issues.length?'仅可独立复算 '+issues.map(i=>i.target+'.'+i.checkId).join('、')+'，指纹须一致，formula 摘自新 method 的 输出键=公式，evidence 指明原输入键及改法依据。':
+        '本版没有原输入和判据不变的复算候选。不要提交 recalculations。已变更的来源须执行重签，缺证项仍须核实。')});
   return entries.map(({target,checkId,fingerprint,formula,evidence})=>({target,checkId,fingerprint,formula,evidence}));
 }
 
-export function assessmentIssues(s,card,data){
-  if(!data?.parameters)return [];
-  const math=s.mathResults?.[card.id];
-  const calc=data.parameters?.target===card.id&&data.parameters?.values;
-  const values=calc||data.parameters;
-  const rows=new Map(), issues=[];
+function calculationInputs(s,card){
+  const rows=new Map();
   for(const f of card.inputs??[]){
     const input=s.baseline?.inputs?.[f.key]??f;
     rows.set(f.key,{...input,status:input===f?'design':'confirmed'});
@@ -254,13 +285,23 @@ export function assessmentIssues(s,card,data){
   }
   const inputRows=[...rows].sort(([a],[b])=>a.localeCompare(b)).map(([key,r])=>
     [key,r.value,r.unit,r.status,...contextKeys.map(k=>r[k])]);
+  return {rows,inputRows};
+}
+
+export function assessmentIssues(s,card,data){
+  if(!data?.parameters)return [];
+  const math=s.mathResults?.[card.id];
+  const calc=data.parameters?.target===card.id&&data.parameters?.values;
+  const values=calc||data.parameters;
+  const {rows,inputRows}=calculationInputs(s,card),issues=[];
   const fingerprint=digest(inputRows);
   const repairs=new Map();
   const add=(checkId,status,fields,reason,requiresProof=false,bindingMismatch)=>{
     const check=card.checks?.find(c=>c.id===checkId);
     issues.push({target:card.id,checkId,status,fields,fingerprint,reason:card.id+' / '+checkId+' '+reason,
       ...(requiresProof?{requiresProof}:{}),...(bindingMismatch?{bindingMismatch}:{}),
-      ...((status==='failed'||requiresProof)&&check?{inputs:inputRows.map(r=>r[0]),method:card.method,criterionHash:digest(check)}:{})});
+      ...((status==='failed'||requiresProof)&&check?{inputs:inputRows.map(r=>r[0]),method:card.method,criterionHash:digest(check),
+        ...(check.comparison?{originalComparison:comparisonContract(card,check),originalCriterion:check.criterion}:{})}:{})});
   };
   for(const [key,row] of Object.entries(values)){
     const declared=card.outputs?.find(f=>f.key===key)?.context;
@@ -282,7 +323,10 @@ export function assessmentIssues(s,card,data){
   for(const e of boundEvidenceIssues(card,data,math))
     add(e.checkId,'unverified',e.fields,e.reason,e.requiresProof);
   const discrepancy=arithmeticConflict(calc?derivation:data.calculations);
-  if(discrepancy)add('calculations','unverified',[],'代入式不符 '+discrepancy);
+  if(discrepancy){
+    add('calculations','unverified',[],'代入式不符 '+discrepancy);
+    issues.at(-1).arithmeticCorrection=true;
+  }
   if(math&&!calc&&derivation){
     const outputs=(card.outputs??[]).filter(f=>Number.isFinite(math.parameters.values?.[f.key]?.value));
     for(const e of numericEvidence(derivation,outputs,math.parameters.values,card.id))
@@ -302,7 +346,10 @@ export function assessmentIssues(s,card,data){
     const submitted=Array.isArray(data.checks)&&data.checks.find(r=>r?.id===check.id);
     const calculated=Array.isArray(math?.checks)&&math.checks.find(r=>r?.id===check.id);
     const mismatch=arithmeticConflict(submitted?.evidence);
-    if(mismatch)add(check.id,'unverified',[],'检查依据算式不符 '+mismatch);
+    if(mismatch){
+      add(check.id,'unverified',[],'检查依据算式不符 '+mismatch);
+      issues.at(-1).arithmeticCorrection=true;
+    }
     if(typeof submitted?.evidence==='string'&&/[=≈]/.test(submitted.evidence))for(const e of numericEvidence(submitted.evidence,numbers,Object.fromEntries(rows),card.id)){
       if(e.named&&e.actual.length&&(e.reason==='contradiction'||e.actual.every(([n,u])=>u&&!matchUnit(u,e.unit)||!sameValue(String(n),e.expected))))
         add(check.id,'unverified',[e.field],'检查证据与 '+e.field+' 的归档值或单位冲突，应核对 '+e.expected+' '+e.unit);
@@ -366,6 +413,23 @@ export function assessmentIssues(s,card,data){
     const original=inputRows.filter(([key])=>p.inputs?.includes(key));
     if(p.inputs&&original.length===p.inputs.length&&digest(original)!==p.fingerprint)return false;
     if(!p.inputs&&p.fingerprint!==fingerprint)return false;
+    // Replacing a dependency removes the old key. Only a reviewed, signed
+    // replacement in a deterministic calculation can supersede that input.
+    if(p.inputs?.length>original.length&&p.status==='failed'&&card.role==='math'&&
+      ['difference','compare','sum','convert'].includes(card.rule)&&audit?.verdict==='pass'&&
+      s.designAudit.worker&&s.route?.worker&&s.designAudit.worker!==s.route.worker&&
+      audit.route&&audit.route===s.route.receipt?.result?.sha256){
+      const check=card.checks.find(c=>c.id===p.checkId);
+      const replacements=card.dependencies.filter(d=>!p.inputs.includes(d.cardId+'.'+d.field));
+      if(check?.comparison&&digest(check)===p.criterionHash&&
+        s.route.parameters.reviewScope?.sourceIssues?.some(i=>i.target===card.id&&i.checkId===p.checkId&&i.fingerprint===p.fingerprint)&&
+        p.inputs.every(key=>key.includes('.')||rows.has(key))&&replacements.length>=p.inputs.length-original.length&&
+        replacements.every(({cardId,field})=>{
+          const r=s.results?.[cardId];
+          return r?.identity?.taskId===s.taskId&&r?.identity?.cardId===cardId&&r.receipt?.result?.sha256&&
+            Number.isFinite(r.parameters[field]?.value)&&rows.get(cardId+'.'+field)?.status==='reviewed';
+        }))return false;
+    }
     return !(audit?.verdict==='pass'&&audit.route===s.route?.receipt?.result?.sha256&&
       audit.recalculations?.some(e=>e.target===card.id&&e.checkId===p.checkId&&e.fingerprint===p.fingerprint));
   });

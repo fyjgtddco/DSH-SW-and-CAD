@@ -1,5 +1,6 @@
 import {isDeepStrictEqual as same} from 'node:util';
 import {compileDrafts,readyParts} from './cad-contract.js';
+import {sameFailureInputs,comparisonContract} from './calculation-evidence.js';
 
 const fields=['problems','requirements','modelParts','modelChecks','replaceModelChecks','choice','specialtyReviews','candidateReviews','cardDecisions','noMatchReason'];
 function reject(code,hint) {
@@ -30,6 +31,15 @@ export function routePayload(data) {
   const p=row.parameters;
   if(p!==undefined && (!p||typeof p!=='object'||Array.isArray(p)))reject('ROUTE_PATCH_INVALID','parameters 必须是对象。');
   const parameters={...p};
+  if(Object.keys(parameters).some(key=>key.includes('.')))
+    reject('ROUTE_PATCH_INVALID','parameters 对象内请用裸字段名，如 modelParts，不要再加 parameters. 前缀。');
+  for(const path of Object.keys(row))if(path.startsWith('parameters.')){
+    const key=path.slice('parameters.'.length);
+    if(!fields.includes(key))reject('ROUTE_PATCH_INVALID','无法识别 '+path+'。请用 parameters 下的已声明字段。');
+    if(Object.hasOwn(row,key))reject('ROUTE_PATCH_INVALID',key+' 重复，请只提交一次。');
+    row[key]=row[path];
+    delete row[path];
+  }
   // Some tool arguments close the parameters object after the evidence block.
   // Move only explicitly supplied fields, never synthesize or choose between two versions.
   for(const key of ['calculations','basis','checks','unresolved'])if(Object.hasOwn(parameters,key)){
@@ -68,8 +78,23 @@ export function routePayload(data) {
 
 // Canonical storage is on problems. A matrix patch replaces only the named
 // requirement rows. Never let an old preview's matrix override a newer edit.
-export function applyRequirementPatch(parameters,patchRows,selection){
+export function applyRequirementPatch(parameters,patchRows,selection,previewErrors){
   const matrix=parameters.requirements;
+  if(selection?.requirements?.length===0&&Array.isArray(parameters.problems)){
+    const mapped=p=>p?.requirementIds!==undefined&&(!Array.isArray(p.requirementIds)||p.requirementIds.length);
+    if(Array.isArray(matrix)&&!matrix.length&&!patchRows?.some(mapped)){
+      // 仅在没有可关联需求时允许显式清除旧稿的无效引用。
+      parameters.problems=parameters.problems.map(({requirementIds,...row})=>row);
+      delete parameters.requirements;
+      return;
+    }
+    if(matrix!==undefined||parameters.problems.some(mapped)){
+      const hint='当前没有可关联的需求编号，消息 ID 不能作需求编号。保留全部题和验收条件，用 parameters.requirements:[] 清除误引。';
+      if(!previewErrors)reject('ROUTE_PATCH_INVALID',hint);
+      previewErrors.push({error:'ROUTE_PATCH_INVALID',missingPath:'parameters.requirements',hint});
+    }
+    return;
+  }
   if(matrix===undefined)return;
   const fail=reason=>reject('ROUTE_PATCH_INVALID',reason+'。用 requirements:[{id,matchedIds:[题号]}] 或题内 requirementIds:[需求id]，按当前题和基线需求修订。');
   if(!Array.isArray(parameters.problems)||parameters.problems.some(p=>!p?.id)||!matrix||typeof matrix!=='object')
@@ -110,8 +135,11 @@ export function patchModelChecks(previous,patch){
     if(!row||typeof row!=='object'||Array.isArray(row)||'delete' in row||('scopeKey' in row&&!named(row.scopeKey)))
       error('须按唯一 scopeKey 或 part+basis 定位，局部修改不支持删除');
     const pair=named(row.part)&&named(row.basis);
-    const matches=previous.filter(c=>c&&(row.scopeKey?c.scopeKey===row.scopeKey:
+    let matches=previous.filter(c=>c&&(row.scopeKey?c.scopeKey===row.scopeKey:
       pair&&c.part===row.part&&c.basis===row.basis));
+    // Assigning a scope to a legacy check must not append a contradictory copy.
+    if(!matches.length&&row.scopeKey&&pair)
+      matches=previous.filter(c=>c&&!c.scopeKey&&c.part===row.part&&c.basis===row.basis);
     const refined=matches.length>1?matches.filter(c=>pair&&c.part===row.part&&c.basis===row.basis):matches;
     if(matches.length&&refined.length!==1)error('有多条对应判据，须同时提供原 part 和 basis 以唯一定位');
     if(!refined.length){
@@ -144,9 +172,26 @@ export function downstream(cards,ids) {
 // request. Never infer permission from a planner's proposed dependencies.
 export function reviewedRepairIds(cards,request,results) {
   if(!request?.target||!request.designFeedback?.gaps?.length)return [];
-  const cited=new Set(request.designFeedback.gaps.join(' ').split(/[^A-Za-z0-9_-]+/));
+  const gaps=request.designFeedback.gaps.join(' ');
+  const cited=new Set(gaps.split(/[^A-Za-z0-9_-]+/));
   for(const id of request.priorRepairIds??[])cited.add(id);
-  return cards.filter(c=>c.id!=='dsh-cad-handoff'&&cited.has(c.id)&&!results[c.id]).map(c=>c.id);
+  // Signed rows stay locked unless an independent return names the actual
+  // signed field on an existing path into a failed check. Never follow a
+  // proposed edge or the aggregate handoff back into unrelated branches.
+  const sources=new Set(),byId=new Map(cards.map(c=>[c.id,c]));
+  if(request.designFeedback.verdict==='return'){
+    const refs=new Set(gaps.match(/\b[A-Za-z][\w-]*\.[A-Za-z][\w-]*\b/g)??[]);
+    const targets=request.targets??[request.target];
+    const queue=new Set((request.sourceIssues??[]).filter(i=>targets.includes(i.target)&&
+      (i.status==='failed'||i.requiresProof)).map(i=>i.target));
+    for(const id of queue)if(id!=='dsh-cad-handoff'){
+      for(const {cardId,field} of byId.get(id)?.dependencies??[]){
+        queue.add(cardId);
+        if(refs.has(cardId+'.'+field)&&Object.hasOwn(results[cardId]?.parameters??{},field))sources.add(cardId);
+      }
+    }
+  }
+  return cards.filter(c=>c.id!=='dsh-cad-handoff'&&(sources.has(c.id)||cited.has(c.id)&&!results[c.id])).map(c=>c.id);
 }
 
 // Only new provider chains directly connected to a legitimate repair count.
@@ -185,6 +230,93 @@ export function revisionScope(before,after,targets,named=[]) {
       '。新增前置需接入上述题目。请从增量补丁中移除越界改动，已有题保留原定义，不要删题：'+outside.join('、'));
   }
   return {changed,removed,affected:[...affected]};
+}
+
+// A support repair cannot change a failed acceptance limit. Keep unrelated
+// checks and new evidence editable without asking for a full plan rewrite.
+export function repairGaps(s,after,revision){
+  const {cards:before,routeRequest:request}=s;
+  const failed=request?.sourceIssues?.filter(i=>i.status==='failed'||i.requiresProof)??[];
+  if(!failed.length)return [];
+  const errors=[],old=new Map(before.map(c=>[c.id,c])),next=new Map(after.map(c=>[c.id,c]));
+  const inputs=c=>(c.inputs??[]).map(({key,unit,value})=>[key,unit,value]);
+  const changes=revision.changed.filter(id=>{
+    const a=old.get(id),b=next.get(id);
+    if(!a||!same(inputs(a),inputs(b))||!same(a.dependencies,b.dependencies)||a.rule!==b.rule)return true;
+    if(['compare','difference','sum','convert'].includes(b.rule))return false;
+    const method=c=>String(c.method??'').replace(/\s/g,'');
+    return !method(b).startsWith(method(a))||!same(a.outputs,b.outputs);
+  });
+  const affected=downstream(after,changes);
+  for(const issue of failed){
+    const {target:id,checkId,originalComparison:from}=issue;
+    const card=next.get(id);
+    const check=card?.checks?.find(c=>c.id===checkId);
+    const to=comparisonContract(card,check);
+    const replaced=issue.inputs?.some(key=>key.includes('.')&&!card?.dependencies?.some(d=>d.cardId+'.'+d.field===key));
+    if(from&&(!same(from,to)||replaced&&issue.originalCriterion&&check.criterion!==issue.originalCriterion)){
+      errors.push({error:'PROJECT_REPAIR_CRITERION_CHANGED',problemId:id,fields:['checks'],
+        hint:id+'.'+checkId+' 应保留原判据 '+(issue.originalCriterion??'')+' '+JSON.stringify(from)+'。单位沿用原字段。修改设计来源或补独立复算，不得替换验收边界。'});
+    }
+    if(request.designFeedback&&card&&!affected.has(id)&&
+      (['compare','difference','sum','convert'].includes(card.rule)||issue.method&&card.method.startsWith(issue.method))&&
+      sameFailureInputs(s,card,issue)){
+      errors.push({error:'PROJECT_REPAIR_UNCHANGED',problemId:id,fields:['inputs','dependencies'],
+        hint:id+'.'+checkId+' 仍按原规则使用相同输入 '+issue.inputs.join('、')+'。只改说明不能改变结果，请修正审核点名的来源或实际取数。'});
+    }
+  }
+  return errors;
+}
+
+// A delta review is a review of the plan. A missing future execution receipt
+// is not a plan defect. Return contradictions to the reviewer, never auto-pass.
+// 2.4 审路线。仅识别点名未执行输出、明确索要执行产物的意见，混合或不明缺证留给审核岗。
+export function executionGaps(s,gaps){
+  const pending=new Set((s.cards??[]).filter(c=>!s.results?.[c.id]).flatMap(c=>
+    (c.outputs??[]).map(o=>c.id+'.'+o.key)));
+  return gaps.filter(g=>{
+    if(typeof g!=='string'||!/已核定输出|实际输出(?:文本|记录|结果)?|(?:推导|计算|求解|签发|执行)记录|未签发|签发结果/.test(g))return false;
+    if(!/所缺依据|缺少|缺失|尚无|没有|未见|未提供|未签发|尚未|无法核对|须提供|【验收缺证】/.test(g)||
+       /原厂|厂家|厂商|供应商|原图|实测|试验|测试报告|检测报告|样本|曲线|手册|标准|条文|外部|出处|(?:无|缺少|缺乏)来源|输入|依赖|前提|超限|冒充|当作|宣称|不一致|矛盾|不符|不得|不满足|不达标|错误|违规|用作|代替|缺少上游/.test(g))return false;
+    const refs=g.match(/\b[A-Za-z][\w-]*\.[A-Za-z][\w-]*\b/g);
+    return refs?.length&&refs.every(ref=>pending.has(ref));
+  });
+}
+
+export function reviewConflicts(s,gaps){
+  const a=s.active,scope=s.route?.parameters?.reviewScope;
+  if(scope?.mode!=='delta')return [];
+  const current=new Set([...(scope.targets??[]),...(scope.changed??[]),...(scope.affected??[])]);
+  const prior=a.packet.priorReview?.priorGaps??scope.priorGaps??[];
+  const ids=new Set(s.cards.map(c=>c.id)),errors=new Set();
+  const pending=new Set(Object.keys(a.packet.pendingSignatures??{}));
+  for(const id of current)if(!s.results[id])pending.add(id);
+  for(const gap of gaps){
+    const cited=gap.split(/[^A-Za-z0-9_-]+/).filter(id=>ids.has(id));
+    const fields=gap.match(/\b[A-Za-z][\w-]*\.[A-Za-z][\w-]*\b/g)??[];
+    const seen=fields.some(ref=>{
+      const [id,key]=ref.split('.');
+      return a.reviewReads?.includes(id)&&Object.hasOwn(s.results[id]?.parameters??{},key);
+    });
+    const closed=s.gapLedger?.some(row=>row.status==='closed'&&row.gap===gap);
+    const retained=cited.length&&cited.every(id=>!current.has(id)&&s.results[id]&&a.packet.signedResults?.[id]);
+    const modelFinding=scope.modelChanged&&/model[.\[]|装配|布置|干涉|几何|建模/.test(gap);
+    if(!seen&&(retained||closed&&!cited.some(id=>current.has(id)))&&!modelFinding)
+      errors.add('沿用已核结论。确有新冲突时，先用 read({signedResults:[题号]}) 核实并在缺口中指明题号.字段及冲突依据。');
+    if(prior.includes(gap)&&cited.some(id=>scope.affected?.includes(id))&&!seen)
+      errors.add('该分支已修订，不能照搬原退稿。请核对当前输入和判据，指出仍存在的具体冲突。');
+    for(const phrase of gap.split(/[；;。，,：:\n]/)){
+      if(!/(?:未|尚无|缺少|没有|未见|无)(?:提供|对应|找到|查到)?(?:已)?签发(?:记录|结果|值|输出|数据|$)|signedResults(?:中)?(?:没有|缺少|未见|无)/i.test(phrase)||
+        /冒充|宣称|声称|承诺|放行|误用|当作|当成|用作|代替|替代|矛盾|冲突|不一致|不符|越界|超限|不得/.test(phrase))continue;
+      for(const id of phrase.split(/[^A-Za-z0-9_-]+/).filter(id=>ids.has(id))){
+        const keys=fields.filter(f=>f.startsWith(id+'.')).map(f=>f.slice(id.length+1));
+        if(pending.has(id))errors.add(id+' 待执行，审核计算前提和验收方法，不能要求事先签发。');
+        else if(s.results[id]&&keys.every(k=>Object.hasOwn(s.results[id].parameters,k)))
+          errors.add(id+' 已签发，核实原值后再指出具体问题。');
+      }
+    }
+  }
+  return [...errors];
 }
 
 // Invalidation follows the entire downstream graph. Review needs the changed

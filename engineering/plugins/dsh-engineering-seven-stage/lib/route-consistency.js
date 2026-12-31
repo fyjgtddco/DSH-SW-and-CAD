@@ -6,6 +6,45 @@ const inertia=/\bm(?:_\w+|\d+)?[*×·]?\[(\d+)\(D²\+d²\)\+(\d*)L(?:_\w+|\d+)?�
 const array=value=>Array.isArray(value)?value:[];
 const differs=(value,token)=>Number.isFinite(value)&&Math.abs(token-value)>0.5*10**-(token.split('.')[1]?.length??0)+1e-9;
 
+// verifyResult takes inputs first, then dependencies. Check only an explicit
+// leading formula, never a later example, intermediate value or alternate case.
+function checkSubtraction(row,report){
+  const compare=row.rule==='compare'||row.role==='analyst';
+  if(row.role==='design'||!compare&&row.rule!=='difference')return;
+  const operands=[...array(row.inputs),...array(row.dependencies)].slice(0,2);
+  if(operands.length!==2||operands.some(f=>!f?.key&&!(f?.cardId&&f.field)))return;
+  const names=operands.map(f=>f.key??f.cardId+'.'+f.field);
+  const normal=row.method.split(/[；;。，,\n]/,1)[0].trim().replace(/[−－]/g,'-').replace(/×/g,'*').replace(/＝/g,'=');
+  const expressions=normal.split(/[:：]/,2);
+  if(expressions.length>1&&!/^[AB]\s*-\s*[AB]$/.test(expressions[0].trim()))return;
+  const output=row.outputs?.[0];
+  const aliases=operands.map((f,i)=>[names[i],f.field,i?'B':'A']);
+  function resolve(term){
+    const parts=term.trim().split(/\s*\*\s*/);
+    if(parts.length>2)return;
+    if(/^\d/.test(parts[0]))parts.reverse();
+    const [key,factor='1']=parts;
+    const index=aliases.findIndex(a=>a.includes(key));
+    if(index<0||aliases[1-index].includes(key)||!/^\d+(?:\.\d+)?$/.test(factor))return;
+    return {index,scaled:+factor!==1&&output?.unit&&operands[index].unit===output.unit};
+  }
+  const issues=new Set();
+  for(let expr of expressions){
+    const parts=expr.split('=');
+    if(parts.length===2&&parts[0].trim()===output?.key)expr=parts[1];
+    // A hyphen may belong to the card id. Resolve both sides independently.
+    if(expr.length>320)continue; // Two qualified identifiers (4 × 64 chars) plus operators.
+    for(const {index} of expr.matchAll(/-/g)){
+      const left=resolve(expr.slice(0,index)),right=resolve(expr.slice(index+1));
+      if(!left||!right||left.index===right.index)continue;
+      if(left.index!==Number(compare))issues.add('减法方向相反');
+      if(left.scaled||right.scaled)issues.add('二元规则不会额外乘系数，须另列前置计算并引用其输出');
+    }
+  }
+  if(issues.size)report((compare?'compare 固定 B−A':'difference 固定 A−B')+'，实际执行 '+
+    (compare?names.reverse():names).join(' − ')+'。'+[...issues].join('；')+'。请同步核对操作数顺序和判据。');
+}
+
 function checkNumbers(text,report,inputs){
   const compact=text.replace(/\s+/g,'').replace(/[−－]/g,'-').replace(/＝/g,'=').replace(/\^2/g,'²');
   const tube=/(?:圆筒|圆管|空心圆柱)/.test(compact)&&compact.includes('外径')&&compact.includes('内径');
@@ -157,6 +196,7 @@ export function routeConsistencyGaps(rows,model,depthDecision){
         report('outputs')(id+' 已确认不作数值验收。保留未核说明，移除原数值承诺，并同步修订引用它的依赖和验收项。');
     }
     if(typeof row.method==='string'){
+      checkSubtraction(row,report('method'));
       checkNumbers(row.method,report('method'),row.inputs);
       checkCircles(row,byId,report('method'));
     }

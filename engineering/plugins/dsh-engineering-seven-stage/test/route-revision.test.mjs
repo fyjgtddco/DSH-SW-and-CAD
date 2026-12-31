@@ -1,6 +1,87 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {applyRevision, downstream, revisionScope, routePayload, reviewedRepairIds, auditSlice} from '../lib/route-revision.js';
+import {applyRevision, downstream, revisionScope, routePayload, reviewedRepairIds, auditSlice,repairGaps,reviewConflicts,executionGaps,applyRequirementPatch} from '../lib/route-revision.js';
+import {assessmentIssues} from '../lib/calculation-evidence.js';
+
+test('返修一次列齐未改输入和判据偷换，已重派的来源不要求重复变更',()=>{
+  const pump=problem('pump'),margin={...problem('margin',['pump']),role:'math',rule:'difference',
+    inputs:[{key:'minimum',value:10,unit:'N'}],checks:[{id:'limit',criterion:'裕量不得为负',
+      comparison:{actual:'force',operator:'>=',limit:0,part:'夹具',condition:'额定工况'}}]};
+  const s={cards:[pump,margin],results:{pump:{parameters:{force:{value:12,unit:'N'}}}}};
+  const issues=assessmentIssues(s,margin,{parameters:{force:{value:-2,unit:'N'}}});
+  s.routeRequest={sourceIssues:issues,designFeedback:{verdict:'return'}};
+  const proposal=structuredClone(s.cards),check=()=>repairGaps(s,proposal,revisionScope(s.cards,proposal)).map(e=>e.error);
+  proposal[1].method+='。已复核。';
+  assert.deepEqual(check(),['PROJECT_REPAIR_UNCHANGED']);
+  proposal[1].checks[0].comparison.operator='<=';
+  assert.deepEqual(check(),['PROJECT_REPAIR_CRITERION_CHANGED','PROJECT_REPAIR_UNCHANGED']);
+  proposal[1].checks[0].comparison.operator='>=';
+  proposal[1].outputs[0].unit='kN';
+  assert.ok(check().includes('PROJECT_REPAIR_CRITERION_CHANGED'));
+  proposal[1].outputs[0].unit='N';
+  proposal[1].checks[0].comparison.condition='空载工况';
+  assert.ok(check().includes('PROJECT_REPAIR_CRITERION_CHANGED'));
+  proposal[1].checks[0].comparison.condition='额定工况';
+  s.results.pump.parameters.force.value=8;
+  assert.deepEqual(check(),[]);
+  delete s.results.pump;
+  assert.deepEqual(check(),[]);
+});
+
+test('空需求清单允许显式清除误引，正常映射与冲突校验不变',()=>{
+  const row={id:'latch',method:'计算闭锁力',requirementIds:['message']};
+  const p={problems:[row],requirements:[{id:'message',matchedIds:['latch']}]};
+  const issues=[],empty={requirements:[]};
+  applyRequirementPatch(p,p.problems,empty,issues);
+  assert.equal(issues[0].error,'ROUTE_PATCH_INVALID');
+  assert.throws(()=>applyRequirementPatch(p,undefined,empty),/ROUTE_PATCH_INVALID/);
+  p.requirements=[];
+  assert.throws(()=>applyRequirementPatch(p,[row],empty),/ROUTE_PATCH_INVALID/);
+  assert.throws(()=>applyRequirementPatch(p,[],{requirements:[{id:'goal'}]}),/ROUTE_PATCH_INVALID/);
+  applyRequirementPatch(p,[],empty);
+  assert.deepEqual(p,{problems:[{id:'latch',method:row.method}]});
+});
+
+test('方案审查区分未执行输出、已签结果、混合证据和无效引用',()=>{
+  const s={cards:[problem('press'),problem('pump')],results:{pump:{parameters:{force:1}}}};
+  const g='【验收缺证】press.force：缺少推导记录';
+  assert.deepEqual(executionGaps(s,[g,'press.force 未提供已核定输出','pump.force 缺少计算记录',
+    g+'和厂家额定曲线',g+'和 pump.force 的签发结果','press.load 缺少推导记录',
+    'press.force 将未签发的初值当作已核定输出','press.force 缺少实测记录']),
+    [g,'press.force 未提供已核定输出']);
+});
+
+test('增量审核保护已签和待签题，核实新冲突后仍可退回',()=>{
+  const feed={parameters:{force:{value:12,unit:'N'}}};
+  const s={cards:[problem('feed'),problem('margin',['feed']),problem('frame')],results:{feed,frame:feed},
+    active:{packet:{signedResults:{feed},pendingSignatures:{margin:{}}}},
+    route:{parameters:{reviewScope:{mode:'delta',targets:['margin'],affected:['margin']}}}};
+  const conflicts=gap=>reviewConflicts(s,[gap]);
+  assert.ok(conflicts('feed.force 缺少签发记录').length);
+  assert.ok(conflicts('margin.force 尚未签发').length);
+  assert.deepEqual(conflicts('margin.force 将未签发的估算直接宣称为已通过，须删除放行承诺'),[]);
+  assert.ok(conflicts('feed.force 与额定工况不一致').length);
+  assert.deepEqual(conflicts('frame.force 存在新冲突'),[]);
+  s.active.reviewReads=['feed'];
+  assert.deepEqual(conflicts('feed.force 与额定工况不一致'),[]);
+  assert.ok(conflicts('feed.force 尚未签发').length);
+});
+
+test('复核只开放失败分支上点名的已签来源，不借新依赖或交付汇总扩大权限',()=>{
+  const before=[problem('feed'),problem('pump',['feed']),problem('margin',['pump']),problem('frame')];
+  const results=Object.fromEntries(['feed','pump','frame'].map(id=>[id,{parameters:{force:{value:12,unit:'N'}}}]));
+  const req={target:'margin',sourceIssues:[{target:'margin',status:'failed',inputs:['pump.force']}],
+    designFeedback:{verdict:'return',gaps:['feed.force 工况有误，pump.missing 未提供，frame.force 已通过']}};
+  assert.deepEqual(reviewedRepairIds(before,req,results),['feed']);
+  assert.deepEqual(reviewedRepairIds(before,{...req,designFeedback:null,reason:'feed.force'},results),[]);
+  const next=structuredClone(before);
+  next[0].method='按修订后的连续负载重新求解';
+  const rev=revisionScope(before,next,['margin'],reviewedRepairIds(before,req,results));
+  assert.deepEqual(rev.affected,['feed','pump','margin']);
+  next[2].dependencies.push({cardId:'frame',field:'force',unit:'N'});
+  next[3].method='越权';
+  assert.throws(()=>revisionScope(before,next,['margin'],reviewedRepairIds(before,req,results)),/ROUTE_REPAIR_SCOPE/);
+});
 
 test('路线兼容明确提供但错放一层的证据，禁止歧义和自动编造',()=>{
   const evidence={calculations:'按载荷推导',basis:['工况表'],checks:['检查'],unresolved:[]};

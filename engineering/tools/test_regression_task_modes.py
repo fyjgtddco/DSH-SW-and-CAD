@@ -348,6 +348,7 @@ def main():
         assert wf.read_bytes() == previous and mode_file.read_bytes() == clean_mode
         fresh = run("init", "机械臂")
         assert fresh["ok"] and fresh["auto_cleaned"] and fresh["previous_task_archived"], fresh
+        assert fresh["mode_state_reset"] and fresh["residue_actions"] == ["已归档旧任务并重置调度状态"], fresh
         assert fresh["task_id"] != first["task_id"] == fresh["previous_task_id"]
         assert Path(fresh["archived_to"], wf.name).read_bytes() == previous
         assert part.read_bytes() == b"keep" and json.loads(expert.read_bytes()) == prior

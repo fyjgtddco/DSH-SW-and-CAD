@@ -47,9 +47,14 @@ function makeHost() {
       // 宿主真实行为：子代理会话以 origin:'subagent' 注册并触发 agent/created，插件据此 activate 步骤记忆
       c.session.header.origin = 'subagent'; c.session.header.isSeeded = false;
       hooks.get('agent/created')?.({ agent: c });
+      if(spec.label==='联网检索')return {childId:spec.childId,result:hooks.get('agent/pre-step')({
+        agent:c,messages:[{source:{kind:'agent-message',senderSessionId:spec.parent.session.id},content:spec.prompt}]})};
       return { childId: spec.childId, result: Promise.resolve() };
     },
-    async prompt() {}, listDescendants: async () => [], lastTurnEnd: () => null,
+    async prompt(spec) {
+      if(spec.content?.[0]?.text?.startsWith('联网检索。'))return hooks.get('agent/pre-step')({
+        agent:agents.get(spec.childSessionId),messages:[{source:{kind:'user',rpcId:spec.requestId},content:spec.content}]});
+    }, listDescendants: async () => [], lastTurnEnd: () => null,
   }, tools: { register: t => { tool = t; } }, on: (k, f) => hooks.set(k, f) }, { stateDir, workflowFile }, x => x);
   const call = async (a, action, data = {}, identity = {}) => JSON.parse((await tool.execute({ taskId, action, ...identity, dataJson: JSON.stringify(data) }, { agent: a })).text);
   const cleanup = () => rmSync(dir, { recursive: true, force: true });
@@ -228,6 +233,54 @@ async function openAudit(host) {
     return {s,base,identity,designWorker,submit};
 }
 
+test('2.4 标准补查每批最多三个新词，逐批确认，同版已查与已拒均不重复询问', {skip: !hasPackage && cardPkgReason}, async () => {
+  const host=makeHost(),realFetch=globalThis.fetch;
+  let requests=0,batch=0;
+  try{
+    resetStandardsCache();
+    globalThis.fetch=async()=>{requests++;return new Response('');};
+    const {s,identity,designWorker}=await openAudit(host);
+    s.cardPlan={expanded:true,selected:[],alternatives:[],excluded:[],pending:[],questions:[],relations:[]};
+    writeFileSync(host.statePath,JSON.stringify(s));
+    const prepare=standards=>host.call(designWorker,'prepare',{standards},identity);
+    const search=terms=>host.call(designWorker,'search_standards',{terms},identity);
+    const confirm=async (expected,skip=[])=>{
+      const {standards,items:questions}=host.state().question;
+      assert.deepEqual(standards,expected);
+      const answers=questions.map((q,i)=>({id:q.id,selected:[skip.includes(standards[i])?'不查此项':q.options[0].label]}));
+      const id='ask-'+(++batch);
+      host.root.session.deriveMessages().push(
+        {role:'assistant',content:[{type:'tool-call',name:'ask_user_question',id,arguments:{questions}}]},
+        {id:'receipt-'+batch,role:'tool',toolCallId:id,source:{kind:'tool',callId:id},content:[{type:'text',text:JSON.stringify({answers})}]});
+      const result=await host.call(host.root,'capture');
+      assert.ok(result.ok,result.error);
+    };
+    const initial=['机械安全','机械制图','尺寸公差'];
+    assert.equal((await prepare(initial)).phase,'blocked');
+    assert.equal(requests,0);
+    await confirm(initial);
+    assert.equal(requests,1);
+    const more=['滚动轴承','齿轮','极限与配合'];
+    const extra=await prepare([...initial,...more,'齿轮','https://invalid.example/','深沟球轴承']);
+    assert.equal(extra.phase,'blocked');
+    assert.equal(extra.skippedStandards,2);
+    assert.equal(requests,1);
+    await confirm(more,['齿轮']);
+    assert.equal(requests,2);
+    assert.equal((await search(['齿轮','深沟球轴承'])).phase,'blocked');
+    await confirm(['深沟球轴承'],['深沟球轴承']);
+    assert.equal(requests,2);
+    const reused=await search([...initial,...more,'深沟球轴承']);
+    assert.ok(reused.ok,reused.error);
+    assert.deepEqual(reused.standards.map(r=>r.term),[...initial,'滚动轴承','极限与配合']);
+    assert.equal((await prepare(['https://invalid.example/'])).error,'DESIGN_PUBLIC_TERMS_ONLY');
+    assert.equal((await search(['客户内部图号#321'])).error,'DESIGN_PUBLIC_TERMS_ONLY');
+    assert.equal(host.state().question,undefined);
+    assert.equal(host.state().rounds.used,0);
+    assert.equal(requests,2);
+  }finally{globalThis.fetch=realFetch;resetStandardsCache();host.cleanup();}
+});
+
 test('2.4 一次退回或一次批查后退回，缺口留档且不下发执行计划', {skip: !hasPackage && cardPkgReason}, async () => {
   const realFetch=globalThis.fetch;
   for(const query of [null,{terms:[],ids:[]},{terms:[],ids:['V5-C01-015','bad-id']}]){
@@ -239,10 +292,24 @@ test('2.4 一次退回或一次批查后退回，缺口留档且不下发执行�
       const {s,base,identity,designWorker,submit}=await openAudit(host);
       s.active.packet.selected=[{id:'armDesign',title:'工业机器人'}];
       s.active.packet.searchExamples=['机器人'];
-      s.cardPlan={expanded:true,excluded:[],pending:[]};
+      s.cardPlan={expanded:true,selected:[],alternatives:[],excluded:[],pending:[],questions:[],relations:[]};
       writeFileSync(host.statePath,JSON.stringify(s));
+      const approve=async()=>{
+        assert.equal(requests,0);
+        assert.equal(host.state().rounds.used,0);
+        const questions=host.state().question.items;
+        const answers=questions.map(q=>({id:q.id,selected:[q.options[0].label]}));
+        host.root.session.deriveMessages().push(
+          {role:'assistant',content:[{type:'tool-call',name:'ask_user_question',id:'ask',arguments:{questions}}]},
+          {id:'receipt',role:'tool',toolCallId:'ask',source:{kind:'tool',callId:'ask'},content:[{type:'text',text:JSON.stringify({answers})}]});
+        const result=await host.call(host.root,'capture');
+        assert.ok(result.ok,result.error);
+      };
       if(query){
-        const prepared=await host.call(designWorker,'prepare',{...query,standards:['机械安全','工业机器人','滚动轴承']},identity);
+        const prepare=()=>host.call(designWorker,'prepare',{...query,standards:['机械安全','工业机器人','滚动轴承']},identity);
+        assert.equal((await prepare()).phase,'blocked');
+        await approve();
+        const prepared=await prepare();
         assert.equal(prepared.ok,true,prepared.error);
         assert.equal(prepared.standards.length,3);
         if(query.ids.length){
@@ -251,8 +318,19 @@ test('2.4 一次退回或一次批查后退回，缺口留档且不下发执行�
         }
       }
       const gap='缺少轴承和配合依据';
-      const result=await submit({parameters:{...base,verdict:'return',gaps:[gap]},calculations:'逐项核验',checks:[],
+      const send=()=>submit({parameters:{...base,verdict:'return',gaps:[gap]},calculations:'逐项核验',checks:[],
         basis:['本版需求回执'],unresolved:[gap,'驱动接口尺寸尚无依据']});
+      if(!query){
+        assert.equal((await send()).phase,'blocked');
+        await approve();
+        const early=await send();
+        assert.equal(early.error,'DESIGN_RESEARCH_UPDATED');
+        assert.equal(early.submitted,false);
+        assert.equal(early.standardReceipts.length,1);
+        assert.equal(host.state().rounds.used,0);
+        assert.equal(host.state().designAudit,undefined);
+      }
+      const result=await send();
       assert.equal(result.phase,'closing',result.error);
       // 【2026-12-26 · 机械臂任务 20261226_161237_6AA8BB85 · BUG-06】只读取证类 prepare 不计入往返次数，
       // 因此无论是否先 prepare，submit 都从 round=1 起计。
@@ -263,6 +341,50 @@ test('2.4 一次退回或一次批查后退回，缺口留档且不下发执行�
       assert.equal(saved.designAudit.parameters.verdict,'return');
       assert.deepEqual(saved.designAudit.parameters.gaps,[gap,'驱动接口尺寸尚无依据']);
       assert.equal(saved.designAudit.parameters.standardsUnavailable.length,query?3:1);
+    }finally{globalThis.fetch=realFetch;resetStandardsCache();host.cleanup();}
+  }
+});
+
+test('2.4 联查后只向本岗交付完整回执，抢交不占末次额度，拒查不要求再读', {skip: !hasPackage && cardPkgReason}, async () => {
+  const realFetch=globalThis.fetch;
+  for(const mode of ['research','plain','partial','decline']){
+    const host=makeHost();
+    try{
+      resetStandardsCache();
+      globalThis.fetch=async()=>new Response('');
+      const {s,base,identity,designWorker,submit}=await openAudit(host);
+      s.rounds.used=2;
+      s.cardPlan={expanded:true,selected:[],alternatives:[],excluded:[],pending:[],questions:[],relations:[]};
+      writeFileSync(host.statePath,JSON.stringify(s));
+      const run=(action,data)=>host.call(designWorker,action,data,identity);
+      const standards=['机械安全'];
+      assert.equal((await run('prepare',{standards,web:true,webTerms:['滚动轴承']})).phase,'blocked');
+      const questions=host.state().question.items;
+      const answers=questions.map(q=>({id:q.id,selected:[mode==='decline'?'不查此项':q.options[0].label]}));
+      host.root.session.deriveMessages().push(
+        {role:'assistant',content:[{type:'tool-call',name:'ask_user_question',id:'ask',arguments:{questions}}]},
+        {id:'receipt',role:'tool',toolCallId:'ask',source:{kind:'tool',callId:'ask'},content:[{type:'text',text:JSON.stringify({answers})}]});
+      assert.ok((await host.call(host.root,'capture')).ok);
+      const gap='需补交轴承承载试验依据';
+      const send=()=>submit({parameters:{...base,verdict:'return',gaps:[gap]},calculations:'逐项核验',checks:[],basis:['本版需求回执'],unresolved:[gap]});
+      if(mode!=='decline'){
+        let receipts;
+        if(mode==='partial'){
+          assert.equal((await run('search_standards',{terms:standards})).standards.length,1);
+          receipts=await send();
+          assert.equal(receipts.error,'DESIGN_RESEARCH_UPDATED');
+          assert.equal(host.state().stepLimit,undefined);
+        }else{
+          const reply=await run('read',mode==='research'?{research:true}:{});
+          receipts=reply.packet??reply;
+        }
+        assert.deepEqual(receipts.webReceipt.terms,['滚动轴承']);
+        assert.deepEqual(receipts.standardReceipts.map(r=>r.term),standards);
+      }
+      assert.equal(host.state().rounds.used,2);
+      const result=await send();
+      assert.equal(result.phase,'closing',result.error);
+      assert.equal(result.round,3);
     }finally{globalThis.fetch=realFetch;resetStandardsCache();host.cleanup();}
   }
 });

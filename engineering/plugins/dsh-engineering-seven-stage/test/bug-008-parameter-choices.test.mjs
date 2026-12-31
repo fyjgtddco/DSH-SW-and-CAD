@@ -50,6 +50,8 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
         assert.ok(delegationDepth<=spec.maxDepth);
         const created = makeAgent(spec.childId, parentId, { origin: 'subagent', delegationDepth, isSeeded: false });
         hooks.get('agent/created')({ agent: created });
+        if(spec.label==='联网检索')return {childId:spec.childId,result:hooks.get('agent/pre-step')({
+          agent:created,messages:[{source:{kind:'agent-message',senderSessionId:parentId},content:spec.prompt}]})};
         spawned.push({ id: spec.childId, label: spec.label });
         return { childId: spec.childId, result: Promise.resolve() };
       },
@@ -60,7 +62,7 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
           hooks.get('agent/created')({agent});
           const messages=[{id:'wake',role:'user',source:{kind:'user',rpcId:req.requestId},content:req.content}];
           if(parallel)messages.push(otherMessage);
-          plannerWake=hooks.get('agent/pre-step')({agent,messages,step:1},()=>({kind:'enter',messages}));
+          plannerWake=hooks.get('agent/pre-step')({agent,messages,turn:3,step:1},()=>({kind:'enter',messages}));
           return {messageId:'wake'};
         }
         const live=agents.get(req.childSessionId);
@@ -264,6 +266,15 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
       assert.deepEqual(audit.candidateReviews,candidateReviews);
     }
     assert.deepEqual(await plannerWake,parallel?{kind:'enter',messages:[otherMessage]}:{kind:'reject'},'纯内部唤醒阻止外层追加目录，混合消息只消费插件内部请求');
+    const plannerId=state().workers.planner;
+    const record=hooks.get('session/event');
+    record({id:plannerId},{type:'turn/end',data:{turn:3,reason:{kind:'blocked'}}});
+    const notice=(id,senderSessionId=plannerId,stopReason='refusal')=>({id,role:'user',source:{kind:'subagent-settled',form:'notice',senderSessionId,stopReason}});
+    const hidden=notice('internal'),real=[notice('other','unrelated'),notice('error',plannerId,'error'),notice('genuine'),otherMessage];
+    record(root.session,{type:'agent/inbox/spliced',data:{inserted:[hidden,...real]}});
+    const receive=messages=>hooks.get('agent/pre-step')({agent:root,messages,step:4},()=>({kind:'enter',messages}));
+    assert.deepEqual(await receive([hidden]),{kind:'enter',messages:parallel?[hidden]:[]},'只过滤内部唤醒结算，不能中止正在工作的主回合');
+    assert.deepEqual(await receive(real),{kind:'enter',messages:real},'保留其他会话、错误、同一总控后续真实拒绝和用户补充');
     const {worker,identity}=state().active;
     const impostor={session:{id:worker,header:{parentSession:rootId}}};
     const rounds=state().rounds.used;
@@ -279,6 +290,10 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
         assert.equal(opts.redirect,'error');
         return new Response("<tr><td>1</td><td><a onclick=\"showInfo('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')\">GB/T 测试</a></td><td></td><td></td><td>机器人测试条目</td><td></td><td>现行</td></tr>");
       };
+      const request=await act('search_standards',{terms:['机器人']});
+      assert.equal(request.phase,'blocked');
+      assert.equal(state().active.standards,undefined);
+      assert.ok((await reply()).ok);
       const ref=await act('search_standards',{terms:['机器人']});
       assert.equal(ref.standards[0].records.length,1);
       assert.ok(ref.standards[0].referenceOnly);
@@ -505,7 +520,8 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     gate('OK');
     const saved=state();
     const roles=new Set([...Object.keys(saved.workers),...saved.history.filter(h=>h.parallelTaskId).map(h=>h.role)]);
-    assert.deepEqual([...roles].sort(),['coding','design','math','planner','review']);
+    assert.deepEqual([...roles].sort(),['coding','design','math','planner','research','review']);
+    assert.equal(saved.workerSessions[saved.workers.research].parentSession,saved.workers.planner);
     if(!parallel){
       // 岗位被替换不能抹掉已签发的审核、串行求解、计算和脚本；旧签发人必须逐份可追溯。
       const changed=structuredClone(saved);

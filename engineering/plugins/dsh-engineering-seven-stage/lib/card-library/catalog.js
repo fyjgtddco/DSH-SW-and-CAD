@@ -143,6 +143,7 @@ export function fullCard(id,expanded=false,read=cardReader()) {
 // 先找完整术语，再按标题和关键词命中度排序；保留完整卡号精确检索。
 const generic=/^(?:大型|小型|高速|低速|精密|高精度|自动|连续|液体|中心|生产|断面|工件|平台|主机|全套|整套|整机|机械|设计|任务|工况|要求|条件|选择|方案|设备|系统|工作|使用|需要|确认|功能|过程|问题|计算|用于|工具|是否|进行|结构|可以|标准|对象|不能|一种|项目|其他|方法|已有|没有|根据|以及|本次|产品|不同|给出|采用|判断|相关|必须|确定|模型|参数|中文|输出|测试|范围|实际|说明|现场|未知|一个|所有|同时|下来|修好|所以|文字|完成|改变|区域|局部|工艺|作业|参数|通用|情况|中文|交流|机器|运动|执行|自由|帮我|演示|md)$/;
 let dictionary;
+const searchTopics=new Set();
 const termsByInitial=new Map();
 // A qualifier can refine a component match, but cannot identify that
 // component on its own. Explicit short searches still work.
@@ -219,6 +220,8 @@ function expandTerms(terms,db){
     dictionary=new Set();
     for(const c of db.cards.values()){
       indexCard(c);
+      // 索引词也含普通修饰语。自动推荐只取同时出现在卡名和适用条件里的公开关键词。
+      for(const word of c.keywords)if(c.title.includes(word)&&triggerEvidence(c,word))searchTopics.add(word);
       for(const word of [...c.keywords,c.topic,c.domain]){
         if(typeof word!=='string'||word.length<2||word.length>24||generic.test(word)||dictionary.has(word))continue;
         dictionary.add(word);
@@ -422,6 +425,12 @@ const domains=[
 ];
 function positiveFacts(text){
   return text.replace(/(?:不(?:要|用|需要|采用|涉及|考虑|使用|含|做|允许)|禁止|禁用|无需|排除|取消|非(?!标|接触)|尚未确定|是否(?:使用|采用)?|待定)[^，。；、,\n]{1,50}/g,' ');
+}
+// 已存的旧方案可能把普通索引词当成了联网方向。只用原始需求与真人输入重新提议。
+export function researchSuggestions(baseline,plan){
+  const confirmed=Object.values(baseline.inputs??{}).filter(r=>r.source?.messageId&&r.unit==='text');
+  const facts=positiveFacts([baseline.requirement?.text,...confirmed.map(r=>scopeText(r.value))].join('，'));
+  return modelSearchTerms(facts,[],plan?.specialtyChecks??[]);
 }
 function scopeTerms(text){
   return [...domains.filter(([pattern])=>pattern.test(text)).flatMap(([,words])=>words.split(' ')),
@@ -1194,8 +1203,8 @@ export function decide(baseline,limit=8) {
     const special=plan.selected.filter(c=>c.layer==='按需设计');
     const gaps=plan.selectionOptimization.uncovered.length;
     if(!opt.complete){
-      const keys=modelSearchTerms(positive,terms,plan.specialtyChecks??[]);
-      if(keys.length)opt.webSearch={terms:keys,action:'prepare',data:{web:true},referenceOnly:true};
+      const keys=modelSearchTerms(positive,terms.filter(t=>searchTopics.has(t)),plan.specialtyChecks??[]);
+      if(keys.length)opt.webSearch={terms:keys,action:'prepare',data:{web:true,webTerms:keys},referenceOnly:true};
     }
     plan.coverage={status:!special.length?'尚无按需设计卡':plan.specialtySearchRequired?'仅部分覆盖，须专项复核':
       gaps?'初选存在未匹配的工程要求':'初选待复核',

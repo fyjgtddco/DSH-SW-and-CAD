@@ -347,7 +347,7 @@ test('BUG-06 web-research 源码含英文术语查询、FETCH_FAILED 分类与 e
   }, agent => ({ id: agent.id, parent: agent.session.parent }));
   const state = { root: 'root', workers: { planner: 'planner' }, cardPlan: { selectionOptimization: { webSearch: { terms: ['滚动轴承'] } } } };
   let r;
-  try { r = await helper.run(state, { agent: parent, signal: new AbortController().signal }); }
+  try { r = await helper.run(state, { agent: parent, signal: new AbortController().signal }, ['滚动轴承']); }
   catch (e) { if (/CARD_INDEX_NOT_FOUND/.test(String(e.message))) { helper.dispose(); return; } throw e; }
   assert.match(seenQuery, /rolling bearing/, '查询应带英文术语: ' + seenQuery);
   assert.match(seenQuery, /滚动轴承/, '查询仍保留中文原词: ' + seenQuery);

@@ -173,6 +173,29 @@ test('负差值只按原判据判定，不把完成核验视为通过，额外�
   assert.equal(assessmentIssues(s,row,data)[0].status,'failed');
 });
 
+test('换用重新签发的能力来源后可重算差值，未签、未审或仍低于硬限均不得解锁',()=>{
+  const row={id:'margin',role:'math',rule:'difference',method:'A−B',
+    dependencies:[{cardId:'supply',field:'rate'},{cardId:'load',field:'rate'}],outputs:[{key:'gap',unit:'kg/h'}],
+    checks:[check('能力裕量不得为负',{actual:'gap',operator:'>=',limit:0})]};
+  const source=(id,key,value)=>({identity:{cardId:id,taskId:'plant',baselineVersion:'2'},
+    parameters:{[key]:measure(value,'kg/h')},receipt:{result:{sha256:'signed'}}});
+  const s={results:{supply:source('supply','rate',5),load:source('load','rate',8)},taskId:'plant'};
+  const data=draft({gap:measure(-3,'kg/h')});
+  const failure=assessmentIssues(s,row,data);
+  assert.equal(failure[0].status,'failed');
+  s.priorAssessment={margin:failure};
+  s.route={worker:'planner',receipt:{result:{sha256:'route'}},parameters:{reviewScope:{sourceIssues:failure}}};
+  row.dependencies[0].field='combined';
+  data.parameters.gap.value=2;
+  assert.ok(assessmentIssues(s,row,data).length);
+  s.results.supply=source('supply','combined',10);
+  assert.ok(assessmentIssues(s,row,data).length);
+  s.designAudit={worker:'auditor',parameters:{verdict:'pass',route:'route'}};
+  assert.deepEqual(assessmentIssues(s,row,data),[]);
+  data.parameters.gap.value=-3;
+  assert.equal(assessmentIssues(s,row,data)[0].status,'failed');
+});
+
 test('输送能力取需求与可行能力的较大值、用同一载荷标定允许值均不构成独立证据',()=>{
   const card={id:'conveyor',dependencies:[{cardId:'spec',field:'requiredRate'}],checks:[check('能力覆盖需求')]};
   const rate=measure(20,'kg/h');
@@ -208,4 +231,31 @@ test('证据复核按归档字段、单位及明确的二元代入等式执行',
   }
   data.checks[0].evidence='pressure=1.2 MPa，rating.allowed=1300 kPa';
   assert.deepEqual(assessmentIssues(s,card,data),[]);
+});
+
+test('二元代入按百分数和书写精度复算，不把长算式的一部分当成完整等式',()=>{
+  const plan={...card,dependencies:[],checks:[check('独立核对')]};
+  for(const line of ['覆盖，6/6=100%；8/8=100%。','1÷8=12.5（%）','1/30=33.3‰',
+    'P=1.152×1.5=1.73 kW','m=1.73/334=0.00518 kg/s','P=−1.152*1.5=−1.73 (kW)',
+    'P=1+2+3=6 kW','2+3=1+4','5−1=8/2']){
+    const data=draft(pressure.parameters);
+    data.calculations=line;
+    data.checks[0].evidence=line;
+    assert.deepEqual(assessmentIssues({},plan,data),[],line);
+  }
+  for(const line of ['6/6=1%','1÷8=12.4%','1/30=33.4‰','1/0=100%','1.152×1.5=1.72 kW',
+    '1.152×1.5=1.730 kW','1.152×1.5=2 kW','2−4=2','2+3=5；5/2=4']){
+    const data=draft(pressure.parameters);
+    data.calculations=line;
+    data.checks[0].evidence=line;
+    const issues=assessmentIssues({},plan,data);
+    assert.deepEqual(issues.map(i=>[i.checkId,i.arithmeticCorrection]),[['calculations',true],['limit',true]],line);
+  }
+  const data=draft({target:card.id,values:pressure.parameters,derivation:'800×1.5=1180 kPa'});
+  assert.equal(assessmentIssues({},plan,data)[0].arithmeticCorrection,true);
+  data.parameters.derivation='1.152×1.5=1.73 kW';
+  plan.checks=[check('pressure ≤ 1.1999 MPa')];
+  const [issue]=assessmentIssues({},plan,data);
+  assert.equal(issue.status,'failed');
+  assert.equal(issue.arithmeticCorrection,undefined);
 });

@@ -13,13 +13,17 @@ const need = (ok, code, hint) => {
 };
 // 单位族：键为规范化后的单位（见 normalizeUnit），值为相对该族基准的倍率。
 const scales = [
-  {mm:1, cm:10, m:1000, in:25.4, μm:0.001, um:0.001},
+  {mm:1, cm:10, m:1000, km:1e6, in:25.4, μm:0.001, um:0.001},
   {N:1, kN:1000},
   {Pa:1, kPa:1000, MPa:1e6, GPa:1e9},
   {'N·mm':1, 'N·m':1000},
   {g:1, kg:1000},
   {'°':1,'′':1/60,'″':1/3600, rad:180/Math.PI},
   {ms:1, s:1000, min:60000, h:3600000},
+  {w:1, kw:1000},
+  {j:1, kj:1000, wh:3600, kwh:3.6e6},
+  {'w/kg':1, 'kw/kg':1000},
+  {'j/kg':1, 'kj/kg':1000, 'wh/kg':3600, 'kwh/kg':3.6e6},
 ];
 
 export const reviewAreas = ['function', 'performance', 'risk', 'interfaces'];
@@ -81,7 +85,7 @@ export function field(spec, input = false) {
 const DIMENSIONLESS_UNITS=new Set(['—','–','-','−','1','','none','dimensionless','无量纲','无单位','无']);
 const UNIT_ALIASES=new Map([
   ['毫秒','ms'],['微秒','μs'],['秒','s'],['分钟','min'],['小时','h'],
-  ['毫米','mm'],['厘米','cm'],['米','m'],['英寸','in'],['微米','μm'],
+  ['毫米','mm'],['厘米','cm'],['米','m'],['千米','km'],['公里','km'],['英寸','in'],['微米','μm'],
   ['千克','kg'],['克','g'],['牛顿','N'],['千牛','kN'],['牛','N'],
   ['兆帕','MPa'],['千帕','kPa'],['帕','Pa'],['吉帕','GPa'],
   ['度','°'],['deg','°'],['角分','′'],['角秒','″'],['弧度','rad'],
@@ -96,7 +100,7 @@ export function normalizeUnit(unit) {
   if (UNIT_ALIASES.has(u)) return UNIT_ALIASES.get(u);
   // 大小写不敏感：ms/MS/mS 统一为小写；但 MPa/kPa/GPa/N·m/N·mm 等带大写前缀的保持可读规范形。
   // 压力单位统一为 kPa/MPa/GPa/Pa（千前缀 k 永远小写，避免 kPa→KPa 的误规范化；兆/吉大写）。
-  if (/^pa$/i.test(u)) return 'Pa';
+  if (/^(?:pa|n\/m\^?2)$/i.test(u)) return 'Pa';
   const pa = /^([kKmMgG])pa$/i.exec(u);
   if (pa) return (pa[1].toLowerCase() === 'k' ? 'k' : pa[1].toUpperCase()) + 'Pa';
   if (/^kn$/i.test(u)) return 'kN';
@@ -279,6 +283,74 @@ function formulaInputs(row,output,values){
   return false;
 }
 
+// 预派工只检查能否代入，不代替后续数值复算。datum 可逐字段写出操作数，method 则常用缩写。
+// 仅处理以下简单乘除及受力面积开方。返回 undefined 的其它推导沿用显式公式检查。
+const quantityPairs={
+  j:[['w','*','ms'],['g','*','j/kg']],
+  w:[['g','*','w/kg']],
+  g:[['j','/','j/kg'],['w','/','w/kg']]
+};
+function derivedQuantity(row,output,sources){
+  const unit=unitFamily(output.unit);
+  if(!Object.hasOwn(quantityPairs,unit)&&unit!=='mm')return;
+  const equations=[...String(row.method??'').matchAll(/([A-Za-z]\w*)\s*[=＝]\s*([^=＝,，、;；。\n]+)/g)];
+  const datum=String(output.context?.datum??'').trim();
+  const single=row.outputs.length===1&&equations.length===1&&
+    (equations[0][1]===output.key||/^[A-Za-z](?:_\w+)?$/.test(equations[0][1]));
+  const expression=datum||(single?equations[0][2]:'');
+  if(!expression)return;
+  const resolve=name=>{
+    const matches=sources.filter(f=>f.ref===name||f.key===name);
+    if(matches.length)return matches.length===1?unitFamily(matches[0].unit):null;
+    // 常规力符号和省略尾部单位的字段只在有唯一对应量时可用。
+    const aliases=sources.filter(f=>{
+      const suffix=f.unit.normalize('NFKC').replace(/[^\w]/g,'');
+      return suffix&&f.key.startsWith(name)&&f.key.slice(name.length).toLowerCase()===suffix.toLowerCase()
+        ||/^[FT]$/.test(name)&&unitFamily(f.unit)==='N';
+    });
+    return aliases.length===1?unitFamily(aliases[0].unit):null;
+  };
+  if(unit==='mm'){
+    const root=/^(?:sqrt\s*|√)\(\s*(?:\d+\s*[×*]?\s*)?([A-Za-z]\w*)\s*(?:[÷/×*)]|$)/i.exec(expression);
+    if(!root)return;
+    const extra=expression.slice(root[0].length);
+    if(!expression.includes(')')||/[÷/]\s*\(?\s*0(?![\d.])/.test(expression)||
+       (extra.match(/[A-Za-z]\w*/g)??[]).some(name=>name!=='pi'&&resolve(name)!=='1'))return false;
+    const areas=equations.filter(([,name])=>name===root[1]);
+    if(areas.length===1){
+      const rhs=areas[0][2];
+      const ratio=/^\s*([\w.]+)\s*[÷/]\s*([\w.]+)\s*$/.exec(rhs);
+      if(ratio&&resolve(ratio[1])==='N'&&resolve(ratio[2])==='Pa')return true;
+    }
+    return;
+  }
+  const factors=expression.replace(/\s+/g,'').split(/([×*÷/])/);
+  const terms=[];
+  let unresolved=false;
+  for(let i=0;i<factors.length;i+=2){
+    const name=factors[i];
+    const divide=i>0&&/[÷/]/.test(factors[i-1]);
+    if(divide&&Number(name)===0)return false;
+    if(/^\d+(?:\.\d+)?$/.test(name))continue;
+    const family=resolve(name);
+    if(!family){
+      if(!/^[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)?$/.test(name))return;
+      unresolved=true;
+      continue;
+    }
+    if(family!=='1')terms.push({family,divide});
+  }
+  if(terms.length!==2){
+    if(terms.length>2&&quantityPairs[unit].some(([x,,y])=>terms.some(t=>t.family===x)&&terms.some(t=>t.family===y)))return false;
+    return;
+  }
+  const [a,b]=terms;
+  for(const [left,op,right] of quantityPairs[unit]){
+    if(a.family===left&&b.family===right)return !unresolved&&!a.divide&&b.divide===(op==='/');
+    if(b.family===left&&a.family===right)return !unresolved&&!b.divide&&a.divide===(op==='/');
+  }
+}
+
 // ponytail: 检查直接可代入的量纲和常见组合；跨量纲公式仍须在 method 点名操作数，由 Design 审核推导。
 function missingQuantities(row, outputs, sources) {
   const values=sources.filter(physical), prose=[row.problem,row.method].join(' ');
@@ -294,6 +366,7 @@ function missingQuantities(row, outputs, sources) {
   const budget=/(?:精度|误差|公差).{0,16}(?:分配|预算)|(?:分配|预算).{0,16}(?:精度|误差|公差)/.test(prose);
   const target=f=>/accuracy|precision|repeatability|error|tolerance|allowance|budget|target|goal|limit|total|requirement|精度|准确度|重复性|误差|公差|目标|总指标/i.test([f.key,f.question].join(' '));
   const missing=new Set();
+  let lengthOutput;
   for(const output of outputs){
     const unit=unitFamily(output.unit);
     // 分项预算不能拿同单位的几何尺寸冒充目标。线量与角量互换还需独立的折算长度。
@@ -338,10 +411,11 @@ function missingQuantities(row, outputs, sources) {
     if(['w','kw'].includes(unit)&&(has('V')&&has('A')||has('J','kJ')&&time||force&&speed||has('N·m')&&rate||
       has('kg')&&has('J/(kg·K)','kJ/(kg·K)')&&has('K','℃','°C')&&time))continue;
     // 非内置公式只能解释明确写入等式左边的那一项，不能给同题其它输出兜底。
-    if(formulaInputs(row,output,values))continue;
+    if(derivedQuantity(row,output,sources)??formulaInputs(row,output,values))continue;
+    if(unit==='mm')lengthOutput??=output;
     missing.add(({ms:'时间或节拍',mm:'长度或行程',N:'力或可推算载荷的工况量','N·mm':'转矩或力与力臂'})[unit]??output.unit+' 的定量依据');
   }
-  return [...missing];
+  return {missing:[...missing],lengthOutput};
 }
 
 // 只信实际进包的输入和直接上游的真实输出，题面示例、卡号、间接依赖不能提供参数。
@@ -380,17 +454,20 @@ export function dispatchInputGaps(rows,confirmed={}, {focus,lookupChecks=[]}={})
     }
     const quantities=outputs.filter(o=>physical(o)&&!tableProvides(tables.get(row.id),o));
     if(!outputs.length||!explicit&&!quantities.length)continue;
-    let missing;
+    let missing,lengthOutput;
     if(explicit){
       // 比较灵敏度的后两个自变量及齿数不与目标同量纲。
       const operands=row.rule==='spurDistance'?sources.slice(-1):
         row.rule==='compare'||row.role==='analyst'?sources.slice(0,2):sources;
       missing=operands.length&&operands.every(f=>!['text','yes-no'].includes(f.unit)&&unitsCompatible(f.unit,outputs[0].unit))
         ?[]:['与输出同量纲的数值操作数'];
-    }else missing=missingQuantities(row,quantities,sources);
+    }else ({missing,lengthOutput}=missingQuantities(row,quantities,sources));
     if(missing.length){
+      const lengthHint=lengthOutput?'待求 '+lengthOutput.key+'（'+lengthOutput.unit+'）。'+
+        (sources.length?'已接入 '+sources.slice(0,3).map(f=>(f.ref??f.key)+'（'+f.unit+'）').join('、')+'，仍缺定量依据。':'')+
+        'outputs 的 value 不能充当操作数。若允许自主初选，独立基准可用 inputs:[{key,unit,value,question}]，question 写明依据，后续复核。无需索要设计尺寸。':'';
       issue('PROJECT_MATH_INPUTS_REQUIRED',
-        row.id+' 将派 Math，缺'+missing.join('、')+'。用 dependencies 绑定上游实际字段，已确认条件用 inputs:[{key,unit}]。在 method 写明输出与操作数的推导关系，勿把待求值填回输入。');
+        row.id+' 将派 Math，缺'+missing.join('、')+'。'+lengthHint+'用 dependencies 绑定上游实际字段，已确认条件用 inputs:[{key,unit}]。在 method 写明输出与操作数的推导关系，勿把待求值填回输入。');
       gaps.at(-1).fields=['dependencies','inputs','method'];
     }
   }

@@ -5,6 +5,7 @@
 // equipment names would otherwise push it out of the query.
 export const publicContext=new Set((
   '超高压 高压 低压 超低温 低温 高温 真空 防爆 辐照 腐蚀 洁净 深海 水下 海底 极地 高空 月面 月球 深空 火山 '+
+  '雨雪 降雨 降雪 防雨 防雪 防水 防尘 高湿 结冰 防冰 载人 续航 航程 '+
   '多足 双足 四足 六足 八足 足式 履带式 轮式 多级 行星 分度 失电 自锁 远程维护 远程操作 无人值守'
 ).split(' '));
 export const publicEquipment=new Set([...publicContext,...(
@@ -15,6 +16,7 @@ export const publicEquipment=new Set([...publicContext,...(
   '集装箱 装卸桥 输送机 压力机 注塑机 锁模 注射机构 自动换刀 送料机构 管道连接 起升机构 '+
   '工装夹具 车床 铣床 磨床 激光器 光刻机 晶圆 光学平台 复合材料 铺丝 铺层 焊接 切割机 '+
   '卫星 天线 太阳翼 太阳能电池 航天器 舱外 空间站 磁悬浮 磁轴承 密封件 冷却塔 热泵 '+
+  '飞行器 无人机 多旋翼无人机 直升机 旋翼 螺旋桨 起落架 电池 锂电池 动力电池 蓄电池 储能系统 '+
   '离心机 压缩机 起重机 减速器 变速器 变速箱 传动轴 驱动器 联轴器 传动装置 混合动力 动力源 推进装置 '+
   '机器人 机械手 多足机器人 移动机器人 服务机器人 假肢 外骨骼 关节模组 夹具 末端执行器 电主轴 分拣机 '+
   '模具 换模 冲压 冲床 工装 焊装 托盘 生产线 分拣 包装机 输送设备 破碎 分选 废料回收 水产养殖 '+
@@ -30,6 +32,8 @@ export function wholeTerm(text,term){
   return true;
 }
 export function modelSearchTerms(text,terms,fields){
+  text=text.replace(/下雨|(?<!降)雨天/g,'降雨').replace(/下雪|(?<![降雨])雪天/g,'降雪');
+  if(text.includes('降雨')&&text.includes('降雪'))text=text.replace(/降雨|降雪/g,'雨雪');
   const codes=new Set(text.toUpperCase().match(/[A-Z0-9]+/g));
   const names=[...publicEquipment].filter(t=>/^[A-Z]+$/.test(t)?codes.has(t):text.includes(t)&&wholeTerm(text,t));
   const candidates=[...new Set([...names,...terms,...fields.map(f=>f.subject)])].filter(t=>
@@ -41,7 +45,8 @@ export function modelSearchTerms(text,terms,fields){
     .sort((a,b)=>weight(b)-weight(a));
   const [object,...others]=ranked.filter(t=>!publicContext.has(t));
   const [condition,...extra]=[...publicContext].filter(t=>ranked.includes(t));
-  if(!object||!condition)return ranked.slice(0,3);
+  if(!object)return [];
+  if(!condition)return ranked.slice(0,3);
   return [object,condition,...others,...extra].slice(0,3);
 }
 
@@ -82,16 +87,66 @@ const fields=[
 ];
 
 // 范围先于实现方式。下一批只补会改变分支的使用条件。
+function interfaceScope(raw,inputs){
+  return [raw,...Object.entries(inputs??{}).filter(([key,v])=>key.startsWith('scope')&&key!=='scopeInterfaceData'&&
+    v.source?.messageId&&v.unit==='text').map(([,v])=>v.value)].map(scopeText).join('，');
+}
+
 export function retainedInterface(raw,inputs){
-  const answer=inputs?.scopeInterface;
-  if(answer?.source?.messageId)return /沿用|保留|原位替换/.test(answer.value);
-  return String(raw??'').split(/[，。；,;\n]/).some(t=>
-    !/无需|不再|不必|不沿用|不用|不保留|取消|可自定|不要|不能|不想|不复用|别沿用|[?？]/.test(t)&&
-    /(?:沿用|保留|复用|原位替换).{0,16}(?:安装面|孔位|安装孔|接口|工位|交接位置)|(?:安装面|孔位|接口|交接位置).{0,8}(?:已定|不变)|原位替换/.test(t));
+  const answer=inputs?.scopeInterface,confirmed=answer?.source?.messageId;
+  const text=confirmed?scopeText(String(answer.value??'')):interfaceScope(raw,inputs);
+  return text.split(/[，。；,;\n]/).some(t=>
+    !/无需|不再|不必|不沿用|不用|不保留|取消|可自定|不要|不能|不想|不复用|别沿用|不需要|是否|[?？]/.test(t)&&
+    (confirmed&&/沿用|保留|复用|原位替换/.test(t)||
+     /(?:沿用|保留|复用|原位替换).{0,16}(?:安装面|孔位|安装孔|接口|工位|交接位置)|(?:安装面|孔位|安装孔|接口|交接位置).{0,8}(?:已定|不变)|原位替换/.test(t)));
+}
+
+// 明确为独立整机时不预设旧安装条件。只写“设计一台”或有配套关系仍需确认。
+function needsInterface(text){
+  if(/接口不限|接口可自定|无外部接口/.test(text))return false;
+  if(/改造|改型|替换|更换|现有|已有|既有|原有|配套|适配|兼容|对接|工位|交接|安装到|安装在|装到|装在|接口/.test(text))return true;
+  if(/安装空间|外部安装|安装面|安装孔/.test(text))return false;
+  if(/全新设计|独立设计|新整机|整机设计|独立运行|完整设备/.test(text))return false;
+  const target=text.match(/(?:设计|建造|制造|开发|做)一[台个套辆款][^，。；,;\n]{1,48}(?:设备|机器人|机|车)(?=[，。；,;\s]|$)/)?.[0];
+  return !target||/传动|增速|减速|主轴|联轴|驱动|执行机构|单个机构/.test(target)||
+    !/用于|用来|面向|便携|自带电源|独立供电/.test(text);
 }
 
 // 选项里的例子不是实际工况。保留带单位、型号、方向等限定的括号及原始选择回执。
 export const scopeText=value=>typeof value==='string'?value.replace(/[（(](?:(?:例如|比如|举例|例[：:]|如(?=[^()（）]*[、，,]))[^()（）]*|[^()（）]*等)[)）]/g,' ').trim():value;
+
+// 只确认用户的任务边界。具体环境限值、防护方案和能量核算留给后续专业岗位。
+function outdoorScope(known,add){
+  const active=known.replace(/(?:不要求|不需(?:要)?|不考虑|不涉及|不允许|不在|无需|禁止|严禁|排除|取消|避开|无|非|模拟)(?:在)?(?:下雨|下雪|降雨|降雪|雨雪|雨|雪|续航里程|续航|航程|里程)(?:天?[和或及、](?:下雨|下雪|降雨|降雪|雨雪|雨|雪))*/g,' ')
+    .replace(/(?:下雨|下雪|降雨|降雪|雨雪|雨|雪)[天时中气下则就]*(?:停用|停运|停驶|停飞|禁用|禁止|不作业|不运行|不使用|不得|不能)/g,' ');
+  // 通信范围、管线长度、维护周期及车速都不是一次任务的行驶里程。
+  const distance=/航程|续航里程|行驶里程|任务里程/.test(active)||
+    /(?:飞行|航行|行驶|行走|巡航|巡检|航渡|运送|骑行|续航|跑)(?:距离|里程|至少|超过|不小于|大于|达|约|可|能|需|[≥>：:\s])*\d+(?:\.\d+)?\s*(?:公里|千米|海里|km)(?!\s*(?:\/|每小时))/i.test(active);
+  const mobile=distance||/无人机|飞行器|直升机|船|艇|小车|车辆|汽车|巡检车|运输车|巡检机器人|移动机器人|飞行|航行|行驶/.test(active);
+  const rain=/雨雪|下雨|降雨|雨天|雨中|[小中大暴]雨/.test(active);
+  const snow=/雨雪|下雪|降雪|雪天|雪中|[小中大暴]雪/.test(active);
+  if(snow||rain&&(mobile||/续航/.test(active))){
+    const missing=[];
+    if(rain&&!/[小中大暴]雨|[强弱]降雨|雨[量强][^，]{0,10}\d|降雨[^，]{0,10}\d+\s*(?:mm|毫米)/i.test(active))missing.push('雨');
+    if(snow&&!/[小中大暴]雪|[强弱]降雪|雪[量强][^，]{0,10}\d|降雪[^，]{0,10}\d+\s*(?:mm|毫米)/i.test(active))missing.push('雪');
+    if(missing.length)
+      add('scopeWeather','正常作业时，'+missing.join('和')+'要覆盖多大强度？不同强度可分别填写。',
+        ['小','中','大'].map(level=>'需覆盖'+missing.map(type=>level+type).join('和')));
+    if((snow||/低温|零下|[-−]\s*\d+\s*℃/.test(known))&&!/结冰|积冰|覆冰|冰冻|防冰|除冰/.test(known)){
+      if(/低温|零下|气温|环境温度|\d\s*(?:℃|°C|摄氏度)/i.test(known))
+        add('scopeIcing','作业是否需要覆盖可能结冰的环境？',['需覆盖可能结冰的环境','排除结冰条件下作业']);
+      else
+        add('scopeIcing','作业是否需要覆盖低温或结冰环境？',['仅限常温，排除结冰','低温作业，排除结冰','低温及可能结冰时均需作业']);
+    }
+  }
+  if(distance&&!/单程|往返|来回|去程|返程|返航|全程|总里程|任务半径|作业半径/.test(known))
+    add('scopeRange','里程要求覆盖哪一段路程？这决定是否还需另计返程。',['单程距离，返程另计','往返合计距离','单向任务，不需返程']);
+  const endurance=distance||/续航/.test(active)&&(mobile||rain||snow||/户外|野外|露天/.test(active));
+  const reserve=/(?:^|[，。；,;\n]|已含|不含|另留|预留|保留|另计|无需|应急|安全|能量|电量|燃料|续航|航程|里程|\d%)\s*(?:余量|裕量)/.test(known)||
+    /(?:预留|储备|备用|保留|剩余)[^，。；,;\n]{0,10}(?:电量|能量|燃料|燃油|航程)|(?:电量|能量|燃料|燃油|航程)(?:储备|预留)/.test(known);
+  if(endurance&&!reserve)
+    add('scopeReserve','续航要求与应急余量怎样核对？这决定可用能量的计算口径。',['完成任务后另留应急余量','给出的续航已含应急余量','余量按适用要求另行核定']);
+}
 
 export function refineScope(raw,inputs,add){
   const known=[raw,...Object.values(inputs).filter(v=>v.source?.messageId && v.unit==='text').map(v=>scopeText(v.value))].join('，');
@@ -99,9 +154,20 @@ export function refineScope(raw,inputs,add){
   const partOnly=/仅.*(?:安装|支承|夹具|接口|平台)|单个零件|单件建模|只做.*零件/.test(known);
   if(retainedInterface(raw,inputs))
     add('scopeInterfaceData','沿用条件是否已有原图、规格或实测记录？只确认资料状态，后续按来源核对，不需要现在计算尺寸。',['已有资料，可按原始记录核对','暂无资料，保留沿用要求并待测']);
-  else if(!/安装面|安装孔|接口已定|接口不限|既有.*接口|原位替换|沿用.*接口|全新设计|独立设计|安装空间|外部安装|无外部接口/.test(known))
+  else if(needsInterface(interfaceScope(raw,inputs)))
     add('scopeInterface','安装和交接处有哪些必须沿用的条件？这决定要核对哪些装配基准和配合。',['全新设计，接口可自定','沿用现有安装面和孔位',...(/传动|轴系|转轴|减速|联轴|增速|主轴|动力总成/.test(known)?['沿用现有输入输出轴接口']:[]),...(/上下料|输送|分拣|搬运|抓取|装盒|生产线|加工中心/.test(known)?['沿用既有工位交接位置']:[])]);
   if(partOnly)return;
+  // 载人和运货的额定条件不能互相套用。只问原文中确有歧义的任务边界。
+  const service=known.replace(/(?:不(?:用|需|需要|允许)?|禁止|无需|排除|严禁)(?:搭载人员|载人|载客|运人|载货|运货|客运|货运)/g,'');
+  const mixed=/载人|运人|载客|乘员|乘客|客运|人员(?:运输|转运)|人货|客货/.test(service)&&
+    /物资|物品|物料|物质(?:运|转|投)|货物|载货|运货|货运|人货|客货/.test(service);
+  if(mixed){
+    if(!/分别(?:运输|运送|载运|执行)|分开(?:运输|运送|执行)|分次|不同时|切换模式|二选一|(?:人货|客货)(?:混|同|分)|同时.{0,12}(?:载人|载货|搭载|运送)|(?:载人|载客).{0,10}同时.{0,8}(?:货|物资)/.test(known))
+      add('scopeDuty','人员和货物怎样运送？这会影响需要核对的载荷组合和安全要求。',['分次运送，分别核对两种工况','需要同时运送人员和货物','既要分次运送，也要同时运送人员和货物']);
+    if(/\d\s*(?:kg|千克|公斤|吨)/i.test(known)&&!/(?:总载荷|总载重|合计|总和|净载货|仅指货物|含人|包括人员|人员质量|人员重量|人货共|自重|整机质量)/.test(known))
+      add('scopeLoad','需求中给出的载重按什么口径计算？这决定用哪些额定数据做比较。',['人员和随行物资合计','只指货物，人员另计','载人和载货各按独立限值核对']);
+  }
+  outdoorScope(known,add);
   if(/空调|制冷|热泵|供暖|换热/.test(known)&& !/温度监测|温度控制|温度闭环|外部温控|仅换热|仅外壳|温控器/.test(known))
     add('scopeThermal','温度检测和调节由谁负责？这决定是否设计传感器与控制接口。',['本机温度闭环控制','本机负责温度监测，外部调节','沿用外部温控，只承担换热']);
   if(/分拣|分选|分流/.test(known)&& !/到位检测|位置检测|扫码|识别|视觉|人工分流|既有产线接口|上游指令/.test(known))

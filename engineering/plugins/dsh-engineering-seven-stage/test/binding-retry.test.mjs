@@ -151,6 +151,17 @@ test('判据与已审工况冲突或实算超限，不得降为补文案',async 
   }
 });
 
+test('单独的代入式错误在本步修正，不撤销已核输入或重排',async t=>{
+  const {send,read,data}=fixture(t);
+  const retry=await send({...data,calculations:'阀座外径 = 30 + 18 = 50 mm'});
+  assert.equal(retry.error,'PROJECT_ARITHMETIC_MISMATCH');
+  assert.deepEqual(retry.repairFields,{draftId:retry.draftId,calculations:null});
+  assert.equal(read().history.length,0);
+  assert.equal((await send({draftId:retry.draftId,calculations:'阀座外径 = 30 + 20 = 50 mm'})).phase,'closing');
+  assert.equal(read().results.valve.parameters.diameter.value,50);
+  assert.equal(read().baselineVersion,'7');
+});
+
 test('误改原计算值不能取得补交票，补交时混入错误算式也不能归档为完成',async t=>{
   const {send,read,wrong,draft}=fixture(t);
   const parameters={...wrong.parameters,diameter:{value:52,unit:'mm'}};

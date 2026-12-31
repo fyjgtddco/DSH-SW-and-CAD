@@ -118,6 +118,8 @@ function engineeringAnswers(record, question, errors) {
       return mismatch('options.label',labels,actual);
     const custom=answer?.custom?.trim() ?? '';
     if (q.options) {
+      // 跳过或补充说明均不等于同意外发。自填内容只保留在宿主回执里。
+      if(question.kind==='research'&&(custom||!answer.selected.length))return [[q.key,labels.at(-1)]];
       if (question.scope && custom && !answer?.selected?.length)
         return [[q.key,custom]];
       if (custom || answer?.selected?.length!==1 || !labels.includes(answer.selected[0]))

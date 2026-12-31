@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import assert from 'node:assert/strict';
@@ -8,7 +9,8 @@ import {join} from 'node:path';
 import {install} from '../lib/index.js';
 import {createParallelState} from '../lib/parallel-runtime.js';
 import {resolveCardPackageDir} from '../lib/card-library/card-package.js';
-import {fullCard} from '../lib/card-library/catalog.js';
+import {fullCard,scopeDetails} from '../lib/card-library/catalog.js';
+import {retainedInterface} from '../lib/card-library/fields.js';
 
 function fixture(t,web,onStart){
   const stateDir=mkdtempSync(join(tmpdir(),'dsh-frontload-test-')),taskId='test',root='root';
@@ -36,8 +38,8 @@ function fixture(t,web,onStart){
     researchEvents.push(decision.kind);
     return decision;
   };
-  let tool;
-  const dispose=install({agents,web,on:(event,fn)=>hooks.set(event,fn),tools:{register:t=>{tool=t;}},
+  let tool,guard;
+  const dispose=install({agents,web,on:(event,fn)=>hooks.set(event,fn),tools:{register:t=>{tool=t;},guard:fn=>{guard=fn;}},
     engineeringStepMemory:{isActive:()=>false,close:async()=>{},activate(){},enroll(){}},
     subagents:{interrupt:id=>interrupted.push(id),startActivation:async spec=>{
       const agent=make(spec.childId,spec.parent.session.id);
@@ -61,7 +63,7 @@ function fixture(t,web,onStart){
   const state={schema:'dsh-expert-cards@1',analysisKind:'project',routingVersion:2,libraryVersion:1,taskId,root,
     baselineVersion:'1',cards:[],workers:{planner:'planner'},results:{},flowVersion:3,fourRoles:true,scopeFirst:true,
     phase:'solving',baseline:{requirement:{id:'raw',text:'机械臂'},frozen:{},inputs:{}},history:[]};
-  return {call,state,write,read,messages,searches,workflowFile,interrupted,make,researchEvents};
+  return {call,state,write,read,messages,searches,workflowFile,interrupted,make,researchEvents,guard:(id,name)=>guard({agent:agents.get(id),name})};
 }
 
 function hostForm(messages,items,wrong=false){
@@ -106,6 +108,32 @@ const card=(id,source)=>({id,role:'design',source:'经人工确认的本项目�
   checks:[{id:'check',criterion:'独立复核'}]});
 const submit={parameters:{answer:{value:'独立结论',unit:'text'}},recommendation:'采用已核构型',basis:['试验资料'],calculations:'核对约束',
   checks:[{id:'check',passed:true,evidence:'复核记录'}],unresolved:[]};
+test('1.1 独立整机不虚设沿用条件，配套、工位和范围不清仍核对接口',()=>{
+  const ask=text=>scopeDetails({requirement:{text},inputs:{},expandCards:true,modelScope:true}).questions.map(q=>q.key);
+  assert.deepEqual(ask('帮我建造一个专门用来在野外供水的净水机\n要求雨天可以使用，日处理量超过2吨'),[]);
+  assert.deepEqual(ask('设计一台用于露营的便携制冷设备，电池供电，连续运行6小时'),['scopeThermal']);
+  for(const text of ['设计一套用于试验的夹具，适配既有工作台','全新设计一台包装机，需和上游工位交接',
+    '改造单机设备并配套新输送系统，保留原有节拍','设计一个支撑机构，尽量紧凑且便于操作'])
+    assert.ok(ask(text).includes('scopeInterface'),text);
+  const receipt=value=>({unit:'text',value,source:{messageId:'m'}});
+  assert.ok(retainedInterface('',{scopePurpose:receipt('沿用现有安装面和孔位')}));
+  assert.ok(!retainedInterface('',{scopePurpose:receipt('独立设计（例如沿用安装面）')}));
+  assert.ok(!retainedInterface('沿用安装面',{scopeInterface:receipt('不沿用现有安装面和孔位')}));
+});
+
+test('1.1 确认新整机后直接进入基线，不生成接口回执',{skip:!resolveCardPackageDir()},async t=>{
+  const {call,messages,read}=fixture(t);
+  messages[0].content[0].text='请设计一台净水设备';
+  const first=await call('root','start');
+  const [item]=first.question.items;
+  assert.equal(item.options[0].label,'新整机');
+  hostForm(messages,[item]);
+  const reply=await call('root','capture');
+  assert.equal(reply.active?.cardId,'baseline');
+  assert.deepEqual(Object.keys(read().baseline.inputs),['scopePurpose']);
+  assert.equal(read().active.packet.interfaceEvidence,undefined);
+});
+
 test('沿用外部接口先确认资料状态，改为全新仅重开接口，旧回执和聊天均不能代答',{skip:!resolveCardPackageDir()},async t=>{
   for(const [name,index,status] of [['精密滑台',0,'available'],['齿轮减速机',1,'missing']]){
     const {call,messages,read}=fixture(t);
@@ -817,7 +845,7 @@ test('首次预检一次显示悬空链、缺输入和受损理由，按题号�
 });
 
 async function repairDraft(t,local=true,web){
-  const {call,state:s,write,read,searches,researchEvents}=fixture(t,web);
+  const {call,state:s,write,read,searches,researchEvents,messages,guard}=fixture(t,web);
   s.scopeFirst=false;s.libraryVersion=0;s.startupApproval={planner:'planner'};
   s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
   s.cards=[card('geometry'),card('ik','geometry'),card('hardStop','ik'),card('frame')];
@@ -828,7 +856,18 @@ async function repairDraft(t,local=true,web){
   await call('root','dispatch');
   const a=read().active,draftId=a.packet.submission.dataJson.draftId;
   const send=(data,action='submit')=>call(a.worker,action,{basis:['已确认输入'],calculations:'只改动复审缺口',checks:[],unresolved:[],...data},a.identity);
-  return {send,read,write,draftId,call,searches,researchEvents};
+  const confirm=async data=>{
+    const count=searches.length;
+    const request=await send(data,'prepare');
+    assert.equal(request.phase,'blocked',JSON.stringify(request).slice(0,280));
+    assert.equal(searches.length,count);
+    const q=read().question;
+    hostForm(messages,q.items.map(i=>({...i,key:i.id})));
+    const captured=await call('root','capture');
+    assert.ok(captured.ok,captured.error);
+    return send(data,'prepare');
+  };
+  return {send,read,write,draftId,call,searches,researchEvents,confirm,messages,guard};
 }
 
 test('局部修补遇到题面错误也不接受越界草稿，下一次可补接审核点名题的上游',{skip:!resolveCardPackageDir()},async t=>{
@@ -1079,7 +1118,11 @@ test('建模缺口可选联网，只发公开词，同基线复用且外部线�
       {title:'滚动轴承',url:'javascript:bad()'},{title:'滚动轴承',url:'https://private:secret@www.iso.org/standard/bad'}
     ]};
   }};
-  const {send,read,write,searches}=await repairDraft(t,false,web);
+  const {send,read,write,searches,confirm,guard}=await repairDraft(t,false,web);
+  assert.match(guard('root','web_search'),/ENGINEERING_RESEARCH_ONLY/);
+  assert.match(guard('root','web_fetch'),/ENGINEERING_RESEARCH_ONLY/);
+  assert.equal(guard('root','pwsh'),undefined);
+  assert.equal(guard('planner','web_search'),undefined);
   assert.equal((await send({web:true},'prepare')).error,'MODEL_WEB_SCOPE_REQUIRED');
   const s=read();
   s.baseline.requirement.text='不公开客户代号 X903836';
@@ -1087,7 +1130,7 @@ test('建模缺口可选联网，只发公开词，同基线复用且外部线�
   write(s);
   assert.equal((await send({web:'https://example.org/private'},'prepare')).error,'MODEL_WEB_SCOPE_REQUIRED');
   assert.equal(queries.length,0);
-  const answer=await send({web:true},'prepare');
+  const answer=await confirm({web:true});
   assert.ok(answer.ok,JSON.stringify(answer).slice(0,250));
   assert.equal(answer.webReceipt.status,'官方来源待核');
   assert.equal(answer.webReceipt.sources.length,1);
@@ -1109,13 +1152,13 @@ test('建模缺口可选联网，只发公开词，同基线复用且外部线�
   assert.equal(after.rounds.used,s.rounds.used);
   delete after.webReceipt;
   write(after);
-  const resumed=await send({web:true},'prepare');
+  const resumed=await confirm({web:true});
   assert.equal(resumed.webReceipt.sessionId,answer.webReceipt.sessionId);
   assert.deepEqual(searches,[after.workers.research,after.workers.research]);
   assert.equal(resumed.webReceipt.retrievedCount,0);
   assert.equal(resumed.webReceipt.evidenceGap.available,false);
   assert.equal((await send({web:true,webTerms:['客户代号 X903836']},'prepare')).error,'DESIGN_PUBLIC_TERMS_ONLY');
-  const selected=await send({web:true,webTerms:['齿轮']},'prepare');
+  const selected=await confirm({web:true,webTerms:['齿轮']});
   assert.deepEqual(selected.webReceipt.terms,['齿轮']);
   assert.equal(selected.results.web.retrieved,0);
   assert.equal(queries.length,3);
@@ -1123,9 +1166,167 @@ test('建模缺口可选联网，只发公开词，同基线复用且外部线�
   assert.deepEqual(again.webReceipt,resumed.webReceipt);
   assert.equal(queries.length,3);
 });
+test('旧任务缺工况时拒绝重复补证，按原需求补问，草稿不继承签核',{skip:!resolveCardPackageDir()},async t=>{
+  const {call,state:s,write,read,messages}=fixture(t);
+  const gap='【验收缺证】boat.reserve：返程余量尚未确认',url='https://example.org/sheet?v=2';
+  s.modelScope=true;s.expandCards=true;s.phase='returned';
+  s.baseline.requirement.text='全新设计一艘巡检艇，航程10海里';
+  s.startupApproval={planner:'planner'};s.cards=[card('boat')];
+  s.route={identity:{taskId:s.taskId,cardId:'route'},parameters:{problems:s.cards},receipt:{result:{sha256:'route'}}};
+  s.designAudit={identity:{cardId:'dsh-design-audit',baselineVersion:'1'},parameters:{route:'route',verdict:'return',gaps:[gap]}};
+  s.evidenceUnavailable={terms:[],required:[gap],gaps:[gap],blockingGaps:0};
+  s.evidencePolicy={choice:'supplement',sources:[url+'（手册封面）']};
+  write(s);
+  const status=await call('root','status');
+  assert.deepEqual(status.evidenceUnavailable.missingScope,['scopeRange','scopeReserve']);
+  for(const action of ['reaudit','decide_evidence'])
+    assert.equal((await call('root',action,{choice:'supplement',sources:[url]})).error,'EVIDENCE_UNCHANGED');
+  assert.deepEqual(read(),s);
+  const revise=()=>call('root','revise',{missingScope:true});
+  assert.equal((await call('planner','revise',{missingScope:true})).ok,false);
+  const q=(await revise()).question;
+  assert.deepEqual(q.items.map(i=>i.key),status.evidenceUnavailable.missingScope);
+  assert.equal((await revise()).ok,false);
+  assert.equal((await call('root','capture')).ok,false);
+  const next=read();
+  assert.equal(next.baselineVersion,'2');
+  assert.equal(next.scopeRepairDraft.problems[0].id,'boat');
+  assert.deepEqual(next.routeRequest.priorGaps,[gap]);
+  for(const key of ['route','startupApproval','designAudit','evidencePolicy'])assert.equal(next[key],undefined);
+  hostForm(messages,q.items);
+  assert.equal((await call('root','capture')).ok,true);
+  assert.equal(read().active.identity.cardId,'baseline');
+});
+
+test('旧档仅缺未执行题的输出时可原路复审，不能自动通过、反复重排或换审核对象',{skip:!resolveCardPackageDir()},async t=>{
+  const {call,state:s,write,read}=fixture(t);
+  const gap='【验收缺证】pump.answer：尚未提供专家卡实际输出文本';
+  s.baseline.requirement.text='设计循环泵';
+  s.phase='returned';s.startupApproval={planner:'planner'};s.cards=[card('pump')];
+  s.route={parameters:{problems:s.cards,selected:[],excluded:[]},receipt:{result:{sha256:'route'}}};
+  s.designAudit={identity:{cardId:'dsh-design-audit',baselineVersion:'1'},parameters:{route:'route',verdict:'return',gaps:[gap]}};
+  s.evidenceUnavailable={terms:[],required:[gap],gaps:[gap],blockingGaps:0};
+  write(s);
+  const status=await call('root','status');
+  assert.equal(status.nextAction,'reaudit');
+  assert.deepEqual(status.executionChecks,[gap]);
+  assert.deepEqual(read().designAudit,s.designAudit);
+  const reason='原审稿把待求输出当成了输入，复查求解条件';
+  assert.equal((await call('root','replan',{reason})).error,'DESIGN_SCOPE_REVIEW_REQUIRED');
+  assert.equal((await call('planner','reaudit',{reason})).ok,false);
+  const next=await call('root','reaudit',{reason});
+  assert.equal(next.ok,true,JSON.stringify(next).slice(0,250));
+  assert.equal(read().active.identity.cardId,'dsh-design-audit');
+  assert.equal(read().designAudit,undefined);
+  assert.deepEqual(read().results,{});
+  assert.equal((await call('root','reaudit',{reason})).ok,false);
+});
+
+test('同一签发范围只隔离原缺证。设计错误、新工况与失效回执仍拦截',async t=>{
+  const {call,state:s,read,write,workflowFile}=fixture(t);
+  const gap='【验收缺证】fan.noise：低速工况缺少原厂噪声测试报告';
+  const fault='【设计错误】fan.method：叶轮直径大于壳体内径，存在干涉。';
+  const depth='通风机概念设计，不含噪声验收',worker='planner';
+  const depthDecision={messageId:'answer',humanConfirmed:true,verified:false,depth,scope:[gap],excludedChecks:[],excludedOutputs:[]};
+  const initial={worker,identity:{taskId:s.taskId,cardId:'baseline',baselineVersion:'1'},parameters:{depth,depthDecision}};
+  const bytes=JSON.stringify(initial),sha256=createHash('sha256').update(bytes).digest('hex'),path=workflowFile+'.baseline';
+  writeFileSync(path,bytes);
+  s.baselineAssessment={...initial,receipt:{result:{path,sha256}}};
+  s.startupApproval={actor:s.root,messageId:'startup',question:'approval',planner:worker,result:sha256};
+  Object.assign(s.baseline,{depth,depthDecision,frozen:initial.parameters});
+  s.baselineVersion='2';s.phase='returned';s.cards=[card('fan')];
+  s.route={parameters:{problems:s.cards},receipt:{result:{sha256:'route'}}};
+  s.designAudit={identity:{cardId:'dsh-design-audit',baselineVersion:'2'},parameters:{route:'route',verdict:'return',gaps:[gap,fault]}};
+  s.evidenceUnavailable={required:[gap],gaps:[gap],blockingGaps:1};
+  write(s);
+  const view=await call('root','status');
+  assert.equal(view.nextAction,'replan',JSON.stringify(view).slice(0,200));
+  assert.deepEqual(view.gaps.map(x=>x.gap),[fault]);
+  assert.deepEqual(view.deferredEvidence.gaps,[gap]);
+  assert.equal(view.deferredEvidence.verified,false);
+  assert.deepEqual(read().designAudit,s.designAudit);
+  s.designAudit.parameters.gaps=[gap];write(s);
+  assert.equal((await call('root','status')).nextAction,'reaudit');
+  const other=gap.replace('低速','高速');
+  s.designAudit.parameters.gaps.push(other);write(s);
+  assert.deepEqual((await call('root','status')).evidenceUnavailable.required,[other]);
+  s.designAudit.parameters.gaps=[gap];write(s);
+  writeFileSync(path,bytes+' ');
+  assert.equal((await call('root','status')).nextAction,'decide_evidence');
+});
+
+test('摘要匹配不能代替正文，零正文只在再次确认后按主题拆查',{skip:!resolveCardPackageDir()},async t=>{
+  const queries=[];
+  const web={search:async({query})=>{
+    queries.push(query);
+    return {sources:[{title:'无关的传动件目录',summary:'密封件',url:'https://www.iso.org/standard/123'}]};
+  },fetch:async({url})=>({url,statusCode:200,body:{content:'其他零件'}})};
+  const {call,state:s,messages,read,write}=fixture(t,web);
+  s.baseline.requirement.text='低温密封件，客户 X903836';
+  s.phase='returned';s.designAudit={parameters:{verdict:'return'}};
+  s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+  write(s);
+  const ask=data=>call('root','research',data);
+  const confirm=async q=>{
+    hostForm(messages,q.items.map(i=>({...i,key:i.id})));
+    return (await call('root','capture')).webReceipt;
+  };
+  const rejected=await ask({webTerms:['客户 X903836 的低温密封设备']});
+  assert.deepEqual(rejected.allowed,['密封件','低温']);
+  const proposal=await ask({});
+  assert.ok(proposal.ok,JSON.stringify([proposal.error,proposal.hint]));
+  const original=proposal.question;
+  assert.equal(queries.length,0);
+  const first=await confirm(original);
+  assert.deepEqual(first.sources,[]);
+  assert.equal(first.evidenceGap.reason,'BODY_TOPIC_MISMATCH');
+  assert.equal((await ask({})).webReceipt.retrievedCount,0);
+  const redo=await ask({retry:true});
+  assert.equal(queries.length,1);
+  assert.equal((await call('root','capture')).error,'EXPERT_HOST_ANSWER_REQUIRED');
+  web.fetchReady=()=>false;
+  const retry=await confirm(redo.question);
+  assert.equal(retry.evidenceGap.reason,'FETCH_NOT_READY');
+  assert.equal((await ask({retry:true})).error,'RESEARCH_RETRY_DENIED');
+  assert.equal(queries.length,3);
+  for(const q of queries.slice(1))assert.equal(['密封','低温'].filter(t=>q.includes(t)).length,1);
+  assert.doesNotMatch(queries.join(' '),/客户|X903836/);
+  assert.equal(read().phase,'returned');
+  assert.equal(read().executionPlan,undefined);
+});
+
+test('旧方案改用确认工况提问，跳过或自填不外发，换范围须新回执',{skip:!resolveCardPackageDir()},async t=>{
+  const {send,read,write,call,searches,messages,confirm}=await repairDraft(t,false,{search:async()=>({sources:[]})});
+  const s=read();
+  s.baseline.requirement.text='客户 X903836 的低温输送机';
+  s.cardPlan.selectionOptimization={webSearch:{terms:['专门','物质'],data:{web:true}}};
+  write(s);
+  assert.equal((await send({web:true},'prepare')).phase,'blocked');
+  const q=read().question;
+  assert.deepEqual(q.topics,['输送机','低温']);
+  assert.equal((await call('root','capture',{answers:[{id:q.items[0].id,selected:['性能与适用工况']}]})).error,'EXPERT_HOST_ANSWER_REQUIRED');
+  assert.equal((await send({web:true},'prepare')).stopped,true);
+  assert.deepEqual(read().question,q);
+  const items=q.items.map(i=>({...i,key:i.id}));
+  hostForm(messages,items,true);
+  assert.equal((await call('root','capture')).error,'EXPERT_ANSWER_INCOMPLETE');
+  hostForm(messages,items);
+  messages.at(-1).content[0].text=JSON.stringify({answers:items.map(({id},i)=>({id,selected:[],custom:i?'X903836':''}))});
+  const local=await call('root','capture');
+  assert.equal(local.webReceipt.skipped,true);
+  assert.deepEqual(local.webReceipt.terms,[]);
+  assert.equal((await send({research:true},'read')).webReceipt.skipped,true);
+  assert.equal((await send({web:true},'prepare')).webReceipt.skipped,true);
+  assert.equal(searches.length,0);
+  assert.equal(read().rounds.used,0);
+  await confirm({web:true,webTerms:['滚动轴承']});
+  assert.equal(searches.length,1);
+  assert.doesNotMatch(JSON.stringify(read().webReceipt),/X903836/);
+});
+
 test('检索零结果可追溯，不手写历史首条或误开技能模型，旧会话避开、同版复用',{skip:!resolveCardPackageDir()},async t=>{
   const queries=[];
-  const {send,call,read,write,researchEvents}=await repairDraft(t,false,{search:async({query})=>{
+  const {send,call,read,write,researchEvents,confirm}=await repairDraft(t,false,{search:async({query})=>{
     queries.push(query);
     return {sources:[
       {url:'https://x:secret@example.org/doc?private=foo#bad',title:'滚动轴承',summary:'禁止转发摘要'},
@@ -1137,7 +1338,7 @@ test('检索零结果可追溯，不手写历史首条或误开技能模型，�
   Object.assign(s.cardPlan,{expanded:true,selectionOptimization:{webSearch:{terms:['滚动轴承']}}});
   s.workers.research='old';s.workerSessions={old:{parentSession:'planner'}};
   write(s);
-  const {webReceipt:r}=await send({web:true},'prepare');
+  const {webReceipt:r}=await confirm({web:true});
   assert.notEqual(r.sessionId,'old');
   assert.equal(r.finished,true);
   assert.equal(r.resultCount,3);
@@ -1153,15 +1354,15 @@ test('检索零结果可追溯，不手写历史首条或误开技能模型，�
   assert.equal(poll.finished,true);
   assert.deepEqual(poll.rejected,r.rejected);
   const next=read();delete next.webReceipt;write(next);
-  assert.equal((await send({web:true},'prepare')).webReceipt.sessionId,r.sessionId);
+  assert.equal((await confirm({web:true})).webReceipt.sessionId,r.sessionId);
   assert.deepEqual(researchEvents,['reject','reject']);
 });
 test('联网不可用时保留本地卡片和缺口，不把网络失败当作审核通过',{skip:!resolveCardPackageDir()},async t=>{
-  const {send,read,write}=await repairDraft(t,false,{searchReady:async()=>false,search(){throw Error('offline')}});
+  const {confirm,read,write}=await repairDraft(t,false,{searchReady:async()=>false,search(){throw Error('offline')}});
   const s=read();
   Object.assign(s.cardPlan,{expanded:true,selectionOptimization:{webSearch:{terms:['尺寸公差']}}});
   write(s);
-  const reply=await send({web:true,terms:['尺寸公差']},'prepare');
+  const reply=await confirm({web:true,terms:['尺寸公差']});
   assert.ok(reply.ok&&reply.groups.length===2);
   assert.equal(reply.webReceipt.status,'宿主未启用联网检索');
   assert.equal(reply.webReceipt.finished,true);
@@ -1180,11 +1381,11 @@ test('只读取合格发布站点，跨站跳转和非成功状态不给原文�
     return {url:url.includes('/jump/')?'https://example.org/unofficial':url,statusCode:url.includes('/missing/')?404:200,
       body:{content:'<script>untrusted()</script><p>滚动轴承   原文片段</p>'}};
   }};
-  const {send,read,write}=await repairDraft(t,false,web);
+  const {confirm,read,write}=await repairDraft(t,false,web);
   const s=read();
   Object.assign(s.cardPlan,{expanded:true,selectionOptimization:{webSearch:{terms:['滚动轴承']}}});
   write(s);
-  const {webReceipt:r}=await send({web:true},'prepare');
+  const {webReceipt:r}=await confirm({web:true});
   assert.equal(seen.length,3);
   assert.equal(r.sources.length,1);
   assert.equal(r.sources[0].retrieved,true);
@@ -1197,7 +1398,7 @@ test('只读取合格发布站点，跨站跳转和非成功状态不给原文�
   web.search=async()=>({sources:[{url:'https://www.iso.org/good/doc',title:'高温滚动轴承'}]});
   web.fetch=async({url})=>({url,statusCode:200,body:{content:'高温环境下的其他设备'}});
   write(next);
-  const lead=(await send({web:true},'prepare')).webReceipt.sources[0];
+  const lead=(await confirm({web:true})).webReceipt.sources[0];
   assert.equal(lead.retrieved,false);
   assert.equal(lead.excerpt,undefined);
 });
@@ -1220,10 +1421,43 @@ test('检索代理错误父级、提前结束、调用取消时不转入模型�
     }};
     const helper=createWebResearch(ctx,agent=>({id:agent.id,parent:agent.session.parent}));
     const state={root:'root',workers:{planner:'planner'},cardPlan:{selectionOptimization:{webSearch:{terms:['滚动轴承']}}}};
-    const r=await helper.run(state,{agent:parent,signal:signal.signal});
+    const r=await helper.run(state,{agent:parent,signal:signal.signal},['滚动轴承']);
     assert.match(r.status,mode==='parent'?/身份不匹配/:mode==='ended'?/提前结束/:/取消|中止/);
     assert.equal(calls,mode==='cancel'?1:0);
     assert.deepEqual(r.sources,[]);
     helper.dispose();
   }
+});
+
+test('离线检索另起 caller，在线复用，只消费已绑定总控的检索拒绝通知',{skip:!resolveCardPackageDir()},async t=>{
+  const {createWebResearch}=await import('../lib/card-library/web-research.js');
+  const parent={id:'planner',session:{id:'planner',parent:'root'}};
+  const agents=new Map([['planner',parent]]),started=[],resumed=[];
+  const ctx={agents,web:{search:async()=>({sources:[]})},subagents:{
+    async startActivation({childId,delivery,prompt}){
+      started.push(delivery);
+      const agent={id:childId,session:{id:childId,parent:'planner'}};
+      agents.set(childId,agent);
+      const result=helper.preStep({agent,messages:[{source:{kind:'agent-message',senderSessionId:'planner'},content:prompt}]});
+      return {childId,result};
+    },
+    async prompt({childSessionId,requestId,content}){
+      resumed.push(childSessionId);
+      await helper.preStep({agent:agents.get(childSessionId),messages:[{source:{kind:'user',rpcId:requestId},content}]});
+    }
+  }};
+  const helper=createWebResearch(ctx,a=>({id:a.id,parent:a.session.parent}));
+  t.after(helper.dispose);
+  const state={root:'root',workers:{planner:'planner',research:'cold'},workerSessions:{cold:{parentSession:'planner',researchProtocol:2}}};
+  helper.restore('cold','planner');
+  const source={kind:'subagent-settled',form:'notice',stopReason:'refusal',senderSessionId:'cold'};
+  assert.equal(helper.isSettlement('planner',source),true);
+  assert.equal(helper.isSettlement('root',source),false);
+  assert.equal(helper.isSettlement('planner',{...source,stopReason:'error'}),false);
+  assert.equal(helper.isSettlement('planner',{...source,senderSessionId:'design'}),false);
+  const run=()=>helper.run(state,{agent:parent},['滚动轴承']);
+  const {sessionId}=await run();
+  assert.ok(sessionId&&sessionId!=='cold');
+  assert.equal((await run()).sessionId,sessionId);
+  assert.deepEqual(started,['caller']);assert.deepEqual(resumed,[sessionId]);
 });

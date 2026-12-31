@@ -4002,7 +4002,7 @@ def cmd_init(task_desc, mode="2", *, force=False):
                 if _auto_cleaned_zombies else None),
             "residue_cleaned": bool(_residue_cleaned or _need_reset or _auto_cleaned_zombies),
             "residue_actions": ((_residue or {}).get("actions") or []) if _residue_cleaned else (
-                (["【BUG-12】init 清理上一轮 mode_state 残留"] if _need_reset else [])),
+                (["已归档旧任务并重置调度状态" if auto_archive else "已重置上一轮调度状态"] if _need_reset else [])),
             # 【BUG-12】把清理前快照回传，做到"清可审计、没清也可确认"
             "mode_state_reset": bool(_need_reset or _auto_new_task),
             "mode_state_snapshot_before_reset": _pre_reset_snapshot,
@@ -4050,7 +4050,7 @@ def cmd_init(task_desc, mode="2", *, force=False):
                 "直接作为新任务开始 —— 无需手动 reset（Bug-02）。"
                 if _auto_new_task else retired.get("residue_note")),
             "mode_state_note": (
-                "已清理旧会话的房间和锁。" if _need_reset and not _pre_reset_snapshot else
+                "已重置旧会话调度状态，不显示跨会话明细。" if _need_reset and not _pre_reset_snapshot else
                 ("已清理上一轮残留：房间 %s / 子代理 %s / 锁持有者 %s"
                  % (_pre_reset_snapshot.get("rooms"),
                     _pre_reset_snapshot.get("subagents"),

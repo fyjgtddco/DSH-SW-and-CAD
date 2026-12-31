@@ -2,24 +2,24 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { lookup, publicTerms } from './card-library/standards.js';
-import { createWebResearch } from './card-library/web-research.js';
+import { publicTerms } from './card-library/standards.js';
+import { createWebResearch, researchFocus, webReceiptView } from './card-library/web-research.js';
 import { compileDrafts, codingHelp, readyParts, modelPlan, checkHandoff, roomRule, modelHelp, selectionCriteria, bindingIssues } from './cad-contract.js';
 import {buildExecutionSchedule} from './analysis-optimizer.js';
 import {routeConsistencyGaps,excludedEvidence} from './route-consistency.js';
-import {applyRevision,drafts,retainDrafts,downstream,revisionScope,routePayload,patchModelChecks,routeChanges,reviewedRepairIds,repairProviders,auditSlice,applyRequirementPatch} from './route-revision.js';
+import {applyRevision,drafts,retainDrafts,downstream,revisionScope,routePayload,patchModelChecks,routeChanges,reviewedRepairIds,repairProviders,auditSlice,applyRequirementPatch,repairGaps,reviewConflicts,executionGaps} from './route-revision.js';
 import {assessEvidenceReadiness,assessPlanEvidence} from './evidence-readiness.js';
 import {activeParallelTasks,commitParallelResult,createParallelState,markParallelCommitted,markParallelClosing,markParallelFailed,
   parallelTaskForWorker,registerParallelTask,stageParallelResult,validateParallelResult} from './parallel-runtime.js';
 import { workingCard } from './card-library/enterprise.js';
 import {inputSourceGaps,bindInputSources,reviewSignals,syncRequirementCoverage} from './card-library/engineering-coverage.js';
-import { baselineProfile, canInspect, decide, fullCard, prompts, scopePlan, selectedInputGuide, selectionFields } from './card-library/catalog.js';
+import { baselineProfile, canInspect, decide, fullCard, prompts, researchSuggestions, scopeDetails, scopePlan, selectedInputGuide, selectionFields } from './card-library/catalog.js';
 import { modelSearchTerms, publicContext, retainedInterface } from './card-library/fields.js';
 import { assertComplete, bindParameters, bindPlan, requiredLinks, browseCards, cardReadState, candidateGaps, scopeQuotes, cardReviewHelp, libraryHelp, examine, proposals, taskHelp, taskMaterial } from './card-library/routing.js';
 import { conditionGroups, dependencyCycleHint, dispatchInputGaps, field, fieldOptions, measured, normalizeDependencyInputs, numeric, problem, requirements, reviewAreas, ROUTE_BUDGET, routePlan, userValue, validProblemId, verifyResult } from './project-plan.js';
 
 import {deferredCheckIds,trustedDepthDecision} from './deferred-evidence.js';
-import {assessmentIssues,checkRecalculations,contextRepairTargets,contextReview,dependencyEvidence,numericEvidence,outputContext} from './calculation-evidence.js';
+import {assessmentIssues,checkRecalculations,recalculationCandidates,comparisonContract,contextRepairTargets,contextReview,dependencyEvidence,numericEvidence,outputContext} from './calculation-evidence.js';
 
 export const expertTool='engineering_analysis_step';
 const schema='dsh-expert-cards@1';
@@ -134,7 +134,7 @@ function orderProblems(cards, options={}) {
 function question(kind, rows) {
   return {kind,items:rows.map(({key,question,options})=>({
     key,id:'expert_'+randomUUID().replaceAll('-',''),header:'工程分析',question,
-    ...(options ? {options:options.map(label=>({label,description:['input','enterprise','startup_correction'].includes(kind) ? label : label==='批准' ?
+    ...(options ? {options:options.map(label=>({label,description:['input','enterprise','startup_correction','research'].includes(kind) ? label : label==='批准' ?
       (kind==='startup' ? '确认需求基线并进入专家卡选择与方案审核' : kind==='evidence_depth' ? '同意调整深度并重新确认基线' : '同意此版本用于建模登记') : kind==='evidence_depth' ? '保留原交付深度' : '退回当前版本继续修订'}))} : {})
   }))};
 }
@@ -1036,34 +1036,48 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     !/(?:补齐|登记|明确|须给出|需要给出|尚缺|缺少|未确定|未给出)[^。；\n]{0,40}(?:材料牌号|许用应力|折减系数|实际公差带|配合代号|预紧力|载荷谱)|(?:材料牌号|许用应力|折减系数|公差带|配合代号|预紧力|载荷谱)(?:仍未|尚未|缺失|待定|不明)/.test(g)&&
     !/未计|漏计|缺少支|未乘|未校核|不满足|安全性|失效|制动力|低估|悬臂|增设|补算|不闭合|超限/.test(g);
   const failedTerms=rows=>rows.filter(r=>['本页未匹配','检索失败'].includes(r?.status)).map(r=>r.term).filter(text);
+  // 只分流与已签基线完全相同的验收缺证。原审稿、签发文件与设计缺陷都不改写。
+  function scopedFeedback(s,feedback,submitting=false){
+    if(!Array.isArray(feedback?.gaps)||!feedback.gaps.some(acceptanceGap))return feedback;
+    // 旧审稿只调整待办分类，保留原文，未完成的验算仍须在执行时签发。
+    if(!submitting&&s.flowVersion===3&&feedback.route&&feedback.route===s.route?.receipt?.result?.sha256){
+      const executionChecks=executionGaps(s,feedback.gaps.filter(acceptanceGap));
+      if(executionChecks.length)feedback={...feedback,executionChecks,gaps:feedback.gaps.filter(g=>!executionChecks.includes(g))};
+    }
+    const decision=trustedDepthDecision(s);
+    if(!decision)return feedback;
+    const deferred=feedback.gaps.filter(g=>{
+      if(!acceptanceGap(g)||designDefect(g)||!decision.scope.includes(g))return false;
+      // 同名描述下新增的输出或检查不在旧回执内，仍须单独审核。
+      const refs=excludedEvidence({cards:s.cards},[g]);
+      return refs.excludedOutputs.every(k=>decision.excludedOutputs?.includes(k))&&
+        refs.excludedChecks.every(k=>decision.excludedChecks.includes(k));
+    });
+    if(!deferred.length)return feedback;
+    return {...feedback,gaps:feedback.gaps.filter(g=>!deferred.includes(g)),
+      deferredEvidence:{gaps:deferred,messageId:decision.messageId,verified:false}};
+  }
   function auditEvidence(s,feedback){
     const gaps=Array.isArray(feedback.gaps)?feedback.gaps:[];
     const failedTermsList=[...new Set([
       ...(feedback.standardsUnavailable??[]).map(u=>u.term).filter(text),
       ...failedTerms(feedback.standards??[]),
     ].filter(Boolean))];
-    const webUnavailable=!!s.webReceipt&&s.webReceipt.baselineVersion===s.baselineVersion&&
-      s.webReceipt.finished===true&&!s.webReceipt.sources?.some(r=>r.retrieved===true);
+    const webReceipt=webReceiptView(s.webReceipt);
+    const webUnavailable=!!webReceipt&&!webReceipt.skipped&&webReceipt.baselineVersion===s.baselineVersion&&
+      webReceipt.finished===true&&!webReceipt.sources?.some(r=>r.retrieved===true);
     const EVIDENCE_UNAVAILABLE_GAP=/(?:题录|条文|取证|出处|版次|手册|标准原文|查样本|样本依据|样本值|厂商样本|额定(?:值|转矩|动载|静载)|待补\s*[（(]\s*查样本|未找到合格|无合格(?:官方)?来源|检索(?:失败|未命中)|无法回到原文|未命中)/;
     const isEvidenceGap=g=>acceptanceGap(g)||!externalGap(g)&&!designDefect(g)&&(citationGap(g)||(text(g)&&EVIDENCE_UNAVAILABLE_GAP.test(g)&&!/材料牌号|折减系数|实际公差带|配合代号|预紧力|载荷谱/.test(g)));
-    const gapKeys=g=>{
-      const keys=[];
-      for(const m of String(g).matchAll(/[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+/g))keys.push(m[0]);
-      for(const m of String(g).matchAll(/题号\s*([A-Za-z0-9_\-、]+)/g))keys.push(...m[1].split('、').filter(Boolean));
-      for(const k of ['减速器','轴承','联轴器','螺栓','样本','题录','标准原文','额定转矩','动载','静载','精度','公差'])if(g.includes(k))keys.push(k);
-      return keys;
-    };
     const gapEvidence=gaps.filter(isEvidenceGap);
     const external=gaps.filter(g=>gapDetails(g).type==='external');
     const designGaps=gaps.filter(g=>!external.includes(g)&&(!gapEvidence.includes(g)||designDefect(g)));
     const required=gapEvidence.filter(acceptanceGap);
     const evidenceUnavailable=gapEvidence.length>0 && (failedTermsList.length>0 || webUnavailable || required.length||gapEvidence.some(g=>EVIDENCE_UNAVAILABLE_GAP.test(g)));
     const evidenceGaps=evidenceUnavailable?gapEvidence:[];
-    const unavailableTerms=[...new Set([...failedTermsList,...evidenceGaps.flatMap(gapKeys)])];
     const blockingGaps=designGaps.concat(evidenceUnavailable?[]:gapEvidence);
-    const evidenceInfo=evidenceUnavailable ? {at:Date.now(),gaps:evidenceGaps,terms:unavailableTerms,
+    const evidenceInfo=evidenceUnavailable ? {at:Date.now(),gaps:evidenceGaps,terms:failedTermsList,
       failedSearchTerms:failedTermsList,
-      ...(webUnavailable?{webSources:0,webStatus:s.webReceipt?.status}:{}),
+      ...(webUnavailable?{webSources:0,webStatus:webReceipt.status}:{}),
       blockingGaps:blockingGaps.length,
       action:'decide_evidence',choices:['relax','supplement','reduce_depth'],
       note:'用 decide_evidence 记录选择（scope 可省略=覆盖本轮全部证据缺口，或从 terms 中选；也可用题号/缺口原文片段）。relax 仅放宽题录留痕（公式、依赖链、结构与安全缺口仍须解决），supplement 补录可核验出处，reduce_depth 申请降低交付深度。'} : null;
@@ -1079,11 +1093,24 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
        s.pendingClose||s.pendingRoute||s.pendingSupply||!s.startupApproval||!s.cards?.length||
        feedback?.verdict!=='return'||audit.identity?.baselineVersion!==s.baselineVersion||
        !feedback.route||feedback.route!==s.route?.receipt?.result?.sha256||!Array.isArray(feedback.gaps)||!feedback.gaps.some(acceptanceGap)||
-       s.evidenceUnavailable?.required?.length||!isDeepStrictEqual(s.cards,s.route.parameters?.problems))return;
+       !isDeepStrictEqual(s.cards,s.route.parameters?.problems))return;
     if(policy?.choice==='supplement'&&policy.sources?.length&&!policy.pending&&policy.route===feedback.route&&
        policy.baselineVersion===s.baselineVersion&&policy.decisionAudit&&policy.decisionAudit===audit.receipt?.result?.sha256)return;
-    const {evidenceInfo}=auditEvidence(s,feedback);
-    s.evidenceUnavailable={...s.evidenceUnavailable,...evidenceInfo,at:s.evidenceUnavailable?.at??audit.at};
+    const current=scopedFeedback(s,feedback);
+    if(current===feedback&&s.evidenceUnavailable?.required?.length)return;
+    const {evidenceInfo,external}=auditEvidence(s,current);
+    if(!evidenceInfo){
+      delete s.evidenceUnavailable;
+      if(s.externalDataRequired)s.externalDataRequired.otherGaps=current.gaps.length-external.length;
+      s.auditLimitReason=current.gaps.length?'design_revision':'scope_review';
+      s.lastError=current.gaps.length?'DESIGN_GAP_UNRESOLVED: 已批准暂不验收的项目仍待核，只修订剩余缺口。':
+        'DESIGN_SCOPE_REVIEW_REQUIRED: 原缺证均已批准暂不验收。用 reaudit 按已签范围独立复核，不再降深度。';
+      if(current.executionChecks)s.lastError=current.gaps.length?'DESIGN_GAP_UNRESOLVED: 修订剩余设计缺口，执行记录留待求解。':
+        'DESIGN_SCOPE_REVIEW_REQUIRED: 原意见要求提前提交执行记录。请用 reaudit({reason}) 独立复核方案，不必改题或降低深度。';
+      return;
+    }
+    s.evidenceUnavailable={...evidenceInfo,at:s.evidenceUnavailable?.at??audit.at,
+      ...(s.evidenceUnavailable?.replan?{replan:s.evidenceUnavailable.replan}:{})};
     s.lastError='EVIDENCE_UNAVAILABLE: '+evidenceInfo.note;
   }
 
@@ -1209,6 +1236,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     if(s.active?.userStopped)return 'dispatch';
     if(s.stepLimit)return 'replan';
     if(s.phase==='returned'&&s.externalDataRequired&&!s.externalDataRequired.otherGaps)return 'reaudit';
+    if(s.phase==='returned'&&s.auditLimitReason==='scope_review')return 'reaudit';
     if(s.phase==='returned'&&s.evidenceUnavailable) return s.evidencePolicy?.pending?'reaudit':'decide_evidence';
     if(s.phase==='returned'&&s.independentReview?.parameters?.verdict==='return')return 'retry_cards';
     if(s.phase==='returned') return 'replan';
@@ -1358,7 +1386,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       codingArchives:(s.history??[]).filter(h=>h.identity?.cardId==='dsh-coding').length,
       problemArchives:(s.history??[]).filter(h=>!['baseline','route','route-options','route-screen','dsh-design-audit','final-review','dsh-coding'].includes(h.identity?.cardId)).length},
     question:questionView(s),lastError:s.lastError,lastReject:slimRejectForStatus(s.lastReject),
-    ...(s.webReceipt&&s.webReceipt.baselineVersion===s.baselineVersion?{webReceipt:s.webReceipt}:{}),
+    ...researchStatus(s),
     ...(s.routeMetrics||previews.has(s.taskId)?{routeMetrics:{...s.routeMetrics,
       previews:(s.routeMetrics?.previews??0)+(previews.get(s.taskId)?.count??0),
       previewFailures:(s.routeMetrics?.previewFailures??0)+(previews.get(s.taskId)?.failed??0),
@@ -1378,10 +1406,15 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     //   已超限或最近回合以 max-tokens 结束的岗位明确标为不健康，nextAction 不再给出误导性的 wait。
     ...(s.fourRoles?{workerHealth:workerHealthFor(s),workerHealthDetail:workerHealthDetailFor(s)}:{}),
     // 【2026-12-26 · BUG-08】returned 时给出缺口逐条下一步（改题/补证走 replan，修订范围走 revise）。
-    ...(s.phase==='returned'&&!s.stepLimit&&s.designAudit?.parameters?.verdict==='return'?{gaps:(s.designAudit.parameters.gaps??[]).map((g,i)=>({
+    ...(s.phase==='returned'&&!s.stepLimit&&s.designAudit?.parameters?.verdict==='return'?((feedback)=>({
+      ...(feedback.deferredEvidence?{deferredEvidence:feedback.deferredEvidence}:{}),
+      ...(feedback.executionChecks?{executionChecks:feedback.executionChecks,
+        executionRule:'下列输出由方案审核后的步骤生成，仍须核验。不要用外部检索替代求解，其他缺口须逐项处理。'}:{}),
+      gaps:(feedback.gaps??[]).map((g,i)=>({
       id:i+1,gap:String(g),...gapDetails(g),action:s.externalDataRequired?.gaps.includes(g)?'reaudit':
         s.evidenceUnavailable?.replan||s.evidenceUnavailable?.gaps.includes(g)?nextActionFor(s,false):'replan',
-      commands:s.externalDataRequired?.gaps.includes(g)?['reaudit','revise']:['reaudit','replan','revise',...(s.evidenceUnavailable?.gaps.includes(g)?['decide_evidence']:[])]}))}:{}),
+      commands:s.externalDataRequired?.gaps.includes(g)?['reaudit','revise']:['reaudit','replan','revise',...(s.evidenceUnavailable?.gaps.includes(g)?['decide_evidence']:[])]}))
+    }))(scopedFeedback(s,s.designAudit.parameters)):{}),
     ...(s.phase==='returned'&&s.independentReview?.parameters?.verdict==='return'?{
       retryCards:Object.keys(reviewCorrections(s)),gaps:(s.independentReview.parameters.issues??[]).map(i=>({
       gap:String(i?.reason??i),problemId:i?.problemId,action:'retry_cards',commands:['retry_cards（data.cardIds 使用 retryCards）','replan（需要调整依赖时）'],reason:'独立复核退回，只重做点名题及其下游。'}))}:{}),
@@ -1390,6 +1423,9 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     // 【2026-12-26 · 机械臂任务 BUG-05】证据不可得缺口留痕透出，便于主对话决定放宽/补录/降低深度。
     ...(s.externalDataRequired?{externalDataRequired:s.externalDataRequired}:{}),
     ...(s.evidenceUnavailable?{evidenceUnavailable:{...s.evidenceUnavailable,
+      terms:s.evidenceUnavailable.failedSearchTerms??s.evidenceUnavailable.terms,
+      ...missingScope(s),suggestedTerms:researchSuggestions(s.baseline,s.cardPlan),
+      research:'先补齐影响结论的工况。用 research({}) 按 suggestedTerms 提议，或按缺口指定 webTerms。failedSearchTerms 是上次未命中的题录，不能代替项目主题。确认方向后由子代理查原文。没有匹配正文时换方向或请用户提供资料，不能把链接当作证据。',
       action:nextActionFor(s,false),...(s.evidenceUnavailable.blockingGaps>0?{
         resolution:s.evidenceUnavailable.replan?'修订已登记，补完证据决定后只派一次。':'须改题并处置证据。可在补交 sources 时附 replanReason 合并派工，或单独用 replan 登记。调整范围须先获真人批准。'}:{})}}:{}),
     ...(s.evidenceRelaxed&&!s.evidenceUnavailable?.required?{evidenceRelaxed:s.evidenceRelaxed}:{}),
@@ -1518,23 +1554,27 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       common.capacity=routeCapacity(s);
       common.rule+=' 合并后最多 '+common.capacity.limit+' 题，含已预留的 '+common.capacity.reserved+' 张必选卡。无前置用空数组。sum 可一次合计两项或更多同量纲数值。修复依赖、未消费结果和尺寸校核时优先修改已有题。用 validate_route 只读预检同一份 data。不可删除必选卡或省略实质校核。';
       common.rule+=' 先逐项核对 cardPlan.selectionOptimization.requirements 和适用、排除条件。从交付验收倒推所需的题、输出、单位、上游输入及数据出处，合并同一计算链。缺项按需检索，候选与关键词不能当作已覆盖。按键取数时，查询键必须来自已确认的条件或上游 dependencies，不能用同题的待求输出。';
-      common.rule+=' 需求关联可用题内 requirementIds:[需求id]，或 parameters.requirements:[{id,matchedIds:[题号]}] 按需求更新。验收题用 modelChecks.scopeKey 绑定实际输出，或 checks.criterion 指明需求来源和判据。其他关联题须有直接供数关系。核对预检返回的 requirements。';
+      common.rule+=plan.selectionOptimization?.requirements?.length
+        ?' 需求关联仅用清单内编号，填题内 requirementIds:[需求id] 或 parameters.requirements:[{id,matchedIds:[题号]}]。其他关联题须有直接供数关系。核对预检返回的 requirements。'
+        :' 本轮没有可关联的需求编号，省略 requirements 和 requirementIds，不要填消息 ID。';
+      common.rule+=' 验收题用 modelChecks.scopeKey 绑定实际输出，或 checks.criterion 指明需求来源和判据。';
       if(ids.has('V5-C01-008'))common.rule+=' 工作空间要算半径时，先排独立的初始几何、轴限位和载荷来源题，不能只给关节数。008 先求几何边界，带载有效范围放在力矩及刚度之后另题校核，避免反向依赖最终结构。';
       common.rule+=' 同一题有依据的独立初值和待求输出必须分开命名，初值写来源，不能把待核数据改名代入或移入 method。';
       common.rule+=' 对照 cardPlan.inputGuide 的输入与来源，从已确认条件或上游取数。readingHints 按需核对触发、排除和前置，不自动增题。sourceGaps 可接实际依赖，或在原题 inputSources 写 [{reference,from,unit,basis}]。from 为 self 或已声明上游 题号.字段，等价方法须独立复核。初值与最终回代分开，禁止互为前置。';
-      common.rule+=' 首轮按工况审读 readBatches，prepare({batchIds:[0,1]}) 可合读相邻或分散批次（下标从 0 起）。逐项解决 dispositionIds，后续仅追缺口。检索未标 readState 表示仅索引。本步已读同版 prepare 只回回执，重新取正文用 read_cards。每题只写必要的方法、输入输出和验收。';
+      if(plan.selectionOptimization?.readBatches?.length)common.rule+=' 首轮按工况审读 readBatches，prepare 的 batchIds 只填实际批次下标（从 0 起）。';
+      common.rule+=' 逐项解决 dispositionIds，后续仅追缺口。检索未标 readState 表示仅索引。本步已读同版 prepare 只回回执，重新取正文用 read_cards。每题只写必要的方法、输入输出和验收。';
       common.rule+=' inputs 引用键只能从 confirmedInputs 逐字选取，profile 中的分类名不能代入。定性约束在 method 说明，未用输入留 []。';
       common.rule+=' 数值判据写 checks[].comparison:{actual,operator,limit,part,condition,datum?,direction?}。actual 取输出键或上游 题号.字段，operator 用 <=、>=、< 或 >，limit 用独立来源或固定同单位数字。需求不能充当能力。矩阵、向量拆成带方向的分量。';
       common.rule+=' 比较用的普通题数值在来源题 outputs[].context 声明 {part,condition,datum?,direction?}。逐项核实 contextGaps，同工况用相同标识，详细说明写 criterion。';
       common.rule+=' 大稿按依赖分批 validate_route。已有题只写 id 和变化字段，保留未变的上游依赖。计算先给独立操作数和推导方法，禁止将待求量改名填作初值。按 errors 一次修齐，只带最新 previewId 或 draftId 增量预检，勿重写全稿。modelParts 是完整零件表，modelChecks 可局部修改。valid=true 后直接 submit({previewId})，仍全量复核。读稿用 read({ids,trace:true}) 逐字段核对使用方和模型验收，读取预检稿加 previewId。不调 status。';
-      common.patchExample={action:'validate_route',data:{previewId:'替换为最新预检号',parameters:{problems:[{id:'已有题号',method:'仅修改方法时填新方法'}]}}};
+      if(!s.active?.routeDraft)common.rule+=' 首次预检直接传 parameters，收到真实预检号后才能引用。';
       common.scopeQuotes=[...new Set(scopeQuotes(s.baseline).filter(t=>t.length>=2).map(t=>t.slice(0,100)))];
       common.rule+=' cardReview.scope 从 scopeQuotes 逐字摘取。scope 不能使用基线转述，why 和 exclusionCheck 单独填写。';
       if(s.cardPlan?.expanded&&s.cardPlan?.selectionOptimization){
         try{common.publicTerms=publicExamples(s.cardPlan);}catch(e){if(!e.message.startsWith('CARD_INDEX_NOT_FOUND'))throw e;}
         common.rule+=' 公开标准词从 publicTerms 逐项选择，题录排队和链接不算取得原文。多工况可在一次 prepare 中按 searchGroups:[[词组1],[词组2]] 分开召回。';
       }
-      if(s.cardPlan?.selectionOptimization?.webSearch)common.rule+=' 建模依据不足时，在同一次 prepare 中加 web:true，由工程总控下的联网检索代理查标准发布机构、政府科研机构与原厂资料。同一基线同词复用回执，新缺口可同时填 webTerms 选 1–3 个公开词定向补查。链接仅作线索，不能代替原卡、标准核实或真人输入。';
+      common.rule+=' 建模依据不足时用 prepare({web:true,webTerms:[公开专业词]}) 提出与实际工况有关的方向。等待主对话问清范围并由联网子代理查证，blocked 立即结束回合。链接不能替代原卡、标准核实或真人输入。';
       if(s.modelScope&&s.scopeFirst){
         common.rule+=' 用 read({modelChecks:true}) 读表或 modelChecks:[scopeKey] 取指定行。草稿中 parameters.modelChecks 按唯一 scopeKey 补字段，重名或未命名时同时填原 part、basis，整表替换另加 parameters.replaceModelChecks:true。';
         shape.parameters.modelParts=[{id:null,to:null,datum:null,shape:null,dimensions:{}}];
@@ -1552,9 +1592,10 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       shape.parameters={verdict:null,findings:fields(selectionCriteria),gaps:[],missingSpecialty:null};
       common.rule='verdict 取 pass 或 return，退回时 gaps 各至少6字。缺少验收所需来源的项单独写成「【验收缺证】题号.字段、题号.字段：工况、所缺依据」，仅列确实待核的字段，不混入设计错误或普通题录缺页。missingSpecialty 写布尔值。findings 按五项逐键填写，各至少8字，至少一处引用实际题号。缺专卡须查官方题录，放行另交 alternative，至少12字并引用题号。';
       common.first='先看 reviewScope 和 standardReceipts，已有回执直接复用，补查合并为一次 prepare。按范围一次列清全部缺口及对应题号，合并同因项。只交五项简明结论和 gaps，勿复述题库或重写方案，unresolved 留空。';
+      common.first='本步只审能否求解。未执行题查输入来源、方法、输出定义和验收条件。计算记录、专家卡实际输出和几何结果待 3.x 核验。外部依据缺失、方法错误和把初值当能力仍须分项退回。'+common.first;
       if(p.pendingSignatures)common.first='pendingSignatures 是未签发的退回稿。核对修订后方案是否具备求解条件，列明尚缺的输入、口径或证据。重签只能在方案审核后进行，不能以缺未来签发记录为退回理由。'+common.first;
-      if(p.reviewScope?.sourceIssues?.some(i=>i.status==='failed'||i.requiresProof))
-        common.rule+=' 原输入不变时，仅允许独立审核批准已改公式的复算。通过时按 reviewScope.sourceIssues 提交 parameters.recalculations:[{target,checkId,fingerprint,formula,evidence}]，formula 摘录新 method 中的 输出键=公式，evidence 指明原输入键与依据。原判据不变，复算仍须达标。';
+      if(p.reviewScope?.sourceIssues?.length)
+        common.rule+=' 仅原输入不变、判据不变且已改公式的失败项可申请独立复算。只从 recalculationCandidates 选择，交 parameters.recalculations:[{target,checkId,fingerprint,formula,evidence}]，formula 摘录新 method 中的 输出键=公式，evidence 指明原输入键与依据。其余项不填，执行后仍须核验。';
     }else if(id==='final-review'){
       shape.parameters={verdict:null,findings:fields(reviewAreas),issues:[]};
       // 【2026-12-29 · 机械臂任务 20261228_171302_DF3A139E · BUG-003 修复】
@@ -1596,7 +1637,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     if(packet.submission)packet.submission=workerSubmission(packet.submission);
     if(packet.signedResults){
       const scope=packet.reviewScope??packet.request;
-      const focus=new Set(scope?.targets??[]),refs=new Set();
+      const focus=new Set([...(scope?.targets??[]),...(scope?.changed??[])]);
+      const refs=new Set([...(scope?.priorGaps??[]),...(scope?.designFeedback?.gaps??[])].flatMap(g=>gapDetails(g).fields??[]));
       for(const r of packet.problems??current.routeDraft?.data?.parameters?.problems??[])
         if(focus.has(r.id))for(const d of r.dependencies??[])refs.add(d.cardId+'.'+d.field);
       packet.signedResults=Object.fromEntries(Object.entries(packet.signedResults).map(([id,row])=>{
@@ -1604,11 +1646,12 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         const cited=entries.filter(([key])=>refs.has(id+'.'+key)).map(([key])=>key);
         const parameters=Object.fromEntries(entries.filter(([key,v])=>refs.has(id+'.'+key)||focus.has(id)||
           v.unit==='text'&&(/初值|初选|废止|覆盖|不沿用|替代|改用|作废/.test(v.value)||cited.some(k=>String(v.value).includes(k)))));
-        return [id,{version:row.version,withdrawn:row.withdrawn,
+        const omitted=entries.map(([key])=>key).filter(k=>!Object.hasOwn(parameters,k));
+        return [id,{version:row.version,withdrawn:row.withdrawn,...(omitted.length?{omitted}:{}),
           ...(Object.keys(parameters).length?{parameters,initialInputs:row.initialInputs}:{}),
           ...(focus.has(id)?{recommendation:row.recommendation}:{})}];
       }));
-      packet.signedRule+=' 当前只展开修订题、直接取数与初值替代说明。read({signedResults:[题号]}) 可取该题完整结论和档案摘要。';
+      packet.signedRule+=' omitted 仅省略展示，read({signedResults:[题号]}) 取原值。未执行的题先审方案，不能要求提前签发。';
     }
     if(current.identity.cardId==='dsh-cad-handoff'&&packet.parameterBindings?.length){
       // 完整绑定和回执保留在状态与 read，只在投递副本按已核验依赖引用重复值。
@@ -1631,7 +1674,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     if(packet.selection)packet.selection=brief(packet.selection);
     if(Array.isArray(packet.selected))packet.selected=packet.selected.map(brief);
     if(packet.webReceipt?.queries){
-      const {queries,attempted_domains,rejected,...evidence}=packet.webReceipt;
+      const {queries,attempted_domains,rejected,...evidence}=webReceiptView(packet.webReceipt);
       packet.webReceipt=evidence;
     }
     if(current.identity.cardId==='dsh-design-audit'&&Array.isArray(packet.problems)){
@@ -1648,7 +1691,9 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           if(same(packet.previousFeedback.gaps,prior.priorGaps))delete packet.previousFeedback.gaps;
           if(same(packet.previousFeedback.findings,prior.priorFindings))delete packet.previousFeedback.findings;
         }
-        if(Array.isArray(prior.ledger))packet.priorReview={...prior,ledger:prior.ledger.map(entry=>{
+        // Replaced opinions are historical, never fresh blockers. Keep the
+        // complete ledger on disk and send only current or settled findings.
+        if(Array.isArray(prior.ledger))packet.priorReview={...prior,ledger:prior.ledger.filter(e=>e.status!=='superseded').map(entry=>{
           const gapIndex=prior.priorGaps.indexOf(entry.gap);
           if(gapIndex<0)return entry;
           const {gap,...rest}=entry;
@@ -2493,6 +2538,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         return startStep(s,'design',keyOf(s,'dsh-design-audit',s.flowVersion===3?'2.4':'2.1'),{
           problem:'Design · 选卡后审核方案完整性',baseline:s.baseline.frozen,selectionCriteria,
           ...audit,...reviewEvidence(s,focus),excluded:plan.excluded,candidateReviews:plan.candidateReviews,
+          ...(focus?.sourceIssues?.length?{recalculationCandidates:recalculationCandidates(s)
+            .map(({target,checkId,fingerprint,inputs})=>({target,checkId,fingerprint,inputs}))}:{}),
           reviewSignals:reviewSignals(plan.problems,plan.model,coverage?.requirements),
           ...(s.flowVersion===3?{mathFirst:mathFirst(audit.problems),
             confirmedInputs:s.baseline.inputs,...(inputGaps.length?{inputGaps}:{})}:{}),
@@ -2503,24 +2550,29 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           ...(sourceGaps.length?{sourceGaps,sourceNote:'核对原卡输入是否适用及等价依据。已由其他方法满足时不重复要求同名卡。'}:{}),
           ...contextReview(plan.problems),
           ...(s.flowVersion===3?{reviewScope:focus??{mode:'full'},
-            requirements:coverage?.requirements,requirementRule:'matchedIds 只列关联题号，须查实际输出、工况及验收。无关联时指出需补的验收或来源，已有等效依据时不强求同名题。'}:{}),
+            requirements:coverage?.requirements,requirementRule:'matchedIds 只列关联题号，须查输出定义、工况及验收方法。无关联时指出需补的验收或来源，已有等效依据时不强求同名题。'}:{}),
           noMatchReason:plan.noMatchReason,specialtyReviews:plan.specialtyReviews,
           topics:s.cardPlan?.reviewTopics,specialties:s.cardPlan?.specialtyChecks,
           mustSearch:missing,previousFeedback:s.designFeedback,
           ...(s.reauditReason?{repair:s.reauditReason}:{}),
           ...(s.evidencePolicy?.route===s.route.receipt.result.sha256?{evidencePolicy:s.evidencePolicy}:{}),
-          searchExamples:['机械安全','机械制图','尺寸公差','滚动轴承','齿轮','机器人'],
+          searchExamples:researchSuggestions(s.baseline,s.cardPlan),
           instructions:s.flowVersion===3?(focus?.mode==='delta'
-            ?'逐一复核上一轮缺口、变更题和直接接口。affected 是失效传播范围，interfaces 是保留题摘要，均不逐题重审。自编题可沿依赖引用已核卡，无需伪造同名 expertCard。发现新的实质性缺陷须指出题号、受影响的字段及依据。'
+            ?'复核上一轮缺口、变更题和直接接口。affected 是失效范围，interfaces 是保留题摘要。仅有 id 表示未展开。已签题有新冲突时先 read({signedResults:[题号]})，写明题号.字段及新依据。只审求解条件，执行后才有新签发值。'
             :'按 requirements 逐项沿依赖链查到输出和验收，核对实际工况、最不利载荷、选型接口、几何回代、必要校核和取数前提。只检查适用项，首轮就列齐所有遗漏。')
-            +' mathFirst 的数值先交 Math，核对每个输入、依赖的单位、来源和工况，不能凭题面数字推定有值。检查 candidateReviews 中替代、排除与未闭合缺口。优先复用已读卡和题录。题录不能代替验收，关键数据或设计依据确实缺失须 return。'
+            +' 需查题录用 prepare({standards:[公开词]})，查公开资料用 prepare({web:true,webTerms:[公开词]})。等真人确认后由联网子代理查，blocked 即停。mathFirst 的数值先交 Math，核对每个输入、依赖的单位、来源和工况，不能凭题面数字推定有值。检查 candidateReviews 中替代、排除与未闭合缺口。优先复用已读卡和题录。题录不能代替验收，关键数据或设计依据确实缺失须 return。'
             :'逐项查漏，缺卡先 search_cards / read_cards。mustSearch 或另发现专卡空白时，必须 search_standards({terms:["专业词"]})。有遗漏 return，交总控补排。'
         },[]);
       }
       if(s.designAudit.parameters.verdict==='return'){
         // 设计缺陷可交给总控修订，缺少验收证据时应先让主会话明确来源或申请调整范围。
-        const feedback=s.designAudit.parameters;
+        const feedback=scopedFeedback(s,s.designAudit.parameters);
         const gaps=Array.isArray(feedback.gaps)?feedback.gaps:[];
+        if(!gaps.length&&feedback.deferredEvidence){
+          s.phase='returned';
+          restoreEvidenceDecision(s);
+          save(s);informRoot(s);return;
+        }
         const {external,blockingGaps,evidenceInfo}=auditEvidence(s,feedback);
         delete s.externalDataRequired;
         if(external.length)s.externalDataRequired={gaps:external,otherGaps:gaps.length-external.length,
@@ -2689,10 +2741,10 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
   }
 
   // 旧 support 没有签发稿。只按同任务、同版本的已核验路线回取原声明，不能补造签发侧实值。
-  function returnedContexts(s,ref){
+  function returnedProblem(s,ref){
     const version=ref.identity.baselineVersion;
     const h=s.history?.findLast(h=>h.identity.cardId==='route'&&!h.kind&&h.identity.baselineVersion===version);
-    if(!h)return {};
+    if(!h)return;
     check(/^[a-f0-9-]{36}$/i.test(h.archiveId),'STEP_ARCHIVE_INVALID');
     const path=join(stateDir,s.taskId+'.expert-records',h.archiveId+'.result.json');
     check(existsSync(path),'STEP_ARCHIVE_INVALID','退回稿对应的来源路线档案缺失，先核实原档。');
@@ -2700,9 +2752,27 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     check(sha(bytes)===h.receipt?.result?.sha256,'STEP_ARCHIVE_INVALID','退回稿对应的来源路线哈希不一致。');
     const r=JSON.parse(bytes);
     check(equal(h.identity,r.identity)&&r.identity.taskId===s.taskId,'STEP_ARCHIVE_INVALID');
-    const p=r.parameters.problems?.find(p=>p.id===ref.parameters.target);
+    return r.parameters.problems?.find(p=>p.id===ref.parameters.target);
+  }
+
+  function returnedContexts(s,ref){
+    const p=returnedProblem(s,ref);
     const keys=new Set(ref.parameters.assessment.flatMap(i=>i.fields??[]));
     return Object.fromEntries((p?.outputs??[]).filter(f=>keys.has(f.key)&&f.context).map(f=>[f.key,f.context]));
+  }
+
+  // Recover bounds in old tasks only from the exact check behind the failure.
+  function repairIssues(s,issues){
+    return issues.map(i=>{
+      if(i.originalComparison||!i.criterionHash)return i;
+      const ref=s.referrals?.findLast(r=>r.parameters.target===i.target&&r.parameters.assessment?.some(a=>
+        a.checkId===i.checkId&&a.criterionHash===i.criterionHash&&a.fingerprint===i.fingerprint));
+      const problem=ref&&returnedProblem(s,ref);
+      const row=problem?.checks?.find(c=>c.id===i.checkId);
+      if(!row?.comparison)return i;
+      check(sha(JSON.stringify(row))===i.criterionHash,'STEP_ARCHIVE_INVALID');
+      return {...i,originalComparison:comparisonContract(problem,row),originalCriterion:row.criterion};
+    });
   }
 
   function pendingReview(s,scope,cards=s.cards){
@@ -3035,29 +3105,66 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
   // 宿主只接受在线的父实例。总控已休眠时，借原会话创建下级，不重跑分析。
   // 只拦截本插件发出的恢复请求，同批的真人消息照常进入原流程。
   const plannerWakes=new Map();
+  // 冷恢复的 prompt 会把内部 reject 作为 refusal 发给父会话。只认该回合实际产生的那一条通知。
+  const wakeTurns=new Map(),wakeNotices=new Map();
+  function trackWake(id,event){
+    const wake=wakeTurns.get(id);
+    if(wake&&event.type==='turn/start')wakeTurns.delete(id);
+    if(wake&&event.type==='turn/end'){
+      if(event.data?.turn===wake.turn&&event.data.reason?.kind==='blocked')wake.blocked=true;
+      else wakeTurns.delete(id);
+    }
+    if(event.type!=='agent/inbox/spliced')return;
+    for(const {source,id:messageId} of event.data?.inserted??[]){
+      if(source?.kind!=='subagent-settled')continue;
+      const pending=wakeTurns.get(source.senderSessionId);
+      if(!pending?.blocked||pending.root!==id)continue;
+      wakeTurns.delete(source.senderSessionId);
+      if(messageId&&source.form==='notice'&&source.stopReason==='refusal')wakeNotices.set(messageId,id);
+    }
+  }
   const research=createWebResearch(ctx,actorOf);
+  ctx.tools.guard?.(exec=>{
+    if(!['web_search','web_fetch'].includes(exec.name))return;
+    const actor=actorOf(exec.agent);
+    if(!actor||actor.parent!==null)return;
+    let wf;
+    try{wf=readWorkflow();}catch{return;}
+    if(wf.seven_stage_root_session_id!==actor.id||wf.analysis_engine!=='seven_v03'||
+      ['1','3'].includes(String(wf.task_mode))||['idle','finished'].includes(wf.step)||taskStopped({taskId:wf.task_id,root:actor.id}))return;
+    if(belongs(actor.id))return 'ENGINEERING_RESEARCH_ONLY 请通过检索子代理查原文。2.4 退回后用 research({}) 或指定公开词 webTerms，按 question.items 提问再 capture。没有匹配原文时按 status.researchNext 处理。工作中由总控或 Design 申请。禁止改用其他工具代查。';
+  });
   const resumeRefused=err=>/cannot be resumed|not-resumable|NOT_RESUMABLE/i.test(String(err?.message??'')+' '+String(err?.code??''));
   ctx.on('agent/pre-step',async(event,next)=>{
     // enter + [] 仍可被外层 skill-catalog 中间件补入消息，从而误开模型、工具和联网回合。
     // reject 只终止本次模型步，已验证的检索回执独立经 research.run 交还调用方。
     if(await research.preStep(event))return {kind:'reject'};
-    if (!plannerWakes.size) return next();
     const {agent,messages}=event;
     const id=agent.session.id;
+    const settled=new Set();
+    if(wakeNotices.size)for(const m of messages??[])if(wakeNotices.get(m.id)===id){
+      wakeNotices.delete(m.id);
+      settled.add(m.id);
+    }
+    const notice=m=>settled.has(m.id)||research.isSettlement(id,m.source);
     const launch=plannerWakes.get(id);
-    const wake=messages?.find(m=>m.source?.kind==='user'
+    const wake=plannerWakes.size&&messages?.find(m=>m.source?.kind==='user'
       ? !launch?.marker && plannerWakes.get(m.source.rpcId)?.id===id
       : launch?.marker && m.source?.kind==='agent-message' && m.source.senderSessionId===launch.root &&
         m.content?.some(part=>part.type==='text' && part.text===launch.marker));
-    if (!wake) return next();
-    const requestId=wake.source.kind==='user'?wake.source.rpcId:id;
-    const pending=plannerWakes.get(requestId);
-    plannerWakes.delete(requestId);
-    await pending.promise;
-    if (messages.length===1) return {kind:'reject'};
+    const internal=m=>notice(m)||m===wake||wake?.id&&m.id===wake.id;
+    if(wake){
+      const requestId=wake.source.kind==='user'?wake.source.rpcId:id;
+      const pending=plannerWakes.get(requestId);
+      plannerWakes.delete(requestId);
+      await pending.promise;
+      if(!pending.marker&&messages.every(internal))wakeTurns.set(id,{turn:event.turn,root:pending.root});
+    }else if(!messages?.some(notice))return next();
+    // next-step 上的结算不能截断主会话正在处理的工具结果。
+    if(messages.every(internal)&&!(settled.size&&event.step>1))return {kind:'reject'};
     const decision=await next();
     return decision.kind==='enter'
-      ? {...decision,messages:decision.messages.filter(m=>m.id!==wake.id)} : decision;
+      ? {...decision,messages:decision.messages.filter(m=>!internal(m))} : decision;
   });
   // 没有总控业务待办时，只建立可接收下级的会话，不把正在执行的下级任务交给总控。
   async function wakePlanner(s,replaceReason) {
@@ -3173,13 +3280,14 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     const words=(plan?.selected??[]).map(c=>c.title).filter(text).join(' ');
     const matches=[...allowed].filter(t=>words.includes(t)).sort((a,b)=>b.length-a.length);
     const suggestions=requested.filter(text).flatMap(t=>t.split(/[\s，、,]+/)).filter(t=>allowed.has(t));
-    return [...new Set([...suggestions,...matches,...(plan?.selectionOptimization?.webSearch?.terms??[]),'机械安全','尺寸公差']
+    return [...new Set([...suggestions,...(plan?.selectionOptimization?.webSearch?.terms??[]),...matches]
       .filter(t=>allowed.has(t)))].slice(0,12);
   }
 
   function auditTerms(s,p){
     const allowed=publicTerms(s.cardPlan);
     const words=[...(s.route?.parameters?.standardRequests??[]),
+      ...researchSuggestions(s.baseline,s.cardPlan).filter(t=>p.searchExamples?.includes(t)),
       ...(p.specialties??[]).flatMap(x=>[x.subject,...(x.terms??[])])];
     const topics=(p.selected??[]).map(c=>c.title).join(' ');
     const previous=p.previousFeedback?.standards??[];
@@ -3192,25 +3300,142 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     return [...new Set(words.filter(t=>allowed.has(t)))].slice(0,3);
   }
 
-  async function searchStandards(s,requested,batch=false) {
+  // 检索词只是提案。复用同一版同一范围的回执，不能拿 A 的批准去查 B。
+  function publicTermError(s){
+    const recommended=researchSuggestions(s.baseline,s.cardPlan);
+    const allowed=recommended.length?recommended:publicExamples(s.cardPlan).slice(0,8);
+    return Object.assign(Error('DESIGN_PUBLIC_TERMS_ONLY'),{allowed,
+      hint:'每批先选 1–3 个公开专业词，不传网址、客户信息或检索句。待真人确认方向再查。'+
+        (allowed.length?'可用候选词有 '+allowed.join('、'):'请从原需求或所选卡提取具体对象，勿默认查询通用题录。')});
+  }
+  function webTerms(s,requested){
+    const allowed=publicTerms(s.cardPlan);
+    if(requested!==undefined&&!(Array.isArray(requested)&&requested.length>0&&requested.length<=3&&
+      requested.every(t=>allowed.has(t))))throw publicTermError(s);
+    const proposal=s.cardPlan?.selectionOptimization?.webSearch;
+    const suggested=s.phase==='returned'||proposal?.data&&!proposal.data.webTerms?researchSuggestions(s.baseline,s.cardPlan):proposal?.terms;
+    const terms=[...new Set(requested??suggested?.filter(t=>allowed.has(t)))].slice(0,3);
+    check(terms.length,'MODEL_WEB_SCOPE_REQUIRED','按缺口用 webTerms 提出公开专业词，再由真人确认。');
+    return terms;
+  }
+
+  function researchStatus(s){
+    const webReceipt=webReceiptView(s.webReceipt);
+    if(!webReceipt||webReceipt.baselineVersion!==s.baselineVersion)return {};
+    if(s.phase!=='returned'||webReceipt.skipped||webReceipt.sources?.some(r=>r.retrieved))return {webReceipt};
+    return {webReceipt,researchNext:canRefocus(s,webReceipt)
+      ?'本批没有匹配原文。先核对主题，偏题用 research({}) 重新提议。方向正确可用 research({retry:true}) 重新确认后分词查证。仍无原文则请用户提供资料，不能交定位链接充数。'
+      :'本批没有匹配原文。换相关公开词或请用户提供原始资料，不要重复检索同一批或把链接当作证据。'};
+  }
+  function canRefocus(s,r=webReceiptView(s.webReceipt)){
+    return r?.baselineVersion===s.baselineVersion&&r?.finished&&!r.skipped&&!r.focused&&r.terms?.length>0&&
+      !r.sources?.some(x=>x.retrieved);
+  }
+  function proposeResearch(s,web=[],standards=[],retry=false){
+    const prior=[s.webReceipt,...(s.webHistory??[])].filter(r=>r?.baselineVersion===s.baselineVersion);
+    if(web.length){
+      const declined=new Set(prior.flatMap(r=>r.requestedTerms?.filter(t=>!r.terms.includes(t))??[]));
+      const same=ts=>ts?.length===web.length&&web.every(t=>ts.includes(t));
+      let match=prior.find(r=>same(r.requestedTerms)||same(r.terms));
+      web=web.filter(t=>!declined.has(t));
+      if(!match&&web.length)match=prior.find(r=>same(r.terms));
+      check(match||web.length,'RESEARCH_DECLINED','本版已跳过这些方向，请保留缺口，不再重复请求。');
+      if(retry){
+        check(canRefocus(s)&&web.length&&same(s.webReceipt.terms),'RESEARCH_RETRY_DENIED',
+          '仅可对当前零原文回执中已同意的主题重新确认后分词查证。请核对 status.researchNext。');
+      }else if(match){
+        s.webHistory=prior.filter(r=>r!==match);
+        s.webReceipt=match;
+        if(s.active)s.active.packet.webReceipt=match;
+        web=[];
+      }
+    }
+    if(!web.length&&!standards.length)return;
+    check(!s.question&&!s.pendingSupply&&!s.pendingClose,'EXPERT_QUESTION_UNAVAILABLE');
+    const topics=[...new Set([...web,...standards])];
+    const rows=topics.map((term,i)=>{
+      const online=web.includes(term),catalog=standards.includes(term);
+      return {key:'research'+i,question:'关于「'+term+'」，'+(online?'这次要查哪方面的公开资料？'+(catalog?'选择查询时也会核对标准题录。':''):'是否需要核对现行标准题录？')+
+        '跳过或自填说明时不查此项。',options:[...(online?researchFocus:['核对标准题录']),'不查此项']};
+    });
+    s.question={...question('research',rows),topics,web,standards,...(retry?{focused:true}:{}),priorPhase:s.phase,baselineVersion:s.baselineVersion};
+    s.phase='blocked';
+    save(s);
+    if(s.active)informRoot(s);
+    return {ok:true,phase:s.phase,stopped:true,message:'等待真人确认检索方向。请结束本回合，回执到达后再继续。'};
+  }
+
+  async function completeResearch(s,q,answers,messageId,exec){
+    check(s.baselineVersion===q.baselineVersion,'EXPERT_STEP_IDENTITY_MISMATCH');
+    const approved=q.topics.filter((t,i)=>answers[q.items[i].key]!=='不查此项');
+    const selection={messageId,baselineVersion:s.baselineVersion,directions:q.topics.map((term,i)=>({term,choice:answers[q.items[i].key]}))};
+    const run=async(requested,standards)=>{
+      const terms=requested.filter(t=>approved.includes(t));
+      if(!terms.length)return {terms,referenceOnly:true,skipped:true,status:'本批未选择查询',sources:[],finished:true};
+      let release;
+      try{
+        if(s.nestedWorkers&&!ctx.agents.get(s.workers.planner))release=await wakePlanner(s);
+        check(!taskStopped(s),'WORKER_STOPPED_BY_USER');
+        const focus=terms.map(t=>answers[q.items[q.topics.indexOf(t)].key]);
+        return await research.run(s,exec,terms,{standards,focus,focused:q.focused===true});
+      }finally{release?.();}
+    };
+    if(q.web.length){
+      s.webHistory=[s.webReceipt,...(s.webHistory??[])].filter(r=>r?.baselineVersion===s.baselineVersion).slice(0,3);
+      s.webReceipt={...await run(q.web,false),...selection,requestedTerms:q.web};
+      if(s.active)s.active.packet.webReceipt=s.webReceipt;
+    }
+    if(q.standards.length){
+      const receipt=await run(q.standards,true);
+      const a=s.active;
+      const declinedTerms=[...new Set([...declinedStandards(s),...q.standards.filter(t=>!approved.includes(t))])];
+      a.packet.standardDecision={...selection,requestedTerms:q.standards,terms:receipt.terms,declinedTerms,status:receipt.status,sessionId:receipt.sessionId};
+      const added=receipt.standards??receipt.terms.map(term=>({term,status:'检索失败',error:receipt.status,at:receipt.at,records:[],referenceOnly:true}));
+      a.standards=[...(a.standards??[]),...added];
+      a.packet.standardReceipts=a.standards;
+      for(const r of added)if(r.status==='检索失败')
+        (s.standardsUnavailable??=[]).push({term:r.term,error:String(r.error||''),at:r.at,...a.identity,role:a.role});
+      if(s.standardsUnavailable?.length>24)s.standardsUnavailable=s.standardsUnavailable.slice(-24);
+    }
+    // steer 可能排在已开始生成的审核稿之后。只有回执实际送到审核岗才能签发。
+    if(s.active?.identity.cardId==='dsh-design-audit'){
+      if(q.web.some(t=>approved.includes(t)))s.active.unreadWeb=true;
+      if(q.standards.some(t=>approved.includes(t)))s.active.unreadStandards=true;
+    }
+    s.phase=q.priorPhase;
+    delete s.question;
+    save(s);
+    if(s.active&&!taskStopped(s))await steerWorker(s,'已确认检索范围，请用 read({research:true}) 获取本步回执。未查项保留缺口，勿重复请求。回执仅供定位，不能替代核验。');
+  }
+
+  function deliverResearch(a,response){
+    if(response.webReceipt&&!response.webReceipt.alreadyRead)delete a.unreadWeb;
+    if(response.standardReceipts||response.standards)delete a.unreadStandards;
+    const webReceipt=webReceiptView(response.webReceipt);
+    return webReceipt===response.webReceipt?response:{...response,webReceipt};
+  }
+
+  // 未选择的词没有题录回执。按基线累计，兼容只保存上次请求与实际检索词的旧档。
+  function declinedStandards(s){
+    const last=s.active.packet.standardDecision;
+    if(!last||last.baselineVersion!==s.baselineVersion)return [];
+    return last.declinedTerms??(last.requestedTerms??[]).filter(t=>!last.terms?.includes(t));
+  }
+
+  function searchStandards(s,requested,batch=false) {
     const a=s.active;
     check(s.fourRoles&&a.role==='design'&&a.identity.cardId==='dsh-design-audit','DESIGN_REVIEW_ONLY');
     const allowed=publicTerms(s.cardPlan);
     const cache=a.standards??[];
     const terms=Array.isArray(requested)?[...new Set(requested.map(t=>typeof t==='string'?t.trim():t))]:[];
-    const fresh=terms.filter(t=>allowed.has(t)&&!cache.some(r=>r.term===t)).slice(0,Math.max(0,3-cache.length));
-    const skipped=terms.filter(t=>!fresh.includes(t)&&!cache.some(r=>r.term===t)).length;
-    check(terms.length>0&&(!skipped||batch&&(fresh.length||cache.length)),'DESIGN_PUBLIC_TERMS_ONLY',
-      '仅限三个公开专业词。复用已有回执，补查请从 searchExamples 或 specialties 选词。');
-    const added=await Promise.all(fresh.map(lookup));
-    a.standards=cache.concat(added);
-    if(s.flowVersion===3)a.packet.standardReceipts=a.standards;
-    for(const r of added)if(r.status==='检索失败'){
-      (s.standardsUnavailable??=[]).push({term:r.term,error:String(r.error||''),at:r.at,
-        ...a.identity,role:a.role});
-    }
-    if(s.standardsUnavailable?.length>24)s.standardsUnavailable=s.standardsUnavailable.slice(-24);
-    return {standards:a.standards,...(skipped?{skippedStandards:skipped}:{}),
+    const known=new Set([...cache.map(r=>r.term),...declinedStandards(s)]);
+    // 限制每批新词数。已查或已拒的同词不再发起确认，也不占新批次额度。
+    const valid=terms.filter(t=>allowed.has(t));
+    const pending=valid.filter(t=>!known.has(t));
+    const fresh=pending.slice(0,3);
+    const skipped=terms.length-valid.length+pending.length-fresh.length;
+    if(!valid.length||skipped&&!batch)throw publicTermError(s);
+    return {fresh,standards:cache,...(skipped?{skippedStandards:skipped}:{}),
       notice:'只供定位，不能作验收依据。未命中或失败须留痕，缺证时 return 并列 gaps，不要重复查询。'};
   }
 
@@ -3318,7 +3543,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     //         3) 审核意见若要求引用某卡，须先核对 selected 成员资格，不在则只能二选一给出（补卡或删卡号），不得两轮各说一套。
     if(identity.cardId==='dsh-design-audit'){
       // 上一轮意见来源：优先 lastAuditReturn（审核归档时保留的原文快照，跨重排不丢），其次 designFeedback。
-      const priorSource=s.lastAuditReturn?.parameters??packet.previousFeedback??s.designFeedback;
+      const priorSource=scopedFeedback(s,s.lastAuditReturn?.parameters??packet.previousFeedback??s.designFeedback);
+      if(trustedDepthDecision(s))packet.scopeRule='depthDecision.scope 已由真人确认暂不验收，仍为未核，不能作为达标或安全放行依据。不要重复要求降深度。只核对范围内的设计、实际依赖和新缺口，仍引用已撤销值须退回，指出实际位置。';
       const priorGaps=priorSource?.gaps??[];
       const ledger=s.gapLedger??[];
       if(priorGaps.length||ledger.length){
@@ -3328,18 +3554,21 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           ...(ledger.length?{ledger}:{}),
           rule:'逐条核对 priorReview.priorGaps：已在上轮/前轮明确处理或由本次计划落实的，写进 gapLedger.closed；仍存在的写明具体题号与字段。'+
             '不得对同一字段在同一状态下给出与上轮相反结论；如需引用不在 selected 的卡，必须同时给出可执行的补卡或删卡号二选一方案，不得只提"补卡"而计划通道做不到。'+
-            '本题包已提供完整接口题契约（interfaces 含 problem/outputs/dependencies，interfaceOnly=true 表示保留题未要求重审）与 selectedAll 完整已选卡清单：不得把"未在本次变更范围"误判为"依赖缺失/卡不在 selected"。'};
+            'selectedAll 为完整选卡，interfaces 中仅列 id 的题不在本次复核范围内，不得判为空题。'};
       }
     }
     if(s.flowVersion===3&&equal(prior?.identity,identity)){
       for(const k of ['cardReads','searchTerms','standards','standardRequests'])if(prior[k])s.active[k]=prior[k];
+      if(prior.packet?.standardDecision)packet.standardDecision=prior.packet.standardDecision;
     }
-    if(s.flowVersion===3&&['route','dsh-design-audit'].includes(identity.cardId)&&s.cardPlan?.selectionOptimization?.webSearch){
+    if(s.flowVersion===3&&['route','dsh-design-audit'].includes(identity.cardId)){
       if(s.webReceipt?.baselineVersion===s.baselineVersion)packet.webReceipt=s.webReceipt;
-      else if(identity.cardId==='dsh-design-audit')packet.webSearch=s.cardPlan.selectionOptimization.webSearch;
+      else if(identity.cardId==='dsh-design-audit')packet.webSearch=s.cardPlan?.selectionOptimization?.webSearch;
     }
     if(s.flowVersion===3&&identity.cardId==='dsh-design-audit'){
       if(s.reauditReason&&!s.active.standards?.length)s.active.standards=packet.previousFeedback?.standards??[];
+      if(packet.previousFeedback?.standardDecision?.baselineVersion===s.baselineVersion)
+        packet.standardDecision??=packet.previousFeedback.standardDecision;
       // 专家卡包缺失时 publicTerms/catalog 会抛 CARD_INDEX_NOT_FOUND：派工审核不应因此整步失败，
       // 仅无法自动建议标准检索词（仍可正常提交审核结论）。
       let suggested=[];
@@ -3348,16 +3577,20 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       if((packet.mustSearch||packet.previousFeedback?.missingSpecialty||s.route?.parameters?.standardRequests?.length)&&!s.active.standards?.length){
         const priorHits=(packet.previousFeedback?.standards??[]).filter(r=>r.status==='题录待核'&&r.records?.length&&suggested.includes(r.term));
         if(priorHits.length)s.active.standards=priorHits;
-        if(suggested.length)await searchStandards(s,suggested,true);
+        if(!priorHits.length&&suggested.length)packet.proposedStandards=suggested;
       }
       packet.standardReceipts=s.active.standards??[];
     }
     if(s.flowVersion===3&&identity.cardId==='route'&&s.cardPlan){
-      if(s.routeRequest?.target)packet.request={...s.routeRequest,reviewIds:reviewedRepairIds(s.cards,s.routeRequest,s.results),...contextReview(s.cards)};
+      if(s.routeRequest?.target){
+        const reviewIds=reviewedRepairIds(s.cards,s.routeRequest,s.results);
+        packet.request={...s.routeRequest,reviewIds,...contextReview(s.cards),
+          ...(reviewIds.some(id=>s.results[id])?{sourceRepair:'可局部修订 reviewIds 中审核点名的来源。只改实际错误的输入、公式或引用，已签数值不能在下游用文字覆盖。提交后按真实依赖失效并重签。'}:{})};
+      }
       const sameStep=equal(prior?.identity,identity);
       const preview=sameStep&&!routeParameters?currentPreview(prior):null;
       const carry=preview?.valid===true;
-      const seed=routeParameters??(carry?preview.data.parameters:sameStep?prior.routeDraft?.data?.parameters:null)??routeSeed(s);
+      const seed=routeParameters??(carry?preview.data.parameters:sameStep?prior.routeDraft?.data?.parameters:null)??routeSeed(s)??s.scopeRepairDraft;
       if(carry){
         packet.draftKept={source:'validated-preview',changes:routeChanges(prior.routeDraft?.data.parameters,seed),
           note:'仅接替同一步预检通过的编排字段，旧许可作废。未完成的输出和签核不继承，补交当前证据后重新校验。'};
@@ -3375,6 +3608,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           rule:'原确认工况未变，仅复用未签核草稿和同版原卡回执。重审适用、排除、交付范围和 priorGaps。新卡、换版及新要求须补核，不能沿用旧审核。需要完整原文用 read_cards。'};
       }else if(packet.cardReads&&!s.active.cardReads)s.active.cardReads={...packet.cardReads};
       offerRouteDraft(s,seed);
+      delete s.scopeRepairDraft;
     }
     if(s.flowVersion===3&&identity.cardId==='route'&&s.cardPlan?.expanded){
       const refs=(packet.request?.designFeedback?.gaps??[]).join(' ').match(/[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)+/g)??[];
@@ -3974,15 +4208,17 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       //   另：审核填写的 gapLedger（已闭合清单）也并入台账，供下一轮核对。
       const ledger=Array.isArray(s.gapLedger)?s.gapLedger:[];
       const closedAt={at:Date.now(),version:s.baselineVersion,audit:identity.stepId,verdict:parameters.verdict};
-      const prior=s.designFeedback?.gaps??[],current=parameters.gaps??[];
+      const prior=scopedFeedback(s,s.designFeedback)?.gaps??[],current=parameters.gaps??[];
       const closed=parameters.verdict==='pass'?prior:parameters.gapLedger?.closed??[];
       const policy=parameters.evidencePolicy,waived=new Set(parameters.evidenceGaps??[]);
       if(policy?.choice==='relax')for(const g of prior){
         if(!acceptanceGap(g)&&!externalGap(g)&&!designDefect(g)&&policy.scope.some(key=>g.includes(key)))waived.add(g);
       }
       for(const row of ledger)if(row.status==='open'){row.status='superseded';row.supersededAt=Date.now();}
+      const pending=new Set(trustedDepthDecision(s)?.scope??[]);
+      for(const g of pending)if(!current.includes(g))ledger.push({gap:g,status:'deferred',verified:false,...gapDetails(g),...closedAt});
       for(const g of new Set(closed)){
-        if(waived.has(g)||current.includes(g))continue;
+        if(waived.has(g)||current.includes(g)||pending.has(g))continue;
         ledger.push({gap:g,status:'closed',...gapDetails(g),...closedAt});
       }
       for(const g of waived)if(!current.includes(g))ledger.push({gap:g,status:'waived',verified:false,
@@ -4061,6 +4297,25 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       '指定原文未提到任务对象「'+names.join('、')+'」。请核对 messages，选择对应的 requirementMessageId。');
     return {id:req.id,text:req.text};
   }
+  function simultaneousLoad(inputs){
+    const duty=inputs?.scopeDuty;
+    return !!duty?.source?.messageId&&duty.options?.includes('需要同时运送人员和货物')&&
+      ['需要同时运送人员和货物','两种方式都需要','既要分次运送，也要同时运送人员和货物'].includes(duty.value);
+  }
+  function transportGaps(inputs,problems,checks){
+    if(!simultaneousLoad(inputs))return [];
+    const rows=[];
+    for(const p of problems)for(const field of ['problem','method','checks']){
+      const content=field==='checks'&&Array.isArray(p?.checks)?p.checks.map(c=>c?.criterion).join('。'):p?.[field];
+      if(content)rows.push({problemId:p.id,field,content,missingPath:'parameters.problems[id='+p.id+'].'+field});
+    }
+    if(Array.isArray(checks))checks.forEach((c,i)=>rows.push({field:'modelChecks',content:c?.criterion,missingPath:'parameters.modelChecks['+i+']'}));
+    const excludes=/(?:不同时|禁止同时|不能同时|不允许同时)(?:装载|运送|运输|承载|载运)|(?:仅限|只允许|仅按|仅支持)分次(?:运|装)|人货不得同载/;
+    const combined=rows.some(r=>!excludes.test(r.content)&&/(?:同时|混合|一同)(?:装载|运送|运输|承载|载运)|人货同载|客货混载|人货叠加/.test(r.content));
+    const hint='已确认 scopeDuty 包含人货同时运送。按 scopeLoad 区分货物限值与总载荷，补核组合载荷、布置和接口，保留适用的分次工况。';
+    return rows.filter(r=>excludes.test(r.content)||!combined&&/分次(?:运送|运输|转运|装载)/.test(r.content))
+      .map(({content,field,...r})=>({...r,fields:[field],hint,error:'PROJECT_SCOPE_CONFLICT'}));
+  }
   function checkBaselineSubject(s,summary){
     const task=currentWorkflow(s.taskId).task;
     const names=subjectNames(task);
@@ -4075,12 +4330,24 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       '审批时请退回修订。原文选错时，主对话用 revise({requirementMessageId}) 更正。');
   }
 
-  const scopeKeys=['scopePurpose','scopeMotion','scopeSite','scopeLoad','scopeAccuracy','scopeConstraints','scopeDelivery','scopeInterface','scopeInterfaceData','scopeDuty','scopeHold','scopeWear','scopeContact','scopeObject','scopeFeed','scopeThermal','scopeSignal','scopeSubsystem'];
+  const missionKeys=['scopeWeather','scopeIcing','scopeRange','scopeReserve'];
+  const scopeKeys=['scopePurpose','scopeMotion','scopeSite','scopeLoad','scopeAccuracy','scopeConstraints','scopeDelivery','scopeInterface','scopeInterfaceData','scopeDuty','scopeHold','scopeWear','scopeContact','scopeObject','scopeFeed','scopeThermal','scopeSignal','scopeSubsystem',...missionKeys];
+  function missingScope(s){
+    if(s.flowVersion!==3||!s.scopeFirst||!s.modelScope||s.phase!=='returned'||!s.evidenceUnavailable||
+       !s.startupApproval||s.question||s.pendingRoute||s.active||s.pendingClose||s.pendingSupply||s.codingJob||
+       s.baseline.frozen?.depthDecision||s.designAudit?.parameters?.verdict!=='return'||
+       !s.route?.receipt?.result?.sha256||s.designAudit.parameters.route!==s.route.receipt.result.sha256||
+       Object.keys(s.results).length||Object.keys(s.mathResults??{}).length||activeParallelTasks(s.parallel).length)return;
+    const {questions}=scopeDetails({...s.baseline,expandCards:s.expandCards,modelScope:s.modelScope});
+    if(questions.length)return {missingScope:questions.map(q=>q.key),
+      scopeRepair:'若退回涉及这些未登记的工况，用 revise({missingScope:true}) 补问并重新批准基线。原问答未入档时须真人重新确认。旧路线仅作草稿，按新工况重新选卡和审核。'};
+  }
   function interfaceEvidence(s){
     const {inputs,requirement}=s.baseline??{};
     if(!s.modelScope||!s.scopeFirst||!retainedInterface(requirement?.text,inputs))return;
     const data=inputs?.scopeInterfaceData;
-    const supplied=s.evidencePolicy?.choice==='supplement'&&s.evidencePolicy.sources?.length&&s.evidencePolicy.route===s.route?.receipt?.result?.sha256;
+    const policy=s.evidencePolicy;
+    const supplied=policy?.choice==='supplement'&&!policy.pending&&!policy.reused&&policy.sources?.length&&policy.route===s.route?.receipt?.result?.sha256;
     const state=supplied?'submitted':!data?.source?.messageId?'unknown':/暂无|待测/.test(data.value)?'missing':'available';
     return {key:'scopeInterface',state,messageId:data?.source?.messageId,verified:false,
       rule:'只登记一次沿用对象、原图或实测记录出处与待核字段。资料可得或已提交均须核对，包络初值不能验收。缺原始资料由主对话接收，禁止反复派调查题或用题录放宽代替实测。'};
@@ -4165,6 +4432,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
   //     · 在任务包 request 中明确告知继承的 Design 审核结论，总控只补排缺口并保留已通过的设计。
   async function startRoute(s) {
     check(s.startupApproval && s.baseline.frozen,'PROJECT_BASELINE_NOT_APPROVED');
+    if(s.routeRequest?.sourceIssues)s.routeRequest.sourceIssues=repairIssues(s,s.routeRequest.sourceIssues);
     const round=s.pendingRoute;
     delete s.executionPlan;
     // 【2026-12-24 · OBS-007b 配套】Design 已 pass 时，早先退回留下的 designFeedback/auditReturns 已过时：
@@ -4250,6 +4518,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       ...(s.modelScope && s.scopeFirst ? {modelHelp,previousModel:s.route?.parameters?.model,selectionCriteria}:{}),
       problem:'总控一次提交选卡、组合、依赖及执行顺序，Design 审核通过后插件按原计划在 2.5 核定，不重复派题。'+(s.fourRoles?'Design 审核后才开始。Math 计算全部数值，Coding 按上步结果生成初版，Systems 终审。按 request 修正遗漏。':'只安排需要的角色。'),
       baseline:s.baseline.frozen,confirmedInputs:s.baseline.inputs,request:s.routeRequest,
+      ...(simultaneousLoad(s.baseline.inputs)?{combinedLoad:'已确认包括人员和货物同时运送。按已答载荷口径核对组合工况，不能只排分次运输。'}:{}),
       // 【2026-12-28 · BUG-12】把各已选卡的输入来源指南原文下发给 2.1，便于按卡登记设计初值。
       ...(plan?.inputGuide ? {cardInputGuide:Object.fromEntries(Object.entries(plan.inputGuide).map(([id,g])=>[id,g.inputs??'']))} : {}),
       // 【2026-12-20 · BUG-001 修复】任务说明补齐了现场反复撞墙的三条规则：
@@ -4388,17 +4657,17 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       d.inputs===sha(JSON.stringify(s.baseline.inputs))&&d.requirement===sha(JSON.stringify(s.baseline.requirement));
   }
 
-  function routeSeed(s){
+  function routeSeed(s,repairScope=false){
     const request=s.routeRequest,route=s.route;
-    const depthOnly=scopeDraft(s);
-    if(!(request?.target||request?.designFeedback||depthOnly)||request.changedInputs&&!depthOnly||request.changedCards||
+    const depthOnly=repairScope||scopeDraft(s);
+    if(!(request?.target||request?.designFeedback||depthOnly)||request?.changedInputs&&!depthOnly||request?.changedCards||
       route?.identity?.taskId!==s.taskId||route.identity.cardId!=='route'||s.simulationOnly)return;
     const p=route.parameters;
     if(!Array.isArray(p?.problems)||!p.problems.length)return;
     const problems=p.problems.filter(c=>c.id!=='dsh-cad-handoff').map(c=>{
       const {expertCard,model,source,...row}=c;
       const prior=p.selected?.find(r=>r.id===row.id);
-      if(prior?.review&&prior.sha256===expertCard?.sha256&&
+      if(!repairScope&&prior?.review&&prior.sha256===expertCard?.sha256&&
         (!depthOnly||cardReadState({cardReads:p.cardReads},row.id)==='仅回执'))row.cardReview=prior.review;
       return row;
     });
@@ -4480,7 +4749,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     const saved=previewState(active);
     if(saved?.id)return saved;
   }
-  function resolveRoute(active,raw,selection,inspect=false) {
+  function resolveRoute(active,raw,selection,inspect=false,previewErrors) {
     const data=routePayload(raw);
     const replace=data.parameters?.replaceModelChecks;
     if(replace)delete data.parameters.replaceModelChecks;
@@ -4524,7 +4793,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           check(!rows.some(r=>r?.addDependencies||r?.removeDependencies),'ROUTE_PATCH_INVALID','增删引用需使用当前 previewId 或 draftId。');
           p.problems=rows.map(normalizeDependencyInputs);
         }
-        if(p)applyRequirementPatch(p,patchRows,selection);
+        if(p)applyRequirementPatch(p,patchRows,selection,previewErrors);
         return data;
       }
       data.draftId=draft.id;
@@ -4548,6 +4817,11 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     check(inspect||draft!==active.routeDraft||Object.keys(parameters).some(k=>k!=='revisionNote')||['basis','checks','calculations','unresolved'].some(k=>Object.hasOwn(rest,k)),
       'ROUTE_PATCH_INVALID','草稿没有可应用的改动，请在 parameters.problems 提交变化的题，或补齐证据。');
     const old=draft.data.parameters;
+    const latest=draft===active.routeDraft&&!inspect&&currentPreview(active);
+    const parts=latest?.data?.parameters?.modelParts;
+    if(Array.isArray(parts)&&parts.length&&!Object.hasOwn(parameters,'modelParts')&&!isDeepStrictEqual(parts,old.modelParts))
+      throw Object.assign(Error('ROUTE_PATCH_INVALID'),{retryFrom:{previewId:latest.id},
+        hint:'沿用旧草稿会丢失最近预检的 '+parts.length+' 个部件。请只用 previewId 续改，若有意替换则显式提交整张 modelParts。'});
     const merged={...old,...parameters};
     if(!replace&&Array.isArray(old.modelChecks)&&Object.hasOwn(parameters,'modelChecks'))
       merged.modelChecks=patchModelChecks(old.modelChecks,parameters.modelChecks);
@@ -4575,7 +4849,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       merged.problems=[...byId.values()];
     }
     if(Array.isArray(merged.problems))merged.problems=merged.problems.map(normalizeDependencyInputs);
-    applyRequirementPatch(merged,patchRows,selection);
+    applyRequirementPatch(merged,patchRows,selection,previewErrors);
     const result={...draft.data,...rest,parameters:merged};
     check(JSON.stringify(result).length<350_000,'EXPERT_DATA_JSON_INVALID');
     return result;
@@ -4796,6 +5070,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         err.errors.push(...e.errors);
       }
     }
+    for(const {error,hint,...details} of transportGaps(s.baseline.inputs,rows,p?.modelChecks))addError(error,hint,details);
     for(const {error,hint,...details} of routeConsistencyGaps(rows,{checks:p?.modelChecks},s.baseline?.depthDecision))addError(error,hint,details);
     for(const {error,hint,...details} of dispatchGaps(s,rows,lookupChecks)){
       if(err.errors?.some(e=>e.missingPath===details.missingPath&&e.error.startsWith(details.code)))continue;
@@ -4883,6 +5158,13 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
 
   function assessmentSupport(s,issues,data,preview){
     if(preview)throw Object.assign(Error('PROJECT_ASSESSMENT_BLOCKED'),{hint:issues.map(i=>i.reason).join('；'),rejections:issues});
+    if(issues.every(i=>i.arithmeticCorrection)&&!s.active.arithmeticRetry&&!s.active.bindingRetry&&
+      (s.rounds.used<3||(s.formatRefunded??0)<FREE_FORMAT_RETRIES)){
+      s.active.arithmeticRetry=true;
+      throw Object.assign(Error('PROJECT_ARITHMETIC_MISMATCH'),{rejections:issues,
+        fields:[...new Set(issues.map(i=>i.checkId==='calculations'?'calculations':'checks'))],
+        hint:issues.map(i=>i.reason).join('；')+'。仅更正本稿代入式。若输出有误，完整重算后再交。'});
+    }
     // 一次本题补交。改动后重新执行绑定、比较、证据和归档验证。
     if(issues.every(i=>i.checkCorrection))throw Object.assign(Error('EXPERT_CARD_CHECK_FAILED'),{
       hint:issues.map(i=>i.reason).join('；')+' 使用 passed:false,status:"unverified" 并写明待核依据。'});
@@ -4922,8 +5204,11 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         data.parameters.verdict='return';
         data.parameters.gaps=[...new Set([...data.parameters.gaps,...missingContext.map(g=>g.hint)])];
       }
-      const softened=softenDesignEvidence(s,data.parameters);
-      const {verdict,findings,gaps,missingSpecialty,alternative}=softened??data.parameters??{};
+      const scoped=scopedFeedback(s,data.parameters,true);
+      if(scoped!==data.parameters)check(scoped.verdict==='return'&&scoped.gaps.length,
+        'DESIGN_SCOPE_REVIEW_REQUIRED','这些项目已签为暂不验收，保留未核说明。独立复核范围内各题、方法、依赖与校核，确认无误才提交 pass。新冲突须列实际字段和依据。');
+      const softened=softenDesignEvidence(s,scoped);
+      const {verdict,findings,gaps,missingSpecialty,alternative}=softened??scoped??{};
       const standards=s.active.standards??
         (s.flowVersion!==3&&s.active.packet.mustSearch?s.active.packet.previousFeedback?.standards?.filter(r=>r.status!=='检索失败'):null)??[];
       const notes=selectionCriteria.map(k=>findings?.[k]);
@@ -4933,6 +5218,17 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         'DESIGN_AUDIT_REQUIRED','逐项提交五项 findings、missingSpecialty 布尔值和 gaps 数组。有缺口用 return 并列出需补的卡、部件或依据。');
       check(notes.some(n=>s.cards.some(c=>c.id!=='dsh-cad-handoff'&&n.split(/[^A-Za-z0-9_-]+/).includes(c.id))),
         'DESIGN_AUDIT_REFERENCE_REQUIRED','findings 至少引用一个实际题号。');
+      if(s.flowVersion===3){
+        check(!data.parameters.route||data.parameters.route===s.route.receipt.result.sha256,
+          'DESIGN_REVIEW_STALE','本稿对应旧路线，请核对当前修订及签发状态后在本步复核。');
+        if(verdict==='return'&&!missingContext.length){
+          const conflicts=reviewConflicts(s,gaps.filter(g=>!externalGap(g)&&!acceptanceGap(g)));
+          const pending=executionGaps(s,gaps.filter(g=>!externalGap(g)));
+          if(pending.length)conflicts.push('第 '+gaps.flatMap((g,i)=>pending.includes(g)?[i+1]:[]).join('、')+
+            ' 项要求未执行题的结果。请一次改齐，核对输入来源、方法和验收条件；保留实际外部缺证和设计缺陷。执行记录待 3.x 核验，不能据此提前判定达标。');
+          check(!conflicts.length,'DESIGN_REVIEW_CONFLICT',conflicts.join(' '));
+        }
+      }
       if(verdict==='pass'){
         checkDispatchInputs(s,s.cards,s.route.parameters.lookupChecks);
         checkRouteConsistency(s,s.cards,s.route.parameters.model);
@@ -4943,7 +5239,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       const failedHere=currentFailures(s)??[];
       const standardSearchDead=missing&&!standards.some(r=>r.status!=='检索失败')&&failedHere.length>0;
       if(missing){
-        check(standards.length>0 || standardSearchDead,'DESIGN_STANDARD_SEARCH_REQUIRED',
+        check(standards.length>0 || standardSearchDead || s.active.packet.standardDecision?.messageId,'DESIGN_STANDARD_SEARCH_REQUIRED',
           '请用 prepare 或 search_standards 查询任务包中的公开专业词。');
         if(verdict==='pass')check(text(alternative)&&alternative.length>=12&&
           s.cards.some(c=>c.id!=='dsh-cad-handoff'&&alternative.split(/[^A-Za-z0-9_-]+/).includes(c.id)),
@@ -4954,6 +5250,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       const closed=Array.isArray(reported)?priorGaps.filter(g=>!gaps.includes(g)&&reported.some(x=>g===(x?.gap??x))):[];
       const recalculations=verdict==='pass'?checkRecalculations(s,data.parameters?.recalculations):[];
       data.parameters={verdict,findings,gaps,missingSpecialty:missing,standards,selected:s.chosenCards.map(c=>c.id),
+        ...(scoped!==data.parameters?{deferredEvidence:scoped.deferredEvidence}:{}),
+        ...(s.active.packet.standardDecision?{standardDecision:s.active.packet.standardDecision}:{}),
         ...(recalculations.length?{recalculations}:{}),
         ...(closed.length?{gapLedger:{closed}}:{}),
         ...(softened?{evidenceGaps:softened.evidenceGaps}:{}),
@@ -5136,7 +5434,9 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           'PROJECT_DELIVERY_CONFIRMATION_REQUIRED','不可自报排除建模。按用户要求保留建模交接，纯仿真等交付须先确认 scopeDelivery。');
       }
       if(s.scopeFirst && !cadExclusion)
-        check(problems.some(p=>p.outputs.some(f=>f.unit==='mm')),'PROJECT_DIMENSION_OUTPUT_REQUIRED','请添加尺寸设计题，按具体字段输出 mm 数值供 CAD 交接。');
+        check(problems.some(p=>p.outputs.some(f=>f.unit==='mm')),'PROJECT_DIMENSION_OUTPUT_REQUIRED','添加尺寸设计题，outputs 声明字段名和 mm，求解时再计算。Math 须接入量化依赖或有依据的独立数值初值，写明推导和复核。文字工况不能代替数值，无需真人给设计尺寸。同步核对 modelParts 和 modelChecks。');
+      const scopeErrors=transportGaps(s.baseline.inputs,problems,checks);
+      if(scopeErrors.length)throw Object.assign(Error(scopeErrors[0].error),{...scopeErrors[0],errors:scopeErrors});
       // ══ 【2026-12-24 · OBS-007b 修复】补算重排保留已通过的 Design 审核结论 ═══════════════════
       //   旧逻辑：进入 route（无论首次还是任何重排）都会在结束后把 designAudit 清掉或让流程重跑 Design。
       //   新逻辑（保持兼容）：
@@ -5224,20 +5524,23 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       checkRouteConsistency(s,plan,model);
       const coverage=syncRequirementCoverage(s.cardPlan?.selectionOptimization,plan,model);
       const requirementLinks=coverage?.requirements?.map(({id,matchedIds})=>({id,matchedIds}));
-      const keepDesignAudit=!!auditPassedBefore && !auditWasForReplan && (s.flowVersion===3 ?
-        JSON.stringify(priorProblems)===JSON.stringify(plan) &&
-        isDeepStrictEqual(s.route.parameters.model,model) &&
+      const targets=s.flowVersion===3&&s.routeRequest?.target
+        ? s.routeRequest.targets??[s.routeRequest.target] : undefined;
+      const revision=revisionScope(s.cards,plan,targets,reviewedRepairIds(s.cards,s.routeRequest,s.results));
+      const sameReview=!!priorProblems&&!revision.changed.length&&!revision.removed.length&&
+        isDeepStrictEqual(s.route.parameters.model??null,model??null) &&
         (!s.route.parameters.requirements||isDeepStrictEqual(s.route.parameters.requirements,requirementLinks)) &&
         JSON.stringify(s.route.parameters.lookupChecks??[])===JSON.stringify(lookupChecks) &&
         JSON.stringify(previousCards)===JSON.stringify(chosen) &&
         JSON.stringify(s.route.parameters.candidateReviews??[])===JSON.stringify(data.parameters.candidateReviews??[]) &&
         JSON.stringify(s.active.standardRequests??[])===JSON.stringify(s.route.parameters.standardRequests??[]) &&
         JSON.stringify(s.route.parameters.specialtyReviews)===JSON.stringify(data.parameters.specialtyReviews) &&
-        s.route.parameters.noMatchReason===data.parameters.noMatchReason : sameProblems);
+        s.route.parameters.noMatchReason===data.parameters.noMatchReason;
+      const keepDesignAudit=!!auditPassedBefore&&!auditWasForReplan&&(s.flowVersion===3?
+        sameReview&&JSON.stringify(priorProblems)===JSON.stringify(plan):sameProblems);
       if(auditPassedBefore && !keepDesignAudit)delete s.designAudit;
-        const targets=s.flowVersion===3&&s.routeRequest?.target
-        ? s.routeRequest.targets??[s.routeRequest.target] : undefined;
-      const revision=revisionScope(s.cards,plan,targets,reviewedRepairIds(s.cards,s.routeRequest,s.results));
+      const defects=repairGaps(s,plan,revision);
+      if(defects.length)throw Object.assign(Error(defects[0].error),{...defects[0],errors:defects});
       // 旧稿已因缺证被退回时，未补齐同一来源不得签回给原计算岗。
       const unverified=s.routeRequest?.sourceIssues?.filter(i=>i.status==='unverified');
       if(unverified?.length){
@@ -5250,6 +5553,14 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           errors:gaps.map(g=>({...g,error:'PROJECT_CONTEXT_REQUIRED',problemId:g.field.split('.')[0],
             fields:['outputs'],hint:g.field+' 缺证或不符 '+g.keys.join('、')+'，使用方 '+g.target+'.'+g.checkId}))});
       }
+      // A missing specialty can be resolved by an independent alternative
+      // against a new lookup receipt, without changing the mechanical plan.
+      const feedback=s.routeRequest?.designFeedback;
+      const evidenceReview=feedback?.missingSpecialty&&feedback.standards?.some(r=>r.records?.length);
+      const priorDecision=s.routeRequest?.priorEvidenceDecision;
+      if(s.flowVersion===3&&auditWasForReplan&&(priorDecision?.reused||!priorDecision&&!evidenceReview))
+        check(!sameReview,'PROJECT_REPAIR_UNCHANGED',
+          '本版与退回稿的题目、模型、选卡和核验依据相同。只提交未闭合项的实际修改。原方案补证请由主会话提交新依据复核。');
       for(const issue of s.routeRequest?.sourceIssues??[]){
         if(!issue.repeated)continue;
         const id=issue.target;
@@ -5263,6 +5574,11 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         check(changed||contextFixed||after?.dependencies.some(d=>revision.affected.includes(d.cardId)),
           'PROJECT_REPAIR_UNCHANGED: '+id,
           '同一输入和判据再次被拦截。请核对 '+id+' 的实际来源、计算方法或可调设计输入，不能只改检查文字或重发原题。');
+      }
+      if(s.routeRequest?.sourceIssues?.length&&revision.affected.some(id=>s.results[id])){
+        const rows=reviewEvidence(s,{...s.routeRequest,changed:revision.affected}).signedResults??{};
+        for(const id of revision.affected)if(s.results[id]&&rows[id])
+          (s.repairEvidence??={})[id]={...rows[id],withdrawn:true};
       }
       applyRevision(s,plan,revision);
       if(coverage)s.cardPlan={...s.cardPlan,selectionOptimization:coverage};
@@ -5557,7 +5873,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       ...(!record?{hint:hintText}:errors.length?{receiptInvalid:true,errors,hint:hintText}:{receiptId:record.id})};
   }
 
-  async function capture(s,agent,messageId,directAnswers,usage) {
+  async function capture(s,exec,messageId,directAnswers,usage) {
+    const agent=exec.agent;
     const q=s.question;
     check(q,'EXPERT_NO_ACTIVE_QUESTION');
     const hasDirectAnswers=Array.isArray(directAnswers)&&directAnswers.length>0;
@@ -5585,6 +5902,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     }
     check(q.items.every(item=>Object.hasOwn(answers,item.key) && text(answers[item.key])),
       'EXPERT_ANSWER_INCOMPLETE','请核对当前待答项 '+q.items.map(i=>i.key).join('、')+' 的题号、题面和原选项，或按原题重问后直接 capture。');
+    if(q.kind==='research')return completeResearch(s,q,answers,messageId,exec);
     if(s.stepLimit){
       delete s.stepLimit;
       if(s.rounds&&s.active&&equal(s.rounds.identity,s.active.identity))s.rounds.used=0;
@@ -5597,6 +5915,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       check(['批准','退回'].includes(answers.depth),'PROJECT_STARTUP_VERDICT_REQUIRED');
       s.evidencePolicy={...s.evidencePolicy,decision:answers.depth,messageId,pending:false,humanConfirmed:true};
       if(answers.depth==='退回'){s.phase='returned';save(s);return;}
+      const priorScope=trustedDepthDecision(s)?.scope??[];
       invalidate(s,s.cards.map(c=>c.id),{kind:'inputRevision',fields:['depth']});
       s.baseline.depth=s.evidencePolicy.depth;
       s.baseline.correction={messageId,text:s.baseline.depth,value:s.baseline.depth,unit:'text'};
@@ -5605,7 +5924,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       const depthDraft=frozen&&s.route?.identity?.taskId===s.taskId&&s.designAudit.parameters.route===s.route.receipt.result.sha256&&
         isDeepStrictEqual(frozen.inputs,s.baseline.inputs)&&isDeepStrictEqual(frozen.requirement,s.baseline.requirement)
         ?{route:s.designAudit.parameters.route,inputs:sha(JSON.stringify(frozen.inputs)),requirement:sha(JSON.stringify(frozen.requirement))}:undefined;
-      s.baseline.depthDecision={messageId,depth:s.baseline.depth,scope:info.required??s.evidencePolicy.scope,
+      s.baseline.depthDecision={messageId,depth:s.baseline.depth,scope:[...new Set([...priorScope,...(info.required??s.evidencePolicy.scope)])],
         ...excludedEvidence(s,info.required??[]),
         verified:false,humanConfirmed:true,rule:'本次只确认范围。取消 excludedOutputs 的数值承诺及依赖，excludedChecks 仅可作未核说明。独立校核仍须完成，设计缺陷仍须修正并复审。'};
       s.routeRequest={changedInputs:['depth'],...(depthDraft?{depthDraft}:{}),reason:info.replan?.reason??s.evidencePolicy.reason,
@@ -5680,6 +5999,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         s.question=inputQuestions(retry,'该条件仍未知，请核实后确认。');
         save(s); return;
       }
+      if(q.scope&&s.scopeRepairDraft)s.routeRequest.changedInputs=[...new Set([...s.routeRequest.changedInputs,...s.inputFields.map(f=>f.key)])];
       delete s.inputFields;
       if(q.scope && !s.active && !s.reconfirm) return startBaseline(s);
       if (s.waitingForBranch) {
@@ -5731,7 +6051,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       const s=load(taskId);
       if(s)check(s.root===actor.id&&s.taskId===taskId,'EXPERT_STATE_IDENTITY');
       const {all,record,errors}=pendingReceipt(s,exec.agent);
-      const ids=new Set([s?.startupApproval,s?.approval,s?.baseline?.correction,s?.evidencePolicy,
+      const ids=new Set([s?.startupApproval,s?.approval,s?.baseline?.correction,s?.evidencePolicy,s?.webReceipt,s?.active?.packet?.standardDecision,
         ...Object.values(s?.enterpriseChecks??{}),...Object.values(s?.baseline?.inputs??{}).map(v=>v?.source),
         ...(s?.baseline?.deferred??[])].map(r=>r?.messageId).filter(Boolean));
       if(record&&!errors.length)ids.add(record.id);
@@ -5774,6 +6094,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       let raw,outputs,previewId,submitted,input,failure,changes,conflict;
       const previous=previews.get(taskId);
       const priorPreview=currentPreview(a);
+      const mappingErrors=[];
       const count=(previous?.count??0)+1;
       const started=performance.now();
       try{
@@ -5786,7 +6107,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         }
         submitted=(input.parameters?.problems??input.problems)?.length??0;
         const inspect=Object.hasOwn(input,'draftId')&&Object.keys(input).length===1;
-        raw=resolveRoute(a,input,trial.cardPlan.selectionOptimization,inspect);
+        raw=resolveRoute(a,input,trial.cardPlan.selectionOptimization,inspect,mappingErrors);
         const rows=raw.parameters?.problems;
         if(Array.isArray(rows)&&rows.length<=routeCapacity(trial).limit){
           const origin=input.previewId?priorPreview:a.routeDraft;
@@ -5803,11 +6124,19 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
             c.outputs.filter(o=>text(o?.key)&&text(o?.unit)).map(o=>o.key+':'+o.unit)]));
         }
         if(conflict)throw conflict;
-        submit(trial,structuredClone(raw),true);
+        const checkData=structuredClone(raw);
+        if(mappingErrors.length){
+          // 只在诊断副本清理误引，原稿继续拦截，直到策划显式修订。
+          checkData.parameters.requirements=[];
+          applyRequirementPatch(checkData.parameters,[],trial.cardPlan.selectionOptimization);
+        }
+        submit(trial,checkData,true);
+        if(mappingErrors.length)throw Object.assign(Error(mappingErrors[0].error),mappingErrors[0]);
         const sourceGaps=inputSourceGaps(trial.cardPlan.inputGuide,trial.cards);
         const signals=reviewSignals(trial.cards,trial.cards.find(c=>c.id==='dsh-cad-handoff')?.model,trial.cardPlan.selectionOptimization?.requirements);
         if(previewId)previews.get(taskId).valid=true;
         return {ok:true,readOnly:true,valid:true,problems:raw.parameters.problems.length,outputs,errors:[],changes,
+          modelParts:raw.parameters.modelParts?.length??0,modelChecks:raw.parameters.modelChecks?.length??0,
           requirements:trial.cardPlan.selectionOptimization?.requirements?.map(({id,matchedIds})=>({id,matchedIds})),
           ...(signals.length?{reviewSignals:signals}:{}),
           ...contextReview(trial.cards),
@@ -5815,6 +6144,10 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           ...(sourceGaps.length?{sourceGaps,note:'原卡标注的来源尚未接入。按工况核实，必要时接入前置或说明等价依据，无需为候选强行增题。'}:{})};
       }catch(err){
         if(raw)routeFeedback(trial,raw,err,true,submitted);
+        if(mappingErrors.length&&err.message!==mappingErrors[0].error){
+          err.errors??=[{error:err.message,hint:err.hint,missingPath:err.missingPath}];
+          err.errors.unshift(...mappingErrors);
+        }
         err.readOnly=true; err.valid=false;err.outputs=outputs;
         if(err.errors?.some(e=>['ROUTE_REPAIR_GROWTH','ROUTE_REPAIR_SCOPE'].includes(e.error))||
            ['ROUTE_REPAIR_GROWTH','ROUTE_REPAIR_SCOPE'].includes(err.message)){
@@ -5829,7 +6162,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         if(!root){
           if(changes)err.changes=changes;
           const base=priorPreview;
-          if(!previewId&&base&&input?.previewId===base.id&&err.message==='ROUTE_PATCH_INVALID'){
+          if(!previewId&&base&&(input?.previewId===base.id||err.retryFrom?.previewId===base.id)&&err.message==='ROUTE_PATCH_INVALID'){
             delete err.draftId;
             err.retryFrom={previewId:base.id,problems:base.data.parameters.problems.length};
             err.retry='本批未合并。只用 retryFrom.previewId，修正错误行后重交本批全部变化。';
@@ -5975,6 +6308,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         //   现在：明确只有主对话（root）能执行 replan/revise/dispatch/capture；岗位自身不得调用，应结束回合等待主对话。
         check(root&&['status','record','replan','dispatch','capture','revise'].includes(action),'STEP_ROUND_LIMIT','本步三次已用完，仅主对话（root）可执行 replan({reason})、revise、dispatch 或 capture；岗位自身不得调用 replan，请立即结束本回合等待主对话处理。');
       }
+      if(!root&&s?.question?.kind==='research'&&s.active?.worker===actor.id)
+        return {ok:false,stopped:true,phase:'blocked',message:'已交主对话确认检索范围，请结束本回合。'};
       if(!root&&s?.flowVersion===3&&s.active?.worker===actor.id&&
         (s.workers[s.active.role]===actor.id || parallelSlot?.worker===actor.id)){
         // ══ 【2026-12-26 · 机械臂任务 20261226_161237_6AA8BB85 · BUG-06 修复】═══════════
@@ -6147,6 +6482,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           }
           // 空的可选数组等于未请求。按权限分开处理，单项不合格时保留其余有效回执。
           const batch={},errors=[];
+          let requestedWeb=[],requestedStandards=[];
           if(s.active.identity.cardId==='route')s.active.routeActivity={at:Date.now(),action};
           if(s.active.identity.cardId==='route'&&(data.batchIds?.length||data.ids?.length))metrics(s).readCalls++;
           if(data.batchIds!=null){
@@ -6206,60 +6542,54 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
                 if(skipped)batch.skippedStandards=skipped;
               }
             }else try{
-              Object.assign(batch,await searchStandards(s,data.standards,true),{ok:true});
+              const {fresh,...current}=searchStandards(s,data.standards,true);
+              requestedStandards=fresh;
+              Object.assign(batch,current,{ok:true});
             }catch(e){errors.push(e);}
           }
           if(data.web!=null&&data.web!==false)try{
             const a=s.active;
             check(s.fourRoles&&(a.role==='planner'&&a.identity.cardId==='route'||a.role==='design'&&a.identity.cardId==='dsh-design-audit'),'CARD_ROUTE_PLANNER_ONLY');
-            check(data.web===true&&s.cardPlan?.selectionOptimization?.webSearch?.terms?.length,'MODEL_WEB_SCOPE_REQUIRED',
-              '只在有公开专业词的建模缺口中使用 web:true，不接受自填搜索词或网址。');
-            const allowed=publicTerms(s.cardPlan);
-            if(data.webTerms!==undefined)check(Array.isArray(data.webTerms)&&data.webTerms.length>0&&data.webTerms.length<=3&&
-              data.webTerms.every(t=>allowed.has(t)),'DESIGN_PUBLIC_TERMS_ONLY','webTerms 只接收 1–3 个公开词，不接受网址或项目原文。');
-            const terms=[...new Set(data.webTerms??s.cardPlan.selectionOptimization.webSearch.terms.filter(t=>allowed.has(t)))].slice(0,3);
-            const matches=r=>r?.baselineVersion===s.baselineVersion&&JSON.stringify(r.terms)===JSON.stringify(terms);
-            const received=matches(a.packet.webReceipt);
-            if(!matches(s.webReceipt)){
-              const previous=s.webReceipt?.baselineVersion===s.baselineVersion?[s.webReceipt,...(s.webHistory??[])]:[];
-              const cached=previous.find(matches);
-              if(cached)s.webReceipt=cached;
-              else{
-              let release;
-              try{
-                if(s.nestedWorkers&&!ctx.agents.get(s.workers.planner))release=await wakePlanner(s);
-                s.webReceipt={...await research.run(s,exec,terms),baselineVersion:s.baselineVersion};
-              }finally{release?.();}
-              }
-              s.webHistory=previous.filter(r=>!matches(r)).slice(0,3);
-            }
-            a.packet.webReceipt=s.webReceipt;
-            batch.ok=true;
-            if(received&&s.webReceipt.finished&&batch.cards?.length&&batch.cards.every(c=>c.alreadyRead)){
-              const {status,sessionId,baselineVersion}=s.webReceipt;
-              batch.webReceipt={status,sessionId,baselineVersion,alreadyRead:true,referenceOnly:true,
-                terms:s.webReceipt.terms,sourceCount:s.webReceipt.sources?.length??0,retrievedCount:s.webReceipt.retrievedCount??0};
-            }else batch.webReceipt=s.webReceipt;
+            check(data.web===true,'MODEL_WEB_SCOPE_REQUIRED');
+            requestedWeb=webTerms(s,data.webTerms);
           }catch(e){errors.push(e);}
-          if(data.batchIds&&batch.cards?.length&&batch.cards.every(c=>c.alreadyRead)){
+          const received=s.active.packet.webReceipt;
+          let pending;
+          try{pending=proposeResearch(s,requestedWeb,requestedStandards);}
+          catch(e){
+            if(e.message!=='RESEARCH_DECLINED')throw e;
+            errors.push(e);
+            requestedWeb=[];
+            pending=proposeResearch(s,[],requestedStandards);
+          }
+          if(pending)Object.assign(batch,pending);
+          else if(requestedWeb.length){
+            batch.ok=true;
+            const receipt=webReceiptView(s.webReceipt);
+            if(received?.at===receipt.at&&receipt.finished&&batch.cards?.length&&batch.cards.every(c=>c.alreadyRead)){
+              const {status,sessionId,baselineVersion}=receipt;
+              batch.webReceipt={status,sessionId,baselineVersion,alreadyRead:true,referenceOnly:true,
+                terms:receipt.terms,sourceCount:receipt.sources?.length??0,retrievedCount:receipt.retrievedCount??0};
+            }else batch.webReceipt=receipt;
+          }
+          if(!pending&&data.batchIds&&batch.cards?.length&&batch.cards.every(c=>c.alreadyRead)){
             batch.cards=batch.cards.map(({id,sha256})=>({id,sha256,alreadyRead:true}));
             batch.next=batch.remainingBatchIds?.length?'只读 remainingBatchIds。':
               '本批全部已读，请勿重复 prepare。按 designDependencies 先排前置再排使用方，补齐 candidateReviews 后 validate_route。需全文用 read_cards，需联网回执单独 prepare({web:true})。';
           }
           if(!batch.ok&&errors.length)throw errors[0];
           check(batch.ok,'PREPARE_INPUT_REQUIRED','只传需要的非空 terms、ids、standards 或 web:true。');
-          if(errors.length)batch.errors=errors.map(e=>({error:e.message,hint:e.hint}));
+          if(errors.length)batch.errors=errors.map(e=>({error:e.message,hint:e.hint,...(e.allowed?{allowed:e.allowed}:{})}));
           batch.partial=!!(errors.length||batch.skippedStandards||batch.remainingBatchIds?.length);
           batch.results={...(batch.cards?{cards:{returned:batch.cards.length,bodies:batch.cards.filter(c=>c.body).length}}:{}),
             ...(data.standards?.length?{standards:{queued:batch.deferredToDesign?.length??0,receipts:batch.standards?.length??0,referenceOnly:true}}:{}),
             ...(data.web?{web:{sources:batch.webReceipt?.sources?.length??batch.webReceipt?.sourceCount??0,
               retrieved:batch.webReceipt?.retrievedCount??0,referenceOnly:true}}:{})};
-          return batch;
+          return deliverResearch(s.active,batch);
         }
         if(action==='search_standards'){
-          const result=await searchStandards(s,data.terms);
-          save(s);
-          return {ok:true,...result};
+          const {fresh,...result}=searchStandards(s,data.terms);
+          return proposeResearch(s,[],fresh)??deliverResearch(s.active,{ok:true,...result,standardDecision:s.active.packet.standardDecision});
         }
         if(action==='search_cards' || action==='read_cards'){
           if(action==='read_cards'&&s.active.identity.cardId==='route')metrics(s).readCalls++;
@@ -6268,12 +6598,20 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           if(s.flowVersion!==3)save(s);
           return response;
         }
+        if(action==='read'&&data.research===true&&['route','dsh-design-audit'].includes(s.active.identity.cardId)){
+          const {webReceipt,standardDecision,standardReceipts}=s.active.packet;
+          return deliverResearch(s.active,{ok:true,referenceOnly:true,webReceipt,standardDecision,standardReceipts});
+        }
         if(action==='read'&&data.signedResults!==undefined&&['route','dsh-design-audit'].includes(s.active.identity.cardId)){
           const ids=data.signedResults,packet=s.active.packet,rows=packet.signedResults??{};
           const {pendingSignatures:pending={},pendingRule}=packet.pendingSignatures?packet:pendingReview(s,s.routeRequest??s.route?.parameters?.reviewScope);
           check(Array.isArray(ids)&&ids.length>0&&ids.every(id=>text(id)&&(Object.hasOwn(rows,id)||Object.hasOwn(pending,id))),
             'PROJECT_REVIEW_REFERENCE_INVALID','仅查当前审核范围的 signedResults 或 pendingSignatures 题号。退回稿没有签发记录。');
           const pick=table=>Object.fromEntries(ids.filter(id=>Object.hasOwn(table,id)).map(id=>[id,table[id]]));
+          if(s.active.identity.cardId==='dsh-design-audit'){
+            s.active.reviewReads=[...new Set([...(s.active.reviewReads??[]),...ids.filter(id=>s.results[id])])];
+            save(s);
+          }
           return {ok:true,signedResults:pick(rows),...(ids.some(id=>Object.hasOwn(pending,id))?{pendingSignatures:pick(pending),pendingRule}:{})};
         }
         if(action==='read'&&s.active.identity.cardId==='route'&&(data.ids!=null||data.modelChecks!=null||
@@ -6310,7 +6648,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           check(found.every(Boolean),'CARD_BINDING_REFERENCE_INVALID');
           return {ok:true,bindings:found};
         }
-        if (action==='read') return {ok:true,packet:{...s.active.packet,submission:workerSubmission(s.active.packet.submission)},dependencies:s.active.dependencies};
+        if (action==='read') return {ok:true,packet:{...deliverResearch(s.active,s.active.packet),submission:workerSubmission(s.active.packet.submission)},dependencies:s.active.dependencies};
         if (s.active.identity.cardId==='dsh-cad-handoff' && action==='submit' && !s.question && !s.pendingSupply) {
           const gaps=Array.isArray(data.unresolved) && data.unresolved.filter(blockingUnresolved);
           if(gaps?.length){
@@ -6371,6 +6709,13 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           s.question ? '当前有尚未回答的真人问题，等待主对话 capture；子代理不能提交或重复提问。'
             : s.pendingSupply ? '真人补充的输入正在回写本步，请等待唤醒后再 submit。'
             : `子代理（${s.active.role}，步骤 ${s.active.identity.stepId}）仅总控 route 或 Design 选后审核可查卡，后者还可用 search_standards，其他操作限 read/request/support/submit；status、messages、capture、dispatch、record 等是主对话专用动作，子代理调用会被拒绝。当前步骤请直接 submit（或按任务包要求 request/support）。`);
+        if(s.active.unreadWeb||s.active.unreadStandards){
+          if(charged){s.rounds.used--;charged=false;delete usage.round;delete usage.remaining;}
+          const {webReceipt,standardDecision,standardReceipts}=deliverResearch(s.active,s.active.packet);
+          save(s);
+          return {ok:false,submitted:false,error:'DESIGN_RESEARCH_UPDATED',referenceOnly:true,webReceipt,standardDecision,standardReceipts,
+            hint:'本次未提交，不占回合。检索已结束，请按随附回执更新审核后再提交。未匹配、检索失败与未核实原文分别留痕，题录不能代替验收依据。'};
+        }
         workerTasks.set(actor.id,s.taskId);
         const attempted={stepId:s.active.identity.stepId,cardId:s.active.identity.cardId,role:s.active.role};
         const route=s.flowVersion===3&&attempted.cardId==='route'&&s.cardPlan;
@@ -6391,12 +6736,15 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
             submit(trial,data);
             s=trial;
           }else{
-            // Design 首次在退回时发现专项空白，可同一次提交检索，并把失败原因连同缺口归档。
-            if(s.flowVersion===3&&attempted.cardId==='dsh-design-audit'&&attempted.role==='design'&&
-              data.parameters?.verdict==='return'&&(data.parameters.missingSpecialty||s.active.packet.mustSearch)&&
-              !s.active.standards?.length&&!currentFailures(s)?.length){
+            // 等待检索确认不占提交预算。没有回复前不下载题录。
+            if(attempted.cardId==='dsh-design-audit'&&attempted.role==='design'&&
+              (s.active.packet.proposedStandards?.length||data.parameters?.verdict==='return'&&(data.parameters.missingSpecialty||s.active.packet.mustSearch))&&
+              !s.active.standards?.length&&!s.active.packet.standardDecision&&!currentFailures(s)?.length){
               const terms=auditTerms(s,s.active.packet);
-              if(terms.length)await searchStandards(s,terms,true);
+              if(terms.length){
+                if(charged){s.rounds.used--;charged=false;delete usage.round;delete usage.remaining;}
+                return proposeResearch(s,[],terms);
+              }
             }
             if(s.flowVersion===3&&attempted.stepId.startsWith('3.')){
               const previous=s.active.submissionDraft;
@@ -6433,7 +6781,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           if(route)metrics(s).rejected++;
           if(raw&&s.active)routeFeedback(s,raw,err,false,submitted);
           const incomplete=stepData?.parameters&&s.active&&(
-            err.message==='PROJECT_BINDING_CONTEXT_MISMATCH'||
+            err.message==='PROJECT_BINDING_CONTEXT_MISMATCH'||err.message==='PROJECT_ARITHMETIC_MISMATCH'||
             err.message==='PROJECT_RECOMMENDATION_REQUIRED'||err.message==='EXPERT_CARD_CHECK_FAILED'||
             err.message==='EXPERT_EVIDENCE_OR_UNRESOLVED'&&!err.fields?.includes('unresolved')||
             err.message.startsWith('CARD_BINDING_REQUIRED:')&&!stepData.bindings);
@@ -6445,7 +6793,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
               patch.recommendation=null;
             if(!stepData.basis?.length||err.fields?.includes('basis'))patch.basis=[null];
             if(!stepData.calculations||err.fields?.includes('calculations'))patch.calculations=null;
-            if(err.message==='EXPERT_CARD_CHECK_FAILED')patch.checks=card?.checks.map(({id})=>({id,passed:null,evidence:null}));
+            if(err.message==='EXPERT_CARD_CHECK_FAILED'||err.fields?.includes('checks'))
+              patch.checks=(card?.checks??s.active.packet.checks)?.map(({id})=>({id,passed:null,evidence:null}));
             if(card?.expertCard&&!stepData.bindings)patch.bindings=bindingTemplate(s.active.packet,card.id);
             if(err.message==='PROJECT_BINDING_CONTEXT_MISMATCH')
               patch.bindings=Object.fromEntries(err.rejections.map(({key,expected})=>[key,expected]));
@@ -6620,7 +6969,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     }
     if (action==='capture') {
       const capturedQuestionId=s.question?.items?.map(i=>i.key).join('、');
-      await capture(s,exec.agent,data.messageId,data.answers,usage);
+      await capture(s,exec,data.messageId,data.answers,usage);
       // 【2026-12-28 · BUG-02】明确区分"本次 capture 已被采纳"与"下一批待答题尚未提问"：
       //   旧回执只有下一批的 receiptMissing=true，容易被误读成 capture 没生效而重复提交。
       usage.captureAccepted=true;
@@ -6648,7 +6997,9 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         const unknown=keys.filter(k=>!text(k)||!Object.hasOwn(s.baseline.inputs,k));
         const changeSource=Object.hasOwn(data,'requirementMessageId');
         const busy=s.active||s.pendingClose||s.pendingSupply||s.codingJob||activeParallelTasks(s.parallel).length;
-        const valid=changeSource ? text(data.requirementMessageId)&&data.keys===undefined :
+        const repair=data.missingScope===true&&missingScope(s);
+        const valid=Object.hasOwn(data,'missingScope') ? repair&&!changeSource&&data.keys===undefined :
+          changeSource ? text(data.requirementMessageId)&&data.keys===undefined :
           keys.length>0&&!unknown.length&&new Set(keys).size===keys.length;
         if(!valid||data.requirementText!==undefined||s.flowVersion!==3&&(!s.startupApproval||busy||changeSource)){
           const err=Error('EXPERT_REVISION_INPUT_INVALID');
@@ -6660,7 +7011,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         const requirement=changeSource?selectRequirement(exec.agent,wf,data.requirementMessageId):s.baseline.requirement;
         if(changeSource&&requirement.id===s.baseline.requirement.id)return view(s);
         const scopeChanged=s.scopeFirst && keys.some(k=>scopeKeys.includes(k));
-        const reopen=s.flowVersion===3&&(changeSource||scopeChanged||busy||!s.startupApproval||s.stepLimit||s.routeOverflow);
+        const reopen=s.flowVersion===3&&(repair||changeSource||scopeChanged||busy||!s.startupApproval||s.stepLimit||s.routeOverflow);
         const fields=keys.map(name=>{
           const item=s.cards.flatMap(task=>task.inputs).find(input=>input.key===name);
           const value=s.baseline.inputs[name];
@@ -6671,7 +7022,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         const question=fields.length?inputQuestions(fields):undefined;
         const reconfirm=keys.some(name=>s.baseline.inputs[name].group);
         if(s.modelScope && keys.includes('scopePurpose')){
-          for(const key of ['scopeContact','scopeDuty','scopeWear','scopeHold','scopeObject','scopeFeed','scopeThermal','scopeSignal','scopeSubsystem'])delete s.baseline.inputs[key];
+          for(const key of ['scopeContact','scopeDuty','scopeWear','scopeHold','scopeObject','scopeFeed','scopeThermal','scopeSignal','scopeSubsystem',...missionKeys])delete s.baseline.inputs[key];
         }
         if(keys.includes('scopeInterface'))delete s.baseline.inputs.scopeInterfaceData;
         if(s.modelScope && keys.includes('scopeDuty'))delete s.baseline.inputs.scopeWear;
@@ -6688,7 +7039,13 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
             ...(s.parallel?{parallel:{...createParallelState(s.parallel),requestedLimit:s.parallel.requestedLimit??null}}:{}),
             baseline:{requirement,inputs:changeSource?{}:s.baseline.inputs,depth:wf.analysis_entry==='direct'?undefined:wf.param_depth},
             routeRequest:{changedInputs:changeSource?['requirement']:keys}};
-          if(changeSource)await startBaseline(next);
+          if(repair){
+            next.scopeRepairDraft=routeSeed(s,true);
+            next.lastAuditReturn=s.lastAuditReturn;
+            next.routeRequest={changedInputs:repair.missingScope,priorGaps:s.designAudit.parameters.gaps,
+              reason:'按补录工况重新核实适用、排除、计算和验收依据。旧路线仅作草稿，逐项处理原缺口。'};
+          }
+          if(changeSource||repair)await startBaseline(next);
           else {
             next.inputFields=fields;
             next.reconfirm=true;
@@ -6717,8 +7074,17 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         s.question=question;
         if(scopeChanged && s.inputFields.every(f=>f.unit==='text')) s.question.scope=true;
         save(s);
+      } else if(action==='research'){
+        check(root&&s.fourRoles&&s.flowVersion===3&&s.phase==='returned'&&!s.active&&!s.pendingRoute&&
+          !s.pendingClose&&!s.question&&s.designAudit?.parameters?.verdict==='return'&&s.workers.planner,'RESEARCH_NOT_AVAILABLE',
+          '只在 Design 退回后申请联网补证。工作中的总控或 Design 用 prepare 申请。');
+        const retry=data.retry===true;
+        if(retry)check(canRefocus(s)&&data.webTerms===undefined,'RESEARCH_RETRY_DENIED',
+          '只对本版最新未取得正文的主题用 research({retry:true})。改方向请另提公开词。');
+        proposeResearch(s,webTerms(s,retry?s.webReceipt.terms:data.webTerms),[],retry);
+        save(s);
       } else if(action==='decide_evidence'||action==='reaudit'){
-        const audit=s.designAudit,feedback=audit?.parameters,hash=s.route?.receipt?.result?.sha256;
+        const audit=s.designAudit,feedback=scopedFeedback(s,audit?.parameters),hash=s.route?.receipt?.result?.sha256;
         const pending=s.evidenceUnavailable?.replan;
         check(!pending||pending.route===hash&&pending.baselineVersion===s.baselineVersion,
           'DESIGN_REAUDIT_DENIED','证据决定与已登记的修订不属于同一版路线。');
@@ -6740,6 +7106,15 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
         }
         if(s.externalDataRequired&&!s.externalDataRequired.otherGaps)check(action==='reaudit'&&sources.length,
           'EXTERNAL_DATA_REQUIRED',s.externalDataRequired.hint);
+        // 删去旧链接的说明、换序或换行都不算补证。同一出处补入新条款仍可送审。
+        const prior=[s.evidencePolicy,s.route.parameters.reviewScope?.priorEvidenceDecision]
+          .flatMap(p=>p?.choice==='supplement'?p.sources??[]:[]);
+        const sourceText=t=>t.trim().replace(/\s+/g,' ').replace(/[，。；,;]+$/u,'');
+        const known=new Set(prior.map(sourceText));
+        for(const t of prior)for(const url of t.match(/https?:\/\/[^\s（）【】<>，。；]+/gi)??[])known.add(sourceText(url));
+        const reused=sources.length>0&&(action==='reaudit'||data.choice==='supplement')&&sources.every(t=>known.has(sourceText(t)));
+        check(!reused||s.evidenceUnavailable?.blockingGaps>0&&(pending||data.replanReason),'EVIDENCE_UNCHANGED',
+          '这些出处已提交过，本次未派工。补充对应字段的条款、页码、实测值或新出处。若有遗漏工况按 status 的 scopeRepair 补录，若同时要改题请附 replanReason。');
         if(action==='decide_evidence'){
           const info=s.evidenceUnavailable,choice=data.choice;
           check(info&&['relax','supplement','reduce_depth'].includes(choice),'EVIDENCE_DECISION_INVALID',
@@ -6791,13 +7166,15 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
             Object.assign(s.evidencePolicy,{depth:data.depth.trim(),pending:true});
             const excluded=(info.excludedOutputs?.length?'不作数值验收的输出为 '+info.excludedOutputs.join('、')+'。':'')+
               (info.excludedChecks?.length?'以下检查保留缺证说明，不再承诺通过原验收项。'+info.excludedChecks.join('、')+'。':'');
-            const boundary=info.required?.length?'以下验收项无有效依据，调整后不验收这些指标，也不代表已达标。'+info.required.join('；')+'。':'';
+            const boundary=(trustedDepthDecision(s)?'此前确认的待核范围继续保留。':'')+
+              (info.required?.length?'以下验收项无有效依据，调整后不验收这些指标，也不代表已达标。'+info.required.join('；')+'。':'');
             s.question=question('evidence_depth',[{key:'depth',question:boundary+excluded+'是否同意将交付深度调整为「'+s.evidencePolicy.depth+'」并重新确认需求基线？',options:['批准','退回']}]);
             s.phase='blocked';save(s);informRoot(s);return view(s);
           }
           if(choice==='supplement'&&!sources.length){
             s.evidencePolicy.pending=true;
-            s.lastError='EVIDENCE_SUPPLEMENT_REQUIRED: 请用 reaudit 的 data.sources 补交可核验出处。';
+            s.evidencePolicy.sources=[...new Set(prior)];
+            s.lastError='EVIDENCE_SUPPLEMENT_REQUIRED: 若需联网，请先用 research 申请并确认检索方向。核实后用 reaudit 的 data.sources 补交出处。';
             save(s);return view(s);
           }
           if(choice==='relax')s.evidenceRelaxed={...s.evidencePolicy,mode:'explicit'};
@@ -6807,6 +7184,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           if(sources.length)s.evidencePolicy={choice:'supplement',sources,reason,scope:s.evidencePolicy?.pending?s.evidencePolicy.scope:feedback.gaps,
             route:hash,at:Date.now(),actor:actor.id,decisionSource:'root-session',humanConfirmed:false,verified:false,baselineVersion:s.baselineVersion};
         }
+        if(reused)s.evidencePolicy.reused=true;
         if(s.evidencePolicy?.choice==='supplement'&&sources.length)s.evidencePolicy.decisionAudit=audit.receipt?.result?.sha256;
         if(s.evidenceUnavailable?.blockingGaps>0&&(action==='decide_evidence'||sources.length||pending)){
           if(pending||data.replanReason)return restartReviewRoute(s,feedback,pending?.reason??data.replanReason.trim());
@@ -6844,7 +7222,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           if(s.rounds&&s.active&&equal(s.rounds.identity,s.active.identity))s.rounds.used=0;
           delete s.lastError;
           s.phase='solving';
-          await capture(s,exec.agent,receipt.id,data.answers,usage);
+          await capture(s,exec,receipt.id,data.answers,usage);
           return {...view(s),adoptedHumanAnswer:true};
         }
         const reason=data.reason?.trim?.();
@@ -6934,7 +7312,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           'DESIGN_REPLAN_DENIED','当前 phase='+s.phase+'，需要已退回或同路线复审的任务。');
         check(data.reason===undefined||text(data.reason)&&data.reason.trim().length<=4000,'STEP_CORRECTION_REQUIRED');
         if(auditReturn||sameRouteReturn){
-          const feedback=auditReturn?s.designAudit.parameters:s.designFeedback;
+          const feedback=scopedFeedback(s,auditReturn?s.designAudit.parameters:s.designFeedback);
+          check(feedback.gaps?.length||!feedback.deferredEvidence&&!feedback.executionChecks,'DESIGN_SCOPE_REVIEW_REQUIRED','没有需要改题的缺口，用 reaudit 按原路线复审。');
           if(s.externalDataRequired&&!s.externalDataRequired.otherGaps)
             throw Object.assign(Error('EXTERNAL_DATA_REQUIRED'),{hint:s.externalDataRequired.hint});
           const info=s.evidenceUnavailable;
@@ -7010,7 +7389,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
           'engineering_analysis_step 没有 wait 动作，等待由宿主原语完成：当 status.nextAction=wait 且 workerAlive=true 时，请直接调用宿主 wait_agent(timeout_ms=30000) 等待通知，超时后再 status 核对；不要重复调用本工具等待。');
         check(action==='status','EXPERT_ROOT_ACTION_DENIED',action==='start'?
           '任务已启动。用 status 继续，或用 revise({requirementMessageId}) 指定真人原文并重新核实范围。':
-          '主对话仅支持 status/messages/capture/dispatch/record/replan/revise/retry_cards/retry_step/recover_controller/reaudit/decide_evidence/validate_route 等动作；等待请用宿主 wait_agent，不要调用 '+JSON.stringify(action)+'。');
+          '主对话仅支持 status/messages/capture/dispatch/record/replan/revise/retry_cards/retry_step/recover_controller/reaudit/research/decide_evidence/validate_route 等动作；等待请用宿主 wait_agent，不要调用 '+JSON.stringify(action)+'。');
         if (s.codingJob?.pendingClose || s.pendingClose || s.pendingSupply || s.pendingRoute || Object.keys(s.parallel?.closing??{}).length ||
             (s.parallel?.enabled&&s.parallel.aliasTaskId&&!s.question) ||
             (s.active?.identity.cardId==='dsh-cad-handoff' && !s.question)) await dispatch(s);
@@ -7388,6 +7767,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
   function onSessionEvent(session,event){
     const id=session?.id;
     if(!id||!event)return;
+    if(wakeTurns.size)trackWake(id,event);
     if(workerTasks.has(id)&&!retired.has(id)){
       const stats=turnStatistics.get(id);
       if(event.type==='turn/start'&&(!stats||event.data?.turn>stats.turn))
@@ -7483,7 +7863,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     if(wf.analysis_engine==='seven_v03'&&id(wf.task_id)){
       const s=load(wf.task_id);
       if(s?.root===wf.seven_stage_root_session_id&&s?.taskId===wf.task_id){
-        research.restore(s.workers?.research);
+        const child=s.workers?.research;
+        research.restore(child,s.workerSessions?.[child]?.parentSession);
         for(const worker of assignedWorkers(s))workerTasks.set(worker,s.taskId);
         watchAssignments(s);
       }
@@ -7496,7 +7877,8 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
       + '2.1 总控或主对话用 validate_route 只读预检同一份 data，不签发、不计次。2.4 退回，主对话可用 reaudit({reason,sources}) 对原路线直接重审。证据不可得用 decide_evidence({choice,scope})，choice 按 status.evidenceUnavailable.choices 选择，relax 仅限题录，验收依据缺失须用 supplement（补交 sources 出处数组）或 reduce_depth（附 depth，待真人确认）。图结构错误每步最多退还 8 次，replan 的具体修正可写 8–4000 字。重启或等待超时后先 status，按 nextAction 恢复。只在 workerAlive=true 且 nextAction=wait 时用 wait_agent，单次最长 30 秒。失败或离线不得连续空等。'
       + 'start 自动匹配任务原文，歧义时用 messages 核对 source=user，传 data.requirementMessageId。主对话可用 revise({requirementMessageId}) 更正原文，或 revise({keys:["scopePurpose"]}) 重问已答项。范围修改会中断当前派工，重新核实 1.1。'
       + '遇到 question 由主对话按当前 items 原样 ask_user_question（含 id 和 options，每题 2–4 个，最多 4 个）。收到真人答复直接 capture。恢复后若 receiptMissing 或 receiptInvalid 且宿主已无在途提问，用当前题号重问。禁止自拟回执。1.1 只向真人确认影响选卡的机械范围，数值由 AI 按专家卡设计和计算。等待回答时禁止循环 dispatch。'
-      + '每个小步每个接收岗位争取一次提交，最多三次，收到 stopped 立即停止。有具体修正才可由主对话 replan({reason})。总控与 Design 审核可用 prepare 合并查卡、读卡、题录关键词。标准题录由 Design 核对 standardReceipts。建模缺口有 webSearch 时可合并 web:true，交工程总控下的联网检索代理查官方来源。所有子代理操作严格带任务包四个身份字段。',
+      + '主对话不得自己联网、用脚本代查或把默认值当检索条件。2.4 退回需联网补证，先按缺口问清影响结论的工况，沿用已答项，再调 research({}) 或指定 webTerms，按 question.items 确认方向并 capture。由检索子代理取原文。主对话只据回执中的原文片段或用户资料核对版本、工况和出处后补交 sources。零正文按 researchNext 处理。'
+      + '各岗尽量一次提交，最多三次，stopped 立即停止。有具体修正才由主对话 replan({reason})。总控与 Design 可用 prepare 合并查卡、读卡、standards 题录词和 web:true 配 webTerms。子代理严格带任务包四个身份字段。',
     parameters:{type:'object',additionalProperties:false,required:['taskId','action'],
       properties:{...Object.fromEntries([...fields,'action','dataJson'].map(k=>[k,{type:'string'}])),
         verbose:{type:'boolean',description:'status 默认只返回进度和待办。需要完整题面、选卡依据和并行计划时设 true。'},
@@ -7554,7 +7936,7 @@ export function installExpertCards(ctx, {stateDir, workflowFile, actorOf, curren
     turnStatistics.clear();
     for(const id of watched.keys())unwatch(id);
     for(const timer of monitorTimers.values())clearTimeout(timer);
-    for(const collection of [active,reserved,workerTasks,retired,seen,plannerWakes,monitorTimers,lastStatus,lastTurnError,
+    for(const collection of [active,reserved,workerTasks,retired,seen,plannerWakes,wakeTurns,wakeNotices,monitorTimers,lastStatus,lastTurnError,
       turnStoppedAt,terminalTurns,lastTurns,activationObservers])collection.clear();
   }
   function belongs(sessionId) {
