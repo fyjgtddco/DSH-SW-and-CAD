@@ -64,7 +64,7 @@ export function checkCadSpec(spec,dependencies) {
   return spec;
 }
 export const selectionCriteria=['相关性','完整性','必要性','专业性','组合合理性'];
-export const modelHelp='实体建模同时提交 parameters.modelParts 数组。每件 {id,to,datum,shape,dimensions}，id 是零件名，to 为 ground 或父零件 id，datum 为定位基准，shape 取 box/cylinder/tube/sphere/custom，dimensions 是尺寸名到 题号.输出名 的对象，单位 mm。箱体长宽高，圆柱直径和长度，管外径内径和长度，球直径，异形至少两个独立成形尺寸并说明特征。只声明实际需要的零件，不得用包络代替机构。每个已选卡及专项题都要经 dependencies 通向零件尺寸，或由 parameters.modelChecks:[{part,basis,criterion}] 关联到具体的验收项（part 为零件 id 或 assembly，basis 为题号.输出名）。cardPlan.requiredChecks 中每个已确认条件必须在相应 modelChecks 条目用 scopeKey 引用，并写实际判据。';
+export const modelHelp='实体建模同时提交 parameters.modelParts 数组。每件 {id,to,datum,shape,dimensions}，id 是零件名，to 为 ground 或父零件 id，datum 为至少 3 字的确定定位基准，shape 取 box/cylinder/tube/sphere/custom，dimensions 是尺寸名到 题号.输出名 的对象，单位 mm。箱体长宽高，圆柱直径和长度，管外径内径和长度，球直径，异形至少两个独立成形尺寸并说明特征。只声明实际需要的零件，不得用包络代替机构。每个已选卡及专项题都要经 dependencies 通向零件尺寸，或由 parameters.modelChecks:[{part,basis,criterion}] 关联到具体的验收项（part 为零件 id 或 assembly，basis 为题号.输出名，criterion 为至少 3 字的确定判据）。cardPlan.requiredChecks 中每个已确认条件必须在相应 modelChecks 条目用 scopeKey 引用，并写实际判据。';
 const minimum={box:3,cylinder:2,tube:3,sphere:1,custom:2};
 // ══ 【2026-12-25 第二轮 · BUG-08 修复】methodOnly 卡清单：复核退回常补的材料/紧固/安全/接口/公差选法
 //   等方法类卡天然难以挂到成形尺寸或校核上；过去它们被悬空题判据一律打回 →「补卡→判悬空→再补」循环。
@@ -82,19 +82,30 @@ export function modelPlan(parts,checks,tasks,assembly,reviews=[],requiredChecks=
   // 【2026-12-23 · BUG-003 后续修复】modelPlan 的每个校验失败都带可操作 hint：error 仍以
   //   PROJECT_MODEL_PLAN_INVALID 开头（兼容旧断言），hint 精确指出出错条目、字段与改法；
   //   与 bindParameters / additions 同一条约定，工具回执会把 hint 直接交给总控，不再盲改。
-  const fail=(msg,hint,missingPath)=>{const e=Error('PROJECT_MODEL_PLAN_INVALID: '+msg);if(hint)e.hint=hint;if(missingPath)e.missingPath='parameters.'+missingPath;throw e;};
-  if(!Array.isArray(parts)||!parts.length||parts.length>200||!Array.isArray(checks))fail('需提交 modelParts 和可选的 modelChecks',
+  const invalid=[];
+  const report=(msg,hint,path)=>invalid.push({error:'PROJECT_MODEL_PLAN_INVALID: '+msg,hint,missingPath:'parameters.'+path});
+  function rejectInvalid(){
+    const {error,missingPath,hint,allowedValues}=invalid[0];
+    throw Object.assign(Error(error),{missingPath,allowedValues,errors:invalid,hint:(allowedValues?missingPath+' ':'')+hint+
+      (invalid.length>1?' 共 '+invalid.length+' 项问题，请按 errors 一次核对。':'')});
+  }
+  if(!Array.isArray(parts)||!parts.length||parts.length>200||!Array.isArray(checks)){
+    report('需提交 modelParts 和可选的 modelChecks',
     'parameters.modelParts 必须是 1～200 项的数组，每件 {id,to,datum,shape,dimensions}；parameters.modelChecks 必须是数组（可为空 []）。',
     !Array.isArray(parts)||!parts.length||parts.length>200?'modelParts':'modelChecks');
-  if(assembly && parts.length<2)fail('整机或机构只列了一件，缺少配套零件及装配接口',
-    '本项目需要整机/机构装配，modelParts 至少列出 2 件实际零件（不能只列包络件），并用 to 指向 ground 或父零件 id。');
+    rejectInvalid();
+  }
+  if(assembly && parts.length<2)report('整机或机构只列了一件，缺少配套零件及装配接口',
+    '本项目需要整机/机构装配，modelParts 至少列出 2 件实际零件（不能只列包络件），并用 to 指向 ground 或父零件 id。','modelParts');
   const outputs=new Map(tasks.flatMap(t=>t.outputs.map(f=>[t.id+'.'+f.key,{task:t,unit:f.unit}])));
   const ids=new Set(parts.map(p=>p?.id));
   const used=new Set();
-  const invalid=[];
+  // 基准、装配及判据错误不妨碍追踪取数链。引用本身不完整时暂不推断题目悬空。
+  let linksKnown=true;
   const use=(basis,size,path)=>{
     const src=outputs.get(basis);
     if(!src || size && (src.unit!=='mm'||src.task.role==='analyst')){
+      linksKnown=false;
       const [id,field]=String(basis).split('.');
       const candidates=[...outputs].filter(([,o])=>!size||o.unit==='mm'&&o.task.role!=='analyst').map(([key])=>key);
       const related=candidates.filter(k=>k.endsWith('.'+field)||k.startsWith(id+'.'));
@@ -106,14 +117,16 @@ export function modelPlan(parts,checks,tasks,assembly,reviews=[],requiredChecks=
     }
     used.add(src.task.id);
   };
-  if(ids.size!==parts.length)fail('零件 id 重复',`modelParts 的 id 有重复：${parts.map(p=>p?.id).join('、')}。每个零件 id 必须唯一。`);
-  for(const p of parts){
+  if(ids.size!==parts.length)report('零件 id 重复',`modelParts 的 id 有重复：${parts.map(p=>p?.id).join('、')}。每个零件 id 必须唯一。`,'modelParts');
+  for(const [i,p] of parts.entries()){
     const why=[];
     if(!token(p?.id)||p.id==='assembly')why.push('id 须为字母或数字开头的合法标识且不能叫 assembly');
     if(!usable(p?.datum))why.push('datum 须为 ≥3 字的确定定位基准（不得含未知/待定/占位等字样）');
     if(!Object.hasOwn(minimum,p?.shape))why.push('shape 须取 box/cylinder/tube/sphere/custom 之一');
-    if(!p?.dimensions||typeof p.dimensions!=='object'||Array.isArray(p.dimensions))why.push('dimensions 须为 {尺寸名:"题号.输出名"} 对象');
-    if(why.length)fail('零件、形状、尺寸或定位基准缺失 '+p?.id,`modelParts 中 id=${JSON.stringify(p?.id)} 不合格：${why.join('；')}。`,'modelParts['+parts.indexOf(p)+']');
+    const hasDimensions=p?.dimensions&&typeof p.dimensions==='object'&&!Array.isArray(p.dimensions);
+    if(!hasDimensions)why.push('dimensions 须为 {尺寸名:"题号.输出名"} 对象');
+    if(why.length)report('零件、形状、尺寸或定位基准缺失 '+p?.id,`modelParts 中 id=${JSON.stringify(p?.id)} 不合格：${why.join('；')}。`,'modelParts['+i+']');
+    if(!hasDimensions){linksKnown=false;continue;}
     const names=Object.keys(p.dimensions), refs=Object.values(p.dimensions);
     if(names.some(n=>!n.trim())||refs.length>100||new Set(refs).size<minimum[p.shape]){
       // ══ 【2026-12-25 第二轮 · BUG-06 修复】旧 hint 写「当前 N 个」却列出全部尺寸名，
@@ -128,20 +141,21 @@ export function modelPlan(parts,checks,tasks,assembly,reviews=[],requiredChecks=
       if(refs.length>100)why.push(`尺寸引用 ${refs.length} 个，超过 100 个上限`);
       if(dup.length)why.push(`重复引用的参数：${dup.join('、')}`);
       else if(names.length<minimum[p.shape])why.push(`只提供了 ${names.length} 个尺寸名，还缺 ${minimum[p.shape]-names.length} 个`);
-      fail(p.id+' 成形尺寸不足 '+p.shape,
+      report(p.id+' 成形尺寸不足 '+p.shape,
         `零件 ${p.id}（shape=${p.shape}）至少需要 ${minimum[p.shape]} 个互不相同的成形尺寸引用（不同尺寸名必须指向不同的 题号.输出名 参数）。`
         + `当前共 ${names.length} 个尺寸名、去重后 ${new Set(refs).size} 个不同参数引用：${pairs.join('、')||'无'}。`
         + (why.length ? `原因：${why.join('；')}。` : '')
-        + `请把重复引用改成不同参数，或补足缺失的成形尺寸后重新提交（若本件确为异形件，shape 可改用 custom）。`);
+        + `请把重复引用改成不同参数，或补足缺失的成形尺寸后重新提交（若本件确为异形件，shape 可改用 custom）。`,'modelParts['+i+'].dimensions');
     }
-    for(const name of names)use(p.dimensions[name],true,'modelParts[id='+p.id+'].dimensions.'+name);
+    if(refs.length>100)linksKnown=false;
+    else for(const name of names)use(p.dimensions[name],true,'modelParts[id='+p.id+'].dimensions.'+name);
     let parent=p.to;
-    for(let i=0;i<ids.size&&parent!=='ground';i++)parent=parts.find(r=>r.id===parent)?.to;
-    if(parent!=='ground')fail(p.id+' 装配参照缺失或循环',
-      `零件 ${p.id} 的 to=${JSON.stringify(p.to)} 必须指向 "ground" 或某个已在 modelParts 声明的父零件 id，且最终能连到 ground、不能成环。`);
+    for(let n=0;n<ids.size&&parent!=='ground';n++)parent=parts.find(r=>r?.id===parent)?.to;
+    if(parent!=='ground')report(p.id+' 装配参照缺失或循环',
+      `零件 ${p.id} 的 to=${JSON.stringify(p.to)} 必须指向 "ground" 或某个已在 modelParts 声明的父零件 id，且最终能连到 ground、不能成环。`,'modelParts['+i+'].to');
   }
-  if(assembly && parts.every(p=>p.to==='ground'))fail('缺少零件间装配参照',
-    '整机/机构至少有一个零件的 to 应指向另一零件 id（装配参照），不能全部直接挂 ground。');
+  if(assembly && parts.length>=2&&parts.every(p=>p?.to==='ground'))report('缺少零件间装配参照',
+    '整机/机构至少有一个零件的 to 应指向另一零件 id（装配参照），不能全部直接挂 ground。','modelParts');
   for(const [i,c] of checks.entries()){
     if(!usable(c?.criterion)||c.part!=='assembly'&&!ids.has(c.part)){
       const why=[];
@@ -150,19 +164,15 @@ export function modelPlan(parts,checks,tasks,assembly,reviews=[],requiredChecks=
         const hits=(v.match(/未知|待定|留空|占位|随便|没有数据|不清楚|不知道|待填|TBD|N\/A/gi)||[]);
         why.push(v.trim().length<3?'criterion 须为 ≥3 字的确定验收判据':hits.length?`criterion 含不确定措辞（${[...new Set(hits)].join('、')}），且不在否定/规则声明语境中；若是否定句或规则声明请写成「不得…/不填…/禁止…」等明确否定措辞，或改用确定判据`:'criterion 超过 2000 字');
       }
-      if(c?.part!=='assembly'&&!ids.has(c.part))why.push(`part=${JSON.stringify(c?.part)} 既不是 assembly 也不是已声明的零件 id（已声明：${[...ids].join('、')}）`);
-      fail('校核缺少对象或判据',
+      if(c?.part!=='assembly'&&!ids.has(c?.part))why.push(`part=${JSON.stringify(c?.part)} 既不是 assembly 也不是已声明的零件 id（已声明：${[...ids].join('、')}）`);
+      report('校核缺少对象或判据',
         `modelChecks[${i}]（basis=${JSON.stringify(c?.basis)}）不合格：${why.join('；')}。modelChecks 每条须为 {part, basis, criterion}：part 填零件 id 或 assembly，basis 填 题号.输出名 且必须是本次已声明的输出，criterion 写 ≥3 字的确定判据（可用否定句如「不得…」表达禁止项）。`,'modelChecks['+i+'].'+(!usable(c?.criterion)?'criterion':'part'));
     }
-    use(c.basis,false,'modelChecks['+i+'].basis');
+    use(c?.basis,false,'modelChecks['+i+'].basis');
   }
-  if(invalid.length){
-    const {error,missingPath,hint,allowedValues}=invalid[0];
-    throw Object.assign(Error(error),{missingPath,allowedValues,errors:invalid,hint:missingPath+' '+hint+
-      (invalid.length>1?' 共 '+invalid.length+' 处引用无效，请按 errors 一次核对。':'')});
-  }
-  for(const key of requiredChecks)if(!checks.some(c=>c.scopeKey===key))fail('缺少 modelChecks 中的现场条件校核 '+key+'，请用 scopeKey 关联',
-    `cardPlan.requiredChecks 的每个已确认条件 ${key} 都必须在某条 modelChecks 里用 scopeKey:${JSON.stringify(key)} 引用，并写实际判据。`);
+  for(const key of requiredChecks)if(!checks.some(c=>c?.scopeKey===key))report('缺少 modelChecks 中的现场条件校核 '+key+'，请用 scopeKey 关联',
+    `cardPlan.requiredChecks 的每个已确认条件 ${key} 都必须在某条 modelChecks 里用 scopeKey:${JSON.stringify(key)} 引用，并写实际判据。`,'modelChecks');
+  if(!linksKnown)rejectInvalid();
   const byId=new Map(tasks.map(t=>[t.id,t]));
   for(const id of used)for(const d of byId.get(id)?.dependencies??[])if(byId.has(d.cardId))used.add(d.cardId);
   const detached=tasks.filter(t=>!used.has(t.id)&&(t.expertCard||reviews.some(r=>r.problemId===t.id)));
@@ -183,7 +193,7 @@ export function modelPlan(parts,checks,tasks,assembly,reviews=[],requiredChecks=
         const path=[t.id];
         let last=t;
         for(;;){
-          const child=tasks.find(row=>!path.includes(row.id)&&row.dependencies.some(d=>d.cardId===last.id));
+          const child=tasks.find(row=>!path.includes(row.id)&&row.dependencies?.some(d=>d.cardId===last.id));
           if(!child)break;
           path.push(child.id);last=child;
         }
@@ -191,11 +201,12 @@ export function modelPlan(parts,checks,tasks,assembly,reviews=[],requiredChecks=
         return path.join(' → ')+(path.length===1?' 没有下游消费者':' 已有下游，但未接到验收终点')+
           '。核对末端输出 '+outputs.join('、');
       });
-      fail('没有接入尺寸或校核的题 '+names.join('、'),
+      report('没有接入尺寸或校核的题 '+names.join('、'),
         `以下题目悬空：${missing.join('；')}。沿真实取数方向接至 dimensions 的 mm 输出或 modelChecks[].basis 的最终判据，保留原有校核。不要只引用上游中间量。方法类卡按适用条件写清 cardReview.why。`,'modelChecks');
     }
-    if(methodOnly.length) return {parts,checks,methodOnly:methodOnly.map(t=>t.id)};
+    if(!invalid.length&&methodOnly.length) return {parts,checks,methodOnly:methodOnly.map(t=>t.id)};
   }
+  if(invalid.length)rejectInvalid();
   return {parts,checks};
 }
 

@@ -1,12 +1,12 @@
 import {boundEvidenceIssues} from './bound-evidence.js';
-import {deferredCheckState} from './deferred-evidence.js';
+import {deferredCheckState,provisionalComparison} from './deferred-evidence.js';
 import {createHash} from 'node:crypto';
 import {normalizeUnit,measured,unitsCompatible} from './project-plan.js';
 import {bindingPartIssues} from './cad-contract.js';
 
 const counts=new Set(['个','件','台','级','套','处','根','对','次','轴','齿','项','种','组','枚','count']);
 const number=String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
-const unitSymbol=String.raw`(?:[A-Za-zμΩ°℃%‰′″个件台级套处根对次轴齿项种组枚](?:[A-Za-zμΩ°℃%‰′″²³⁴⁵⁶⁻¹^0-9]|[·⋅*×/](?=[A-Za-zμΩ°℃%‰′″]))*|无量纲|无单位|[—–1])`;
+const unitSymbol=String.raw`(?:[A-Za-zμΩ°℃%‰′″人个件台级套处根对次轴齿项种组枚](?:[A-Za-zμΩ°℃%‰′″²³⁴⁵⁶⁻¹^0-9]|[·⋅*×/](?=[A-Za-zμΩ°℃%‰′″]))*|无量纲|无单位|[—–1])`;
 const wrapped=['()','（）','[]','［］','【】'].map(([left,right])=>
   '\\'+left+'[ \\t]*'+unitSymbol+'[ \\t]*\\'+right).join('|');
 const wrapper=new RegExp('^(?:'+wrapped+')$');
@@ -40,22 +40,23 @@ function rejectionReason(entries,value,unit){
 export function numericEvidence(log,outputs,values,owner){
   log=unitText(log.replace(/[−－]/g,'-').replace(/＝/g,'='));
   const keys=new Set(outputs.map(f=>f.key)), rows=new Map();
-  const names=[...log.matchAll(/(?<![\w.*/×÷·^+-])(?:([A-Za-z][\w-]*)\.)?([A-Za-z][\w-]*)\s*(?=[=≈：:])/g)]
+  const names=[...log.matchAll(/(?<![\w.*/×÷·^+-])(?<!\S[ \t]*[*/×÷·^+-][ \t]+)(?:([A-Za-z][\w-]*)\.)?([A-Za-z][\w-]*)\s*(?=[=≈：:])/g)]
     .filter(m=>{
       if(m[1]&&m[1]!==owner&&m[1]!=='f')m[2]=m[1]+'.'+m[2];
       return keys.has(m[2]);
     });
   for(const [i,m] of names.entries()){
     const body=log.slice(m.index+m[0].length,Math.min(m.index+1000,names[i+1]?.index??Infinity)).split(/[。\n]/,1)[0];
-    const clause=body.split(/[;；，,（【]/,1)[0];
+    // Skip inline factor labels and argument commas, never a separate equation.
+    const clause=body.replace(/(?<=[\w°℃%‰²³])[ \t]*(?:（\p{Script=Han}+）|\(\p{Script=Han}+\))(?=[ \t]*[*/×÷·^+=≈-])/gu,'')
+      .split(/[;；（【]|[,，](?![^()=;；]*\))/,1)[0];
     // Portable older receipts also pack "owner.a=2/b=3/c=4" together.
     const packed=/^=\s*([+-]?[\d.]+)\/([a-zA-Z][\w-]*)\s*=/.exec(clause);
     if(packed&&m[1]&&keys.has(m[1]+'.'+packed[2]))continue;
     if(/核查来源|来源核查|错误值|作废|不采用|已否定|有误|不应取|(?:^|[（(，])错误/.test(body.slice(0,80)))continue;
     const result=new RegExp('(?<![<>])(?:=|≈|:|：)\\s*'+quantity,'g');
-    // A multi-clause derivation may give the final root or sum at the end.
     const answers=[...clause.matchAll(result)];
-    const answer=answers[0]?.index===0?answers[0]:answers.at(-1)??[...body.split(/[（【]/,1)[0].matchAll(result)].at(-1);
+    const answer=answers[0]?.index===0?answers[0]:answers.at(-1);
     if(!answer)continue;
     const entries=rows.get(m[2])??[];
     entries.push(answer.slice(1));rows.set(m[2],entries);
@@ -345,6 +346,10 @@ export function assessmentIssues(s,card,data){
   for(const check of card.checks??[]){
     const submitted=Array.isArray(data.checks)&&data.checks.find(r=>r?.id===check.id);
     const calculated=Array.isArray(math?.checks)&&math.checks.find(r=>r?.id===check.id);
+    if(submitted?.passed===true&&(s.active?.comparisonRetry?.includes(check.id)||calculated?.acceptance==='unverified')){
+      if(!provisionalComparison(submitted))add(check.id,'unverified',[],'仅可确认本次设计比较，外证仍待核。禁止把未核依据改为验收通过。');
+      else submitted.acceptance='unverified';
+    }
     const mismatch=arithmeticConflict(submitted?.evidence);
     if(mismatch){
       add(check.id,'unverified',[],'检查依据算式不符 '+mismatch);
@@ -371,6 +376,11 @@ export function assessmentIssues(s,card,data){
         if(row===submitted)issues.at(-1).checkCorrection=true;
       }else if(row.passed===false&&(state!=='deferred'||rules.length)){
         add(check.id,row.status==='unverified'?'unverified':'failed',rules.flatMap(r=>[r.actual,r.limit]).filter(v=>typeof v==='string'),check.criterion+'。'+String(row.evidence).slice(0,180));
+        // Offer a local clarification only if every numerical comparison
+        // below is independently decidable and there are no other findings.
+        if(row===submitted&&row.status==='unverified'&&check.comparison&&rules.every(r=>
+          Number.isFinite(rows.get(r.actual)?.value)&&(Number.isFinite(r.limit)||Number.isFinite(rows.get(r.limit)?.value))))
+          issues.at(-1).comparisonReview=true;
       }
     }
     for(const comparison of rules){

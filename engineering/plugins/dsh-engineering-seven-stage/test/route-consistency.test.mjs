@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {excludedEvidence,routeConsistencyGaps} from '../lib/route-consistency.js';
+import {excludedEvidence,routeConsistencyGaps,projectionNotes} from '../lib/route-consistency.js';
 
 const check=method=>routeConsistencyGaps([{id:'roller',method}]);
+
+test('仅提示可直接复算的角度投影，保留舍入、复合式和无角度单位的原判据',()=>{
+  const notes=projectionNotes([{id:'ramp',checks:[{id:'rise',criterion:
+    '高度=3×40×sin(30°)≈59mm，分力=20·cos(60°)=11N；sin(45°)≈0.71，sin(30)=1，1+sin(30°)=1.5，sin(30°)=4/8'}]}]);
+  assert.deepEqual(notes.map(n=>[n.id,n.check]),[['ramp','rise'],['ramp','rise']]);
+  assert.match(notes[0].hint,/60mm/);
+  assert.match(notes[1].hint,/10N/);
+});
 
 test('首轮同时核对减法方向和操作数系数，按输入、依赖的实际顺序提示',()=>{
   const fit={id:'fit',role:'math',rule:'difference',inputs:[{key:'width',unit:'mm'}],
@@ -66,7 +74,9 @@ test('仅阻止用已排除的检查继续放行，保留待核说明、其他�
     {...row,checks:[{id:'t-test',criterion,...extra},{id:'geometry',criterion:'独立校核通过'}]},
     {id:'other',checks:[{id:'t-test',criterion:'验收通过'}]}],undefined,decision);
   for(const text of ['温升验收通过','样本待核但指标已达标','温升应≤40℃','判据待核，允许放行',
-    '已通过验收','按估值作为验收依据','符合验收要求','温升验收值为40℃','设计验收必须≤40℃，报告待核，不作放行']){
+    '已通过验收','按估值作为验收依据','符合验收要求','温升验收值为40℃','设计验收必须≤40℃，报告待核，不作放行',
+    '不列数值验收判据或放行结论但已放行','不出具放行结论，实测合格','不列试验数据，允许放行',
+    '温升不得超过40℃才可放行','温升不小于40℃的判据仅作待核说明，不列放行结论']){
     const [error]=testCheck(text);
     assert.ok(error,text);
     assert.equal(error.problemId,'drive');
@@ -77,7 +87,8 @@ test('仅阻止用已排除的检查继续放行，保留待核说明、其他�
   for(const text of ['温升待实测，暂不作性能放行','报告待查，不代表达标','安装位置另按图纸复核',
     '预估 20N≥10N 初值成立，强度待核，不作验收','温升限值待按报告核定，未签发验收结论',
     '待核，暂不作为验收放行依据','放行依据待补，是否达标须复核','不得以冻结值作为直接达标与放行依据',
-    '设计冷却流量20L≥10L；温升未测，不作性能放行'])
+    '本项仅作待核登记，不列数值验收判据或放行结论。','泵站振动待核，未出具放行结论',
+    '制冷机温升报告待核，不列出定量验收标准及放行依据','设计冷却流量20L≥10L；温升未测，不作性能放行'])
     assert.deepEqual(testCheck(text),[]);
   assert.equal(testCheck('温升验收通过',{},{scope:['【验收缺证】drive.t-test：待实测'],excludedOutputs:[]}).length,1);
   assert.equal(testCheck('仅作记录，旧值待核；初值 10N≥20N').length,1);

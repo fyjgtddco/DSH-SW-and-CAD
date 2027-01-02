@@ -20,7 +20,7 @@ stub.deregister();
 
 // The desktop host delivers caller-owned children through session/event and handle.result.
 // Its wait_agent only observes the caller's own next-step inbox.
-async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=false,journal=false,settling=false}={}) {
+async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=false,journal=false,settling=false,lastTurnEnd}={}) {
   const dir=mkdtempSync(join(tmpdir(),'dsh-terminal-')), taskId='terminal-fixture';
   const workflowFile=join(dir,'workflow.json'), stateFile=join(dir,taskId+'.expert.json');
   const read=()=>JSON.parse(readFileSync(stateFile,'utf8'));
@@ -57,6 +57,7 @@ async function fixture(t,{parallel=false,busyOnce=false,refuse=false,denyOnce=fa
       },isActive:()=>true},
       tools:{register:def=>{tool=def;}},on:(event,fn)=>hooks.set(event,fn),
       subagents:{
+        lastTurnEnd,
         interrupt:id=>interrupted.push(id),
         startActivation(spec){
           assert.equal(spec.parent,spec.label==='工程总控'?root:agents.get(read().workers.planner));
@@ -311,6 +312,33 @@ test('强停主会话会停下所有并行岗位，重启不自醒，仅本任�
   assert.equal((await h.call()).stoppedByUser,undefined);
 });
 
+test('重启后宿主仍留上次用户停止信号，只有原主会话显式 dispatch 才能恢复',async t=>{
+  const stop={kind:'aborted',reason:{kind:'user'}};
+  let stoppedId;
+  const h=await fixture(t,{lastTurnEnd:id=>id===stoppedId?{data:{turn:1,reason:stop}}:null}),a=h.spawned[0];
+  stoppedId=a.id;
+  h.event(h.root,stop);
+  h.drop(a);
+  h.boot();
+  assert.equal((await h.call()).stoppedByUser,true);
+  const other={id:'other',session:{id:'other',header:{id:'other',parentSession:null}}};
+  assert.equal((await h.call('dispatch',{},other)).ok,false);
+  assert.equal((await h.call('dispatch',{},h.agents.get('planner'))).ok,false);
+  assert.equal((await h.call()).stoppedByUser,true);
+  assert.deepEqual(h.prompts,[]);
+  const resumed=await h.call('dispatch');
+  assert.equal(resumed.phase,'solving');
+  assert.deepEqual(h.prompts,[a.id]);
+  assert.equal(h.read().rounds.used,0);
+  h.agents.set(a.id,a);
+  h.hook('session/event',a.session,{type:'turn/start',seq:4,data:{turn:2}});
+  assert.equal((await h.call()).phase,'solving');
+  h.event(a,stop,2);
+  for(let i=0;i<40&&h.read().phase!=='paused';i++)await delay(10);
+  assert.equal(h.read().phase,'paused');
+  assert.deepEqual(h.prompts,[a.id]);
+});
+
 test('统计传输重试时只计本次失败区间，非传输重试和迟到事件不重复累计',async t=>{
   const h=await fixture(t),agent=h.spawned[0];
   const emit=(type,time,fields={})=>h.hook('session/event',agent.session,{type,time,data:{turn:1,step:1,...fields}});
@@ -480,6 +508,21 @@ test('非前台并行 worker 报错仅替换它自己，保留另一个 worker �
   assert.equal(slots.find(row=>row.worker===h.spawned[2].id).runtime.rounds.used,1);
   assert.equal(slots.length,2);
   assert.equal(h.notifications.length,1);
+});
+
+test('2.4 缺证退回，派发和回合结算合计只通知主会话一次',async t=>{
+  const h=await fixture(t), a=h.spawned[0], s=h.read();
+  const {identity,worker}=s.active;
+  s.designAudit={identity,worker,parameters:{verdict:'return',route:'hash',
+    gaps:['【验收缺证】低温工况缺少电池放电折减试验依据和标准原文。']}};
+  s.pendingClose={identity,worker,receipt:{},submittedAt:Date.now()};
+  s.phase='closing';delete s.active;
+  h.save(s);
+  h.event(a,{kind:'completed'});
+  for(let i=0;i<40&&h.read().pendingClose;i++)await delay(10);
+  assert.equal(h.read().phase,'returned');
+  assert.equal(h.notifications.length,1);
+  assert.match(h.notifications[0][1],/returned.*decide_evidence/);
 });
 
 test('已提交的 worker 即使随后报错，也只结算一次，不重派和扣次数',async t=>{

@@ -53,14 +53,28 @@ try {
   assert.match(rejected.hint,/机械臂/);
   assert.equal(state().active.worker,worker);
   assert.ok(!state().baseline.proposed&&!state().pendingClose);
-  const accepted=await submit({functions:['机械手在工位之间搬运'],boundaries:['固定工具方向'],
-    acceptance:['可达各工位'],operatingConditions:['室内'],depth:'整机级'});
+  // 已答口径优先于原文。即使 functions 抄对了，其他段落也不能把同一额定值又算给人员。
+  const job=state();
+  job.baseline.requirement.text='救援机械臂可运送物资和载人大概在200kg的范围内';
+  job.baseline.inputs.scopeLoad={value:'只指货物，人员另计',unit:'text',source:{messageId:'clarification'}};
+  writeFileSync(path,JSON.stringify(job));
+  const clarified={functions:['机械手在工位之间搬运','只指货物，人员另计'],boundaries:['载货约 200 kg，人员质量另计'],
+    acceptance:['可达各工位'],operatingConditions:['室内'],depth:'整机级'};
+  const reversed={...clarified,boundaries:['载人约 200kg 范围内，货物另计']};
+  for(const params of [reversed,{...clarified,depth:'整机级，载人约 200 公斤'}]){
+    const conflict=await submit(params);
+    assert.equal(conflict.error,'PROJECT_SCOPE_CONFLICT');
+    assert.match(conflict.hint,/scopeLoad.*只指货物，人员另计/);
+    assert.ok(!state().baseline.proposed&&!state().pendingClose);
+  }
+  const accepted=await submit(clarified);
   assert.equal(accepted.phase,'closing',JSON.stringify(accepted));
   hooks.get('agent/turn-stopping')({agent:agents.get(worker)});
   await new Promise(resolve=>setTimeout(resolve,30));
   await call(root,'status');
   const legacy=state();
   assert.equal(legacy.question.kind,'startup');
+  const proposed=legacy.baseline.proposed;
   legacy.baseline.proposed=wrong;
   legacy.baseline.requirement={id:'aside',text:'当成bug记录吧'};
   writeFileSync(path,JSON.stringify(legacy));
@@ -70,5 +84,11 @@ try {
       content:[{type:'text',text:JSON.stringify({answers:[{id:questions[0].id,selected:['批准']}]})}]});
   assert.equal((await call(root,'capture',{messageId:'answer'})).error,'BASELINE_OFF_TASK');
   assert.ok(!state().startupApproval&&state().question.kind==='startup');
+  legacy.baseline.requirement=job.baseline.requirement;
+  legacy.baseline.proposed=proposed;
+  proposed.profile.find(row=>row.key==='limits').value='人员质量 0.2 吨';
+  writeFileSync(path,JSON.stringify(legacy));
+  assert.equal((await call(root,'capture',{messageId:'answer'})).error,'PROJECT_SCOPE_CONFLICT');
+  assert.ok(!state().startupApproval&&!state().baseline.frozen);
   console.log('PASS baseline subject and human message selection');
 } finally {rmSync(dir,{recursive:true,force:true});}

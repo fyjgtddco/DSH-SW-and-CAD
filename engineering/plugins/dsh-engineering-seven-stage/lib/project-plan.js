@@ -94,7 +94,8 @@ const UNIT_ALIASES=new Map([
 ]);
 export function normalizeUnit(unit) {
   if (typeof unit !== 'string') return '';
-  let u = unit.trim().replace(/\s+/g, '').replace(/[⋅×*]/g, '·').replace(/²/g, '^2').replace(/³/g, '^3');
+  const u = unit.trim().replace(/\s+/g, '').replace(/[⋅×*]/g, '·').replace(/²/g, '^2').replace(/³/g, '^3')
+    .replace(/(^|[·/])([mkcuμ]?m|in)([23])(?=$|[·/])/gi, '$1$2^$3');
   if (DIMENSIONLESS_UNITS.has(u)) return '1';
   if (DIMENSIONLESS_UNITS.has(u.toLowerCase())) return '1';
   if (UNIT_ALIASES.has(u)) return UNIT_ALIASES.get(u);
@@ -134,7 +135,9 @@ export function measured(value, unit, spec) {
     e.problemId = spec.key;
     e.expectedUnit = spec.unit;
     e.actualUnit = unit;
-    e.hint = `字段 ${spec.key} 的单位不匹配：期望 ${spec.unit}（规范化 ${want}），实际收到 ${unit === undefined ? '未提供' : JSON.stringify(unit)}（规范化 ${got}）。请按期望单位提交，或改用同一量纲族内的可换算单位（如 mm/cm/m、s/ms）。`;
+    const familiesHint = '功率 kW 与能量 kWh、时间 s 与能量 kWh 不能互换；请核对字段含义，不要用时间单位 m 代替 s 填进时长字段。';
+    e.hint = `字段 ${spec.key} 的单位不匹配：期望 ${spec.unit}（规范化 ${want}），实际收到 ${unit === undefined ? '未提供' : JSON.stringify(unit)}（规范化 ${got}）。请按期望单位提交，或改用同一量纲族内的可换算单位（如 mm/cm/m、s/ms）。`+
+      (String(spec.key).includes('.')?'字段名 '+spec.key.split('.').pop()+' 已写明的单位也须与 unit 一致。':'')+familiesHint;
     throw e;
   }
   const converted = scale && got !== want
@@ -205,6 +208,8 @@ function planInput(raw, confirmed, row, index) {
   }
   const reasons=[];
   if(raw.cardId||raw.field)reasons.push('cardId/field 属于上游引用');
+  if(spec.unit!=='text'&&(/placeholder/i.test(spec.key)||/(?:待定|临时|未定)占位/.test(raw.question)))
+    reasons.push('占位数值没有独立取值依据');
   if(![undefined,'design','设计初值','2.1 设计初值'].includes(raw.source))
     reasons.push('source='+String(raw.source).slice(0,40)+' 不是设计初值来源');
   for(const fieldName of ['question','status','evidenceStatus']){
@@ -236,6 +241,7 @@ export const numeric=row=>(row.role??'design')==='design'&&row.id!=='dsh-cad-han
   ?row.outputs.filter(o=>clean(o?.unit)&&!['text','yes-no'].includes(o.unit)):[];
 
 const nonPhysical=new Set(['1','text','yes-no','个','件','台','级','套','处','根','对','次','轴','齿','项','种','组','枚','count']);
+const dimensionless=unit=>nonPhysical.has(unit)&&unit!=='text'&&unit!=='yes-no';
 const descriptive=unit=>/清单|说明|字典|文本|结论|方案|枚举|时程|(?:表|图)$|^(?:string|dict(?:ionary)?|enum|list|object|bool(?:ean)?)$/i.test(unit);
 const physical=f=>!nonPhysical.has(normalizeUnit(f.unit))&&!descriptive(f.unit);
 const families=new Map(scales.flatMap(group=>{
@@ -255,9 +261,30 @@ function tableProvides(check,output){
   return check.tables?.some(t=>t.columns?.some(c=>norm(c)===key||norm(c)===withUnit));
 }
 
+// 只核对明确写入等式的上游字段。局部中间量和公式中的常量不能当成其它题的输出。
+function unboundOperands(equations,outputs,sources,produced){
+  const available=new Set([...sources.filter(f=>!['text','yes-no'].includes(f.unit)).flatMap(f=>[f.key,f.ref]),
+    ...outputs.map(o=>o.key)]);
+  const local=new Map(equations.map(([,name,rhs])=>[name,rhs.trim()]));
+  const missing=new Map();
+  const data=outputs.filter(o=>/[÷×*/]/.test(o.context?.datum)).map(o=>[null,o.key,String(o.context.datum)]);
+  for(const [,name,rhs] of [...equations,...data]){
+    if(!outputs.some(o=>o.key===name))continue;
+    for(const token of rhs.match(/\b[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)?/g)??[]){
+      const ref=local.get(token);
+      if(ref&&!/^[A-Za-z][\w-]*\.[A-Za-z][\w-]*$/.test(ref))continue;
+      const operand=ref??token;
+      if(available.has(operand)||!operand.includes('.')&&!produced.has(operand))continue;
+      if(!missing.has(name))missing.set(name,new Set());
+      missing.get(name).add(operand);
+    }
+  }
+  return missing;
+}
+
 // 识别 method 里显式的 v=drive.speed 一类变量声明。别名区分大小写，不能重复计算同一来源。
-function formulaInputs(row,output,values){
-  const symbols=new Map(),method=String(row.method??'');
+function formulaInputs(equations,output,values){
+  const symbols=new Map();
   function bind(name,source){
     symbols.set(name,symbols.has(name)&&symbols.get(name)!==source?null:source);
   }
@@ -265,7 +292,6 @@ function formulaInputs(row,output,values){
     bind(f.key,f.ref??f.key);
     if(f.ref)bind(f.ref,f.ref);
   }
-  const equations=[...method.matchAll(/(?<![\w.])([A-Za-z][\w-]*)\s*[=＝]\s*([^=＝,，、;；。\n]+)/g)];
   for(const [,name,rhs] of equations){
     const ref=rhs.trim();
     if(/^[a-zA-Z][\w-]*\.[a-zA-Z][\w-]*$/.test(ref))bind(name,symbols.get(ref));
@@ -315,7 +341,7 @@ function derivedQuantity(row,output,sources){
     if(!root)return;
     const extra=expression.slice(root[0].length);
     if(!expression.includes(')')||/[÷/]\s*\(?\s*0(?![\d.])/.test(expression)||
-       (extra.match(/[A-Za-z]\w*/g)??[]).some(name=>name!=='pi'&&resolve(name)!=='1'))return false;
+       (extra.match(/[A-Za-z]\w*/g)??[]).some(name=>name!=='pi'&&!dimensionless(resolve(name))))return false;
     const areas=equations.filter(([,name])=>name===root[1]);
     if(areas.length===1){
       const rhs=areas[0][2];
@@ -338,7 +364,7 @@ function derivedQuantity(row,output,sources){
       unresolved=true;
       continue;
     }
-    if(family!=='1')terms.push({family,divide});
+    if(!dimensionless(family))terms.push({family,divide});
   }
   if(terms.length!==2){
     if(terms.length>2&&quantityPairs[unit].some(([x,,y])=>terms.some(t=>t.family===x)&&terms.some(t=>t.family===y)))return false;
@@ -352,8 +378,10 @@ function derivedQuantity(row,output,sources){
 }
 
 // ponytail: 检查直接可代入的量纲和常见组合；跨量纲公式仍须在 method 点名操作数，由 Design 审核推导。
-function missingQuantities(row, outputs, sources) {
+function missingQuantities(row, outputs, sources, produced) {
   const values=sources.filter(physical), prose=[row.problem,row.method].join(' ');
+  const equations=[...String(row.method??'').matchAll(/(?<![\w.])([A-Za-z][\w-]*)\s*[=＝]\s*([^=＝,，、;；。\n]+)/g)];
+  const unbound=unboundOperands(equations,outputs,sources,produced);
   const units=new Set(values.map(f=>unitFamily(f.unit)));
   const has=(...unitsNeeded)=>unitsNeeded.some(u=>units.has(unitFamily(u)));
   const length=has('mm'), time=has('s'), area=has('mm²','m²','cm²');
@@ -369,6 +397,10 @@ function missingQuantities(row, outputs, sources) {
   let lengthOutput;
   for(const output of outputs){
     const unit=unitFamily(output.unit);
+    if(unbound.has(output.key)){
+      missing.add(output.key+' 公式的上游操作数 '+[...unbound.get(output.key)].join('、'));
+      continue;
+    }
     // 分项预算不能拿同单位的几何尺寸冒充目标。线量与角量互换还需独立的折算长度。
     if(/budget/i.test(output.key)||budget&&['mm','°'].includes(unit)){
       if(!values.some(f=>target(f)&&unitsCompatible(f.unit,output.unit))&&
@@ -399,6 +431,11 @@ function missingQuantities(row, outputs, sources) {
       }
       continue;
     }
+    const derived=derivedQuantity(row,output,sources);
+    if(derived===false){
+      missing.add(output.key+' 可代入且量纲正确的公式，请核对操作数和乘除方向');
+      continue;
+    }
     if(units.has(unit))continue;
     if(unit==='ms'&&(length&&(speed||accel)||rate))continue;
     if(unit==='mm'&&(sizing||time&&(speed||accel)))continue;
@@ -411,17 +448,22 @@ function missingQuantities(row, outputs, sources) {
     if(['w','kw'].includes(unit)&&(has('V')&&has('A')||has('J','kJ')&&time||force&&speed||has('N·m')&&rate||
       has('kg')&&has('J/(kg·K)','kJ/(kg·K)')&&has('K','℃','°C')&&time))continue;
     // 非内置公式只能解释明确写入等式左边的那一项，不能给同题其它输出兜底。
-    if(derivedQuantity(row,output,sources)??formulaInputs(row,output,values))continue;
+    if(derived??formulaInputs(equations,output,values))continue;
     if(unit==='mm')lengthOutput??=output;
     missing.add(({ms:'时间或节拍',mm:'长度或行程',N:'力或可推算载荷的工况量','N·mm':'转矩或力与力臂'})[unit]??output.unit+' 的定量依据');
   }
   return {missing:[...missing],lengthOutput};
 }
 
+// 求和保留文本前置的派工顺序和来源校验，只有声明为 text 的依赖不参加算术。
+const sumContext=(rule,d)=>rule==='sum'&&d?.unit==='text';
+const arithmeticOperands=({inputs,dependencies,rule})=>[...inputs,...dependencies.filter(d=>!sumContext(rule,d))];
+
 // 只信实际进包的输入和直接上游的真实输出，题面示例、卡号、间接依赖不能提供参数。
 export function dispatchInputGaps(rows,confirmed={}, {focus,lookupChecks=[]}={}) {
   const tasks=rows.filter(r=>key(r?.id)).map(normalizeDependencyInputs);
   const byId=new Map(tasks.map(t=>[t.id,t])), gaps=[];
+  const produced=new Set(tasks.flatMap(t=>Array.isArray(t.outputs)?t.outputs.map(o=>o?.key):[]));
   const review=focus&&new Set(focus.map(t=>t.id??t));
   const tables=new Map(lookupChecks.map(c=>[c.cardId,c]));
   for(const row of tasks){
@@ -448,9 +490,9 @@ export function dispatchInputGaps(rows,confirmed={}, {focus,lookupChecks=[]}={})
       const upstream=byId.get(d?.cardId);
       const f=upstream&&upstream!==row&&Array.isArray(upstream.outputs)
         &&upstream.outputs.find(o=>key(o?.key)&&o.key===d.field&&clean(o.unit)&&o.unit===d.unit);
-      if(f)sources.push({...f,ref:d.cardId+'.'+d.field});
-      else issue('PROJECT_DEPENDENCY_INVALID',row.id+' 未接入有效上游 '+d?.cardId+'.'+d?.field+':'+d?.unit+
+      if(!f)issue('PROJECT_DEPENDENCY_INVALID',row.id+' 未接入有效上游 '+d?.cardId+'.'+d?.field+':'+d?.unit+
         '，请核对题号、输出名和原单位。','dependencies['+i+']');
+      else if(!explicit||!sumContext(row.rule,d))sources.push({...f,ref:d.cardId+'.'+d.field});
     }
     const quantities=outputs.filter(o=>physical(o)&&!tableProvides(tables.get(row.id),o));
     if(!outputs.length||!explicit&&!quantities.length)continue;
@@ -461,7 +503,7 @@ export function dispatchInputGaps(rows,confirmed={}, {focus,lookupChecks=[]}={})
         row.rule==='compare'||row.role==='analyst'?sources.slice(0,2):sources;
       missing=operands.length&&operands.every(f=>!['text','yes-no'].includes(f.unit)&&unitsCompatible(f.unit,outputs[0].unit))
         ?[]:['与输出同量纲的数值操作数'];
-    }else ({missing,lengthOutput}=missingQuantities(row,quantities,sources));
+    }else ({missing,lengthOutput}=missingQuantities(row,quantities,sources,produced));
     if(missing.length){
       const lengthHint=lengthOutput?'待求 '+lengthOutput.key+'（'+lengthOutput.unit+'）。'+
         (sources.length?'已接入 '+sources.slice(0,3).map(f=>(f.ref??f.key)+'（'+f.unit+'）').join('、')+'，仍缺定量依据。':'')+
@@ -476,6 +518,19 @@ export function dispatchInputGaps(rows,confirmed={}, {focus,lookupChecks=[]}={})
 
 const reservedProblems=new Set(['baseline','route','route-options','route-screen','dsh-design-audit','dsh-math','dsh-coding','dsh-cad-handoff','final-review']);
 export const validProblemId=id=>key(id)&&!reservedProblems.has(id);
+
+// 元数只依赖声明的字段，不能因某个输入尚未核源而少算一个操作数。
+function arithmeticHint(spec) {
+  const {id,rule,inputs,dependencies,outputs}=spec;
+  const operands=arithmeticOperands(spec),count=operands.length;
+  const invalid=[...operands,...outputs].filter(f=>['text','yes-no'].includes(f?.unit)).map(f=>f.key??f.cardId+'.'+f.field);
+  if(['convert','sum','difference'].includes(rule)&&outputs.length===1&&
+    (rule==='sum'?count>=2:count===(rule==='convert'?1:2))&&!invalid.length)return;
+  const context=inputs.length+dependencies.length-count;
+  const note=context?'另有 '+context+' 项文本前置，仅作依据，不参与求和。':'';
+  const wrong=invalid.length?'非数值字段：'+invalid.join('、')+'。':'';
+  return `题 ${id} 当前 rule=${JSON.stringify(rule)}，操作数 ${count} 个，输出 ${outputs.length} 个。${note}${wrong}仅限数值，输出 1 个。rule 选 convert（1 项）、sum（至少 2 项）、difference（2 项 A−B），直齿中心距用 spurDistance。自定义公式用 role:"design" 并写明操作数和推导关系。`;
+}
 
 export function problem(spec,confirmed={}) {
   spec=normalizeDependencyInputs(spec);
@@ -565,15 +620,11 @@ export function problem(spec,confirmed={}) {
         '中心距计算按顺序依赖 z1、z2（单位 1）、V2-H01-003.module（mm），输出一个 mm 中心距。');
       return {...task,rule:spec.rule,source:'标准直齿中心距，须核对已选啮合路线与独立依据'};
     }
-    const count=inputs.length+dependencies.length;
-    need(['convert','sum','difference'].includes(spec.rule) && outputs.length === 1 &&
-      (spec.rule==='sum' ? count>=2 : count===(spec.rule==='convert'?1:2)) &&
-      [...inputs,...dependencies,...outputs].every(item=>!['text','yes-no'].includes(item.unit)),
-      'PROJECT_CALCULATION_RULE_REQUIRED',
-      `题 ${spec.id} 当前 rule=${JSON.stringify(spec.rule)}，操作数 ${count} 个，输出 ${outputs.length} 个。仅限数值，输出 1 个。rule 选 convert（1 项）、sum（至少 2 项）、difference（2 项 A−B），直齿中心距用 spurDistance。设计结论用 role:"design"。`);
+    const hint=arithmeticHint(spec);
+    need(!hint,'PROJECT_CALCULATION_RULE_REQUIRED',hint);
     task.rule = spec.rule;
     task.source = 'DSH arithmetic v1 / ' + spec.rule;
-    for (const operand of [...inputs,...dependencies]) measured(1, operand.unit, {key:spec.id+'.'+outputs[0].key,unit:outputs[0].unit});
+    for (const operand of arithmeticOperands(task)) measured(1, operand.unit, {key:spec.id+'.'+outputs[0].key,unit:outputs[0].unit});
   }
   if (role === 'analyst') {
     // ══ 【2026-12-25 第二轮 · BUG-09 修复】旧 hint 把四条形式规则整段罗列，不指出本次究竟哪条不满足；
@@ -685,6 +736,13 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
         e.message.startsWith('PROJECT_UNIT_MISMATCH')?['inputs','dependencies','outputs']:undefined);
       perProblem.push({error:String(e.message),problemId:raw?.id,missingPath:e.missingPath??(fields?path+'.'+fields[0]:path),
         ...(fields?{fields}:{}),...(e.hint?{hint:String(e.hint)}:{})});
+      if(e.message!=='PROJECT_CALCULATION_RULE_REQUIRED'&&raw?.rule!=='spurDistance'&&
+        (raw?.role==='programmer'||raw?.role==='math'&&raw.rule!=='compare')&&
+        [raw.inputs,raw.dependencies,raw.outputs].every(Array.isArray)){
+        const hint=arithmeticHint(raw);
+        if(hint)perProblem.push({error:'PROJECT_CALCULATION_RULE_REQUIRED',problemId:raw.id,
+          missingPath:'parameters.problems[id='+raw.id+'].rule',fields:['rule','role','inputs','dependencies','outputs'],hint});
+      }
       // 角色或算术规则不合格，仍可检查本题声明的输入、输出及依赖。只诊断，不签发。
       if(raw?.role&&raw.role!=='design')try{inspect.push(problem({...raw,role:'design'},confirmed));}
       catch { /* 字段本身不完整，保留上面的主错。 */ }
@@ -941,7 +999,7 @@ export function routePlan(problems, confirmed, modelUses=new Set(), limit=ROUTE_
     e.missingPath=first.missingPath;
     e.allowedValues=first.allowedValues;
     const hints = [];
-    if(perProblem.length)hints.push((perProblem.length>1?'首轮字段校验共 '+perProblem.length+' 道题校验不合格，可按题增量修正。':'')+
+    if(perProblem.length)hints.push((invalidIds.size>1?'首轮字段校验共 '+invalidIds.size+' 道题校验不合格，可按题增量修正。':'')+
       perProblem.map(x=>x.hint||x.error).join('；'));
     if(cycle)hints.push(cycle);
     if (fieldErrors.length) hints.push('字段/依赖问题：' + fieldErrors.map(x => (x.error ?? '') + (x.hint ? ' → ' + x.hint : '')).join('；'));
@@ -993,7 +1051,15 @@ export function verifyResult(task, active, data) {
   // 补充资料可以随包附带，求和只取计划登记的操作数。
   const count=task.rule==='sum'?task.inputs.length+task.dependencies.length:2;
   if(task.rule==='sum')need(count>=2&&operands.length>=count,'PROJECT_CALCULATION_RULE_REQUIRED');
-  const values=operands.slice(0,count).map(item=>measured(item.value,item.unit,{key:output.key,unit:output.unit}));
+  const values=operands.slice(0,count).flatMap((item,i)=>{
+    if(sumContext(task.rule,task.dependencies?.[i-task.inputs.length])){
+      need(item?.unit==='text'&&clean(item.value),'PROJECT_CALCULATION_RULE_REQUIRED');
+      return [];
+    }
+    need(item,'PROJECT_CALCULATION_RULE_REQUIRED');
+    return [measured(item.value,item.unit,{key:output.key,unit:output.unit})];
+  });
+  if(task.rule==='sum')need(values.length>=2,'PROJECT_CALCULATION_RULE_REQUIRED');
   const [first,second]=values;
   let expected;
   if (task.role === 'analyst' || task.rule==='compare') {

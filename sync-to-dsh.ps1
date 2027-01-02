@@ -363,6 +363,10 @@ if (-not (Test-Path $UiSrc)) {
         $embeddedRoot = Join-Path $nm 'dsh-sw-and-cad'
         if (Test-Path $embeddedRoot) {
             Copy-Tree $Root $embeddedRoot ('preset@' + $prof) 'dsh-sw-and-cad.preset-engineering.patch.yml'
+            # DSH decides whether a bundle may load from its package.json engines.dsh.
+            # Ship the updated manifest too, otherwise the installed copy keeps the
+            # stale runtime range while the repository copy already accepts 0.4.x.
+            Copy-Tree $Root $embeddedRoot ('manifest@' + $prof) 'package.json'
             Copy-Tree (Join-Path $Root 'engineering') (Join-Path $embeddedRoot 'engineering') ('embedded-engineering@' + $prof)
         }
         # Compaction engine: files only, never a bundle (see $CompactSrc above).

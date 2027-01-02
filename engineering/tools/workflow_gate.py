@@ -3380,7 +3380,7 @@ def cmd_init(task_desc, mode="2", *, force=False):
                 entry["next_command"] = f'engineering_analysis_step(taskId="{state["task_id"]}", action="status")'
                 entry["message"] = "沿用当前任务，查询工程分析进度和待答问题。"
             return {**entry, "resumed": True, "task": task_desc, "work_dir": state.get(WORKDIR_STATE_KEY)}
-        if _step_now in ("context_asked", "mechanics_done", "user_selected", "simulation_only"):
+        if _step_now in ("context_asked", "mechanics_done", "user_selected", "simulation_only", "analysis_only"):
             return {"ok": False, "gate": "INIT_BLOCKED_IN_PROGRESS", "step": _step_now,
                     "task_id": state["task_id"], "message": "任务正在进行，请用 workflow_gate.py gate-summary 查看下一步。"}
     # ── 【僵尸门禁修复】区分"真进行中"与"僵尸残留" ────────────────────────
@@ -4320,17 +4320,19 @@ def _archive_finished(state, done_count, total, message, *, automatic=False):
                 "error": "交付前总闸执行异常: %r" % (exc,),
                 "message": "交付检查不可用，拒绝归档。请检查 tools/mode2_flow.py。"}
     simulation = state.get("step") == "simulation_only"
+    analysis = state.get("step") == "analysis_only"
     if not _pd.get("ok"):
         blockers = _pd.get("blockers") or []
         return {"ok": False, "gate": "MODE2_PRE_DELIVERY_BLOCKED",
                 "step": state.get("step"), "blockers": blockers, "check_detail": _pd,
                 "message": "交付检查未通过。补齐下列各项后重试 workflow_gate.py select。\n"
                            + "\n".join(str(item) for item in blockers[:20])}
-    if simulation != bool(_pd.get("simulation_only")) or (simulation and (automatic or total)):
+    if (simulation != bool(_pd.get("simulation_only")) or analysis != bool(_pd.get("analysis_only"))
+            or ((simulation or analysis) and (automatic or total))):
         return {"ok": False, "gate": "MODE2_DELIVERY_MISMATCH",
                 "error": "当前流程与已批准的交付类型不符，请复核并重新登记编制。"}
 
-    if not simulation and not bypass_requested():
+    if not (simulation or analysis) and not bypass_requested():
         try:
             import defense_gate as _dg
             _dt = _dg.check_task_defense()
@@ -4389,7 +4391,7 @@ def _archive_finished(state, done_count, total, message, *, automatic=False):
                             "异常: %r\n\n"
                             "确需放行：DSH_DEFENSE_BYPASS=1（会留痕）。" % (_e_other,)),
             }
-    elif not simulation:
+    elif not (simulation or analysis):
         # 【合法绕行留痕】DSH_DEFENSE_BYPASS=1 跳过三防线，但必须记账（绝不静默）
         try:
             import defense_gate as _dg
@@ -4423,7 +4425,7 @@ def _archive_finished(state, done_count, total, message, *, automatic=False):
                 ]),
                 }
     _mark_finished(state, done_count, total, message)
-    if automatic or simulation:
+    if automatic or simulation or analysis:
         # room-end 不清理任务文件，仿真交付的 scripts/ 也必须保留。
         return {"ok": True, "step": "finished", "finished": True, "message": message}
     return _finish_room_delivery(state, done_count, total, message)
@@ -4694,6 +4696,8 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
     # 【bug4修复】已收尾的任务再次调用 select = 循环交代的源头，代码级拦截
     if state.get("step") == "simulation_only":
         return _archive_finished(state, 0, 0, "纯仿真交付验收记录已核对，保留脚本和报告。")
+    if state.get("step") == "analysis_only":
+        return _archive_finished(state, 0, 0, "方案报告版本已核对，待核指标仍未验证。")
     if state.get("step") == "finished":
         return {"ok": False, "gate": "ALREADY_FINISHED", "step": "finished",
                 "finished_at": state.get("finished_at"),
@@ -4948,6 +4952,7 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
         str(_sp_ticket or "") == str(_seven_ticket or ""))
     _sim_delivery = bool(_seven_ok and (_seven.get("simulation_only") is True
                                          or _seven.get("delivery") == "simulation-only"))
+    analysis = bool(_seven_ok and _seven.get("analysis_only") is True and _seven.get("delivery") == "analysis-only")
     _m2_block = {
         "plan_file": _m2mod.plan_path(_wd3),
         "analysis_engine": ANALYSIS_ENGINE,
@@ -4963,6 +4968,7 @@ def cmd_select(choice=None, parallel=None, unknown=None, brief=False):
         "plan_ticket": _sp_ticket,
         "ticket_matches_plan": bool(_seven_ticket_match),
         "simulation_only": bool(_sim_delivery),
+        **({"analysis_only": True, "delivery": "analysis-only"} if analysis else {}),
         **({"delivery": "simulation-only"} if _sim_delivery else {}),
         "authority": _m2mod.SUBPLAN_AUTHORITY,
         "rule": ("子代理数量不固定 —— 必须由【真实根会话】先让工程分析交出"
@@ -5138,6 +5144,7 @@ def _dispatch_rooms(state, _m2mod, _sp, _m2_block, choice, parallel, brief, *, f
     config = CHOICES.get(choice, {"label": "按已有方案建模" if supplied else "按已签核方案建模", "strategy": "parallel"})
     pconfig = PARALLEL_CHOICES[parallel]
     _sim_delivery = _m2_block.get("simulation_only", False)
+    analysis = _m2_block.get("analysis_only", False)
     _planned = _sp["rooms"]
     rooms = [(r["name"], r["type"]) for r in _planned]
     pmode = pconfig["mode"]
@@ -5145,7 +5152,7 @@ def _dispatch_rooms(state, _m2mod, _sp, _m2_block, choice, parallel, brief, *, f
     cfg.update(rooms_source="supplied_design" if supplied else "工程分析 read_design（roomProposal）",
                rooms_rationale=_sp.get("rationale"),
                room_parts={r["name"]: r.get("parts") or [] for r in _planned})
-    if not _sim_delivery:
+    if not (_sim_delivery or analysis):
         try:
             _sync = _m2mod.sync_rooms_snapshot(
                 rooms, _wd3, source="workflow_gate.select", task_id=state.get("task_id"))
@@ -5157,6 +5164,15 @@ def _dispatch_rooms(state, _m2mod, _sp, _m2_block, choice, parallel, brief, *, f
                    plan_snapshot_file=_sync.get("path"))
     state.update(step="user_selected", user_choice=choice, choice_detail=CHOICES.get(choice),
                  parallel_mode=pmode if _direct else parallel, subagent_config=cfg)
+    if analysis:
+        state["monitor_plan"] = {"ok": True, "skipped": True, "reason": "analysis-only"}
+        state["step"] = "analysis_only"
+        save_state(state)
+        return {"ok": True, "step": "analysis_only", "analysis_only": True, "delivery": "analysis-only",
+                "skip_modeling": True, "pending_rooms": [], "wave_rooms": [], "monitor_plan": state["monitor_plan"],
+                "report_header": _m2mod.analysis_report_header(design), "scope": design.get("scope"),
+                "message": "请在任务目录 reports/analysis.md 原样写入 report_header，再按已批准范围写方案、计算依据及待核项。"
+                           "不创建建模房间，不要求仿真程序，不宣称未核项达标。写完后再执行 workflow_gate.py select。"}
     if _sim_delivery:
         state["monitor_plan"] = {"ok": True, "skipped": True,
                                  "reason": "simulation-only：无建模房间，无需 SW 监控"}
@@ -6249,6 +6265,15 @@ def cmd_restart(room):
 
 def cmd_status():
     state = load_state()
+    owner, root = state.get(SEVEN_STAGE_ROOT_KEY), _trusted_root_session_id()
+    if owner and root and owner != root:
+        # 跨主会话不返回旧任务参数，也不在 status 推断是否允许归档。
+        stopped = bool(_user_stop_at(state))
+        return {"ok": True, "gate": "TASK_OWNED_BY_OTHER_SESSION", "ready": False,
+                "step": "stopped" if stopped else "other_session", "can_resume_automatically": False,
+                "next_action": "stop" if stopped else "workflow_gate.py gate-summary",
+                **({"stopped": True, "stoppedByUser": True} if stopped else {}),
+                "message": "已有工程属于其他主会话，不能在这里续跑。开新任务前请先查 workflow_gate.py gate-summary，核对 can_start_new_task。"}
     if state.get("step") in ("direct_modeling", "direct_planning"):
         return _direct_entry(state)
     # ══ 【2026-12-28 · 机械臂任务 20261228_171302_DF3A139E · BUG-001 修复】══════════════════════

@@ -18,17 +18,30 @@ let pendingList=null;
 let fullCache=null; // {at, records:[{number,title,status,effective,hcno}], pages}
 
 let catalogTerms;
-export function publicTerms(plan) {
+const privateTerm=/客户|甲方|乙方|项目|公司|专用|内部|保密/;
+export function publicTerms(plan,requested=[]) {
   if(!catalogTerms){
-    const keywords=new Set([...publicEquipment,'机械安全','机械制图','尺寸公差','滚动轴承','齿轮','机器人','工业机器人','工业机器人 安全','极限与配合','深沟球轴承']);
+    const keywords=new Set([...publicEquipment,'机械安全','机械制图','尺寸公差','滚动轴承','齿轮','机器人','工业机器人','工业机器人 安全','极限与配合','深沟球轴承','防结冰']);
     for(const c of catalog().cards.values())for(const word of c.keywords)
-      if(/^(?:[\p{Script=Han}]{2,12}|[A-Z]{2,10})$/u.test(word))keywords.add(word);
+      if(!privateTerm.test(word)&&/^(?:[\p{Script=Han}]{2,12}|[A-Z]{2,10})$/u.test(word))keywords.add(word);
     catalogTerms=keywords;
   }
   const words=new Set(catalogTerms);
   for(const f of plan?.specialtyChecks??[]) for(const word of [f.subject,...f.terms])
-    if(/^[\p{Script=Han}A-Za-z]{2,16}$/u.test(word))words.add(word);
+    if(!privateTerm.test(word)&&/^[\p{Script=Han}A-Za-z]{2,16}$/u.test(word))words.add(word);
+  // 只组合原公共词库中的词，不能把临时项目词、未识别片段或前一次组合递归加入公共词库。
+  for(const t of Array.isArray(requested)?requested.slice(0,12):[]){
+    if(typeof t==='string'&&!words.has(t)&&/^[\p{Script=Han}]{4,16}$/u.test(t)&&
+       !privateTerm.test(t)&&composed(t,3))words.add(t);
+  }
   return words;
+}
+
+function composed(term,remaining){
+  if(catalogTerms.has(term))return true;
+  if(remaining>1)for(let i=term.length-2;i>=2;i--)
+    if(catalogTerms.has(term.slice(0,i))&&composed(term.slice(i),remaining-1))return true;
+  return false;
 }
 
 function parseRows(html, receipt) {

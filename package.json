@@ -1,6 +1,6 @@
 {
   "name": "dsh-sw-and-cad",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "面向 CAD / SolidWorks 机械设计的 DeepSeek Harness 工程模式：从需求访谈、三维建模、有限元校核到工程图交付的完整 Agent 预设。",
   "keywords": [
     "deepseek-harness",
@@ -64,9 +64,24 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.0-rc.1 <0.4.0"
+    "dsh": ">=0.2.0-rc.1 <0.4.0 || ^0.4.0-rc.2"
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "files": [
+    "dsh-sw-and-cad.patch.yml",
+    "dsh-sw-and-cad.preset-engineering.patch.yml",
+    "engineering/README.md",
+    "engineering/skills/**/*.md",
+    "engineering/plugins/dsh-engineering-{ui,seven-stage,context-isolation}/{package.json,lib/**/*.{js,mjs,css,json,jsonl,md}}",
+    "engineering/plugins/dsh-engineering-ui/{icon.svg,locale/*.json}",
+    "engineering/plugins/dsh-engineering-seven-stage/tools/*.mjs",
+    "engineering/tools/*.py",
+    "!engineering/tools/test_*.py",
+    "engineering/tools/{ac_rules,expert-cards,fault_codes,pages_manifest}.json",
+    "engineering/tools/cadx.lsp",
+    "engineering/tools/solidworks-modeling.md",
+    "engineering/tools/{examples,physics,sw_monitor,webots_mcp}/**/*.{py,mjs,json,txt,md}"
+  ]
 }

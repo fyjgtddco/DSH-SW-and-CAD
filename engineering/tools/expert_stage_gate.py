@@ -194,7 +194,7 @@ def _handoff_mismatch(state, handoff):
     纯仿真路径（【2026-12-20 · BUG-003】总控整卡排除 dsh-cad-handoff）：该卡不得出现在
     results 中，handoff.rooms 必须为空；由 read_design 的纯仿真分支继续核对排除记录。
     """
-    if handoff.get("delivery") == "simulation-only":
+    if handoff.get("delivery") in ("simulation-only", "analysis-only"):
         return "dsh-cad-handoff" in state.get("results", {}) or handoff.get("rooms") != []
     return state["results"]["dsh-cad-handoff"]["parameters"]["rooms"]["value"] != handoff["rooms"]
 
@@ -661,10 +661,16 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
     #   所有保留题的存档哈希与复核索引逐项一致、独立复核通过。
     #   ★ 纯仿真凭证不得被当作可建模凭证：返回 simulation_only=True 且 rooms=[]，
     #     register-design 只登记为「无建模房间」；
-    simulation = handoff.get("delivery") == "simulation-only"
-    if simulation:
+    delivery = handoff.get("delivery")
+    analysis = delivery == "analysis-only"
+    if analysis:
+        waived = depth_metadata.get("depth_decision", {}).get("excludedOutputs")
+        if (not project or not routed or state.get("analysisOnly") is not True
+                or not isinstance(waived, list) or "dsh-cad-handoff.cadSpec" not in waived):
+            return denied("方案报告须由真人确认排除制造级 CAD 交接。", code="PROJECT_REVIEW_STALE")
+    if analysis or delivery == "simulation-only":
         excluded = handoff.get("excludedCards") or []
-        expected_spec = {"delivery": "simulation-only",
+        expected_spec = {"delivery": delivery,
                          "excludedCards": [row.get("cardId") for row in excluded],
                          "parts": [], "placement": []}
         if (not any(row.get("cardId") == "dsh-cad-handoff" for row in excluded)
@@ -674,18 +680,19 @@ def _read_expert_design(path, task_id, root_session_id, sealed_ticket, include_r
                 or any(row["parameters"].get("cadSpec") is not None for row in record_list)
                 or {k: handoff["cadSpec"].get(k) for k in ("delivery", "excludedCards", "parts", "placement")}
                    != expected_spec):
-            return denied("纯仿真交付的排除决定或签核规格不一致。", code="EXPERT_CAD_SPEC_INVALID")
+            return denied("免建模交付的排除决定或签核规格不一致。", code="EXPERT_CAD_SPEC_INVALID")
         if any(b["part"] != "assembly" for b in bindings):
-            return denied("纯仿真交付没有制造零件，参数不得绑定到实体零件。", code="CARD_BINDING_PART_UNKNOWN")
-        result = {"ok": True, "task_id": task_id, "delivery": "simulation-only",
-                  "simulation_only": True, "skip_modeling": True, "rooms": [],
+            return denied("免建模交付没有制造零件，参数不得绑定到实体零件。", code="CARD_BINDING_PART_UNKNOWN")
+        result = {"ok": True, "task_id": task_id, "delivery": delivery,
+                  delivery.replace("-", "_"): True, "skip_modeling": True, "rooms": [],
                   "excluded_cards": [{"cardId": row.get("cardId"), "decision": row.get("decision")}
                                      for row in excluded],
                   "ticket": hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False,
                                       separators=(",", ":")).encode("utf-8")).hexdigest(),
                   "revision": int(state["baselineVersion"]),
                   "analyst_session_id": state["workers"]["design"],
-                  "rationale": "纯仿真交付：总控已整卡排除制造级 CAD 交接，不建建模房间；按已批准的仿真规格直接生成可运行仿真程序",
+                  "rationale": ("按已批准范围交付方案分析报告，列明待核项目，不进行制造级 CAD 交接。" if analysis else
+                                "纯仿真交付：总控已整卡排除制造级 CAD 交接，不建建模房间；按已批准的仿真规格直接生成可运行仿真程序"),
                   "scope": state["baseline"]["depth"], "cad_spec": handoff["cadSpec"],
                   "design_inputs": state["baseline"]["inputs"], **depth_metadata}
         if sealed_ticket is not None and result["ticket"] != sealed_ticket:

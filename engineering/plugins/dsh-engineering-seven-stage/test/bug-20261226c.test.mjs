@@ -137,6 +137,29 @@ for (const first of ['replan','decide_evidence']) test('混合退回先 '+first+
   }finally{h.cleanup();}
 });
 
+test('混合退稿可先修题一次，保留待核项并禁止覆盖已登记修订',async()=>{
+  const h=makeHost();
+  try{
+    const gaps=['风机无对应校核题，噪声另取证，后续无承接题','【验收缺证】fan.noise：缺少额定转速噪声报告'];
+    const {s}=seedDesignReturn(h,{gaps,missingSpecialty:false});
+    s.modelScope=false;
+    writeFileSync(h.statePath,JSON.stringify(s));
+    const info=(await h.call(h.root,'dispatch')).evidenceUnavailable;
+    assert.deepEqual(info.gaps,gaps.slice(1));
+    assert.equal(info.designFirst,true);
+    const reason='增补风机工况的噪声判据与负责核对的设计题';
+    assert.equal((await h.call(h.root,'replan',{reason})).queued,true);
+    assert.equal((await h.call(h.root,'replan',{reason:reason+'覆盖意见',designFirst:true})).error,'REPLAN_ALREADY_QUEUED');
+    assert.equal((await h.call(h.root,'replan',{designFirst:true})).applied,true);
+    const pending=h.state().active.packet.request;
+    assert.equal(pending.reason,reason);
+    assert.equal(pending.designFirst,true);
+    assert.deepEqual(pending.designFeedback.gaps,gaps);
+    assert.equal((await h.call(h.root,'replan',{reason,designFirst:true})).ok,false);
+    assert.equal(h.state().auditReplans,1);
+  }finally{h.cleanup();}
+});
+
 test('制冷系统的验收证据与设计问题并列时，立即一次性列清，补交不等于通过',async()=>{
   const h=makeHost();
   try{
@@ -159,6 +182,73 @@ test('制冷系统的验收证据与设计问题并列时，立即一次性列�
     assert.equal(result.replanned,true);
     assert.equal(h.state().active.packet.request.priorEvidenceDecision.verified,false);
     assert.equal(h.state().auditReplans,1);
+  }finally{h.cleanup();}
+});
+
+test('泵站旧稿只将确有改动且明确关闭的同字段说明移出待办，保留同工况原要求',async()=>{
+  const old='【验收缺证】pump.head：工况为低温；所缺依据为原厂扬程曲线。';
+  const expanded='【验收缺证】pump.head、pump.flow：工况为低温；所缺依据为流量范围。';
+  const other=old.replace('低温','常温');
+  const prior='【定义补正】pump.head：标高与扬程的基准混淆。';
+  const note='【定义补正已关闭】上版 pump.head 已在本版统一为入口中心标高；该设计缺口已闭合，仅保留以上两项验收缺证。';
+  for(const [line,changed,n] of [[note,['pump'],0],[note,[],1],[note.replace('head','flow'),['pump'],1],
+    [note.replace('；','，复核不通过，安全裕量为负；'),['pump'],1],
+    [note+'但仍缺少上游水位。',['pump'],1],[note.replace('已闭合','尚未闭合'),['pump'],1]]){
+    const h=makeHost();
+    try{
+      const gaps=[expanded,other,line,old];
+      const {s}=seedDesignReturn(h,{gaps,missingSpecialty:false});
+      Object.assign(s.cards[0],{id:'pump',outputs:[{key:'head',unit:'m'},{key:'flow',unit:'L/s'}]});
+      s.route.parameters.reviewScope={mode:'delta',designFirst:true,priorGaps:[old,other,prior],changed};
+      s.phase='returned';
+      s.evidenceUnavailable={blockingGaps:1,required:[expanded,other,old],gaps:[expanded,other,old],terms:[]};
+      writeFileSync(h.statePath,JSON.stringify(s));
+      const r=await h.call(h.root,'status');
+      assert.equal(r.evidenceUnavailable.blockingGaps,n,line);
+      assert.equal(r.evidenceUnavailable.required.length,2);
+      assert.match(r.evidenceUnavailable.required.join(' '),/原厂扬程曲线/);
+      assert.deepEqual(h.state().designAudit.parameters.gaps,gaps);
+      if(!n){
+        assert.equal((await h.call(h.root,'replan')).error,'EVIDENCE_DECISION_REQUIRED');
+        assert.equal((await h.call(h.root,'decide_evidence',{choice:'relax'})).error,'EVIDENCE_ACCEPTANCE_REQUIRED');
+        const q=await h.call(h.root,'decide_evidence',{choice:'reduce_depth',depth:'仅外形测试'});
+        const questions=q.question.items;
+        assert.ok(questions[0].question.includes(old)&&questions[0].question.includes(expanded));
+        h.root.session.deriveMessages().push(
+          {role:'assistant',content:[{type:'tool-call',name:'ask_user_question',id:'ask-depth',arguments:{questions}}]},
+          {id:'depth-answer',role:'tool',toolCallId:'ask-depth',source:{kind:'tool',callId:'ask-depth'},
+            content:[{type:'text',text:JSON.stringify({answers:[{id:questions[0].id,selected:['批准']}]})}]});
+        await h.call(h.root,'capture');
+        const approval=h.state().baseline.depthDecision;
+        assert.deepEqual(new Set(approval.scope),new Set([...r.evidenceUnavailable.required,old,expanded]));
+        assert.equal(approval.verified,false);
+      }
+    }finally{h.cleanup();}
+  }
+});
+
+test('补证关联机组工况和原文位置，标准目录和没有条文的链接不得触发复审',async()=>{
+  const h=makeHost();
+  try{
+    const gaps=['【验收缺证】fan.noise：工况为低速；所缺依据为原厂噪声实测数据。'];
+    seedDesignReturn(h,{gaps,missingSpecialty:false});
+    await h.call(h.root,'dispatch');
+    const send=source=>h.call(h.root,'decide_evidence',{choice:'supplement',scope:'acceptance',sources:[source]});
+    const lead={title:'机组试验记录 R4',url:'https://example.org/index'};
+    for(const src of [lead,lead.url,'GB/T 0000-2020 机组试验方法（国家标准全文公开系统，用于声压级验收）']){
+      assert.equal((await send(src)).error,'EVIDENCE_CONTENT_REQUIRED');
+      assert.equal(h.state().active,undefined);
+    }
+    const report={...lead,field:'fan.noise',condition:'低速',location:'第3页表4',excerpt:'合成测试记录，低速 45 dB。'};
+    assert.equal((await send({...report,field:'pump.noise'})).error,'EVIDENCE_FIELD_INVALID');
+    const r=await send(report);
+    assert.equal(r.ok,true,r.hint);
+    const policy=h.state().active.packet.evidencePolicy;
+    assert.equal(policy.verified,false);
+    assert.deepEqual(policy.scope,gaps);
+    assert.match(policy.sources[0],/fan\.noise.*低速.*第3页表4.*45 dB/);
+    assert.equal((await h.call(h.root,'replan',{reason:'旧的修订指令不应打断正在进行的复审'})).error,'DESIGN_REPLAN_DENIED');
+    assert.equal(h.state().active.identity.stepId,'2.4');
   }finally{h.cleanup();}
 });
 

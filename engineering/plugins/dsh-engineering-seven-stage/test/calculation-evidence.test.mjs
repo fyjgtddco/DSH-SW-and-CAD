@@ -53,6 +53,29 @@ test('严格区分缺项、无单位、异单位、错误符号和同键冲突�
   assert.deepEqual(verify('tilt=7°；f.tilt=7（deg）；sensor.tilt=7(°)'),[]);
 });
 
+test('人数须显式给出单位，长度因子支持简写幂但不能换量纲、倍率或变量名',()=>{
+  const verify=(unit,token)=>numericEvidence('crew=1'+token,[{key:'crew',unit}],{crew:measure(1,unit)},'lift');
+  for(const [unit,token] of [['人','人'],['人',' 人'],['m2','m²'],['mm³',' mm3'],['kg/m²',' kg/m2'],['m3/h',' m^3/h']])
+    assert.deepEqual(verify(unit,token),[],token);
+  for(const [unit,token] of [['人',''],['人','个'],['m2','mm²'],['m2','m³'],['kg/m2','kg/mm²'],['rpm2','rpm²']])
+    assert.equal(verify(unit,token).length,1,token);
+});
+
+test('操作数不算赋值，式内注释不断开算式，分句后的其他尺寸不能充当结果',()=>{
+  const verify=(text,unit='kg',n=2)=>numericEvidence(text,[{key:'x',unit}],{x:measure(n,unit)},'lift');
+  for(const operand of ['x','f.x','lift.x']) {
+    assert.deepEqual(verify('x=2 kg；total=a + '+operand+' = 8 kg'),[]);
+    assert.equal(verify('total=a + '+operand+' = 2 kg')[0]?.reason,'missing');
+  }
+  assert.deepEqual(verify('x=100 Wh×0.8（效率）×0.5（可用系数）=40 Wh','Wh',40),[]);
+  assert.deepEqual(verify('x=max(5, 8)×0.25=2 kg'),[]);
+  assert.deepEqual(verify('x=0.8（折减）× 0.5=0.4','1',0.4),[]);
+  assert.equal(verify('x=0.8（折减）× 0.5','1',0.8).length,1);
+  assert.equal(verify('x=（未知）+2 kg').length,1);
+  assert.equal(verify('x=(b^4−(b−2t)^4)/(6b)，其中 b=100 mm，t=6 mm，内宽 b−2t=88 mm','mm',88)[0]?.reason,'missing');
+  assert.equal(verify('x=a/b；other.x=2 kg')[0]?.reason,'missing');
+});
+
 test('相同数值不能跨字段或从其他对象借用，已命名字段仍需分别给出单位',()=>{
   const outputs=['a','b'].map(key=>({key,unit:'mm'})), values={a:measure(6,'mm'),b:measure(6,'mm')};
   const verify=text=>numericEvidence(text,outputs,values,'plate').map(e=>[e.field,e.reason]);

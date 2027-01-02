@@ -1386,8 +1386,11 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
     # 建模房间。旧代码在这里强制要求 rooms 非空（至少 1 间）→ 纯仿真批准后仍被拒。
     # 现在：simulation-only 凭证登记为「零建模房间」的仿真交付编制——不创建任何建模小屋、
     # 不登记监控器；但凭证本身仍要通过 read_design 的全部校验（真人批准/存档哈希/独立复核）。
-    _sim = bool(draft.get("simulation_only")) and str(draft.get("delivery") or "") == "simulation-only"
-    if _sim:
+    delivery = draft.get("delivery")
+    no_cad = {}
+    if delivery in ("simulation-only", "analysis-only") and draft.get(delivery.replace("-", "_")) is True:
+        no_cad = {"delivery": delivery, delivery.replace("-", "_"): True, "skip_modeling": True,
+                  "excluded_cards": draft.get("excluded_cards") or []}
         _norm = {"ok": True, "rooms": [], "auto_added_final_rooms": None}
     else:
         _norm = _normalize_rooms_from_design(draft.get("rooms"), draft.get("rationale"))
@@ -1412,9 +1415,7 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
         "scope": draft.get("scope"),
         "design_inputs": draft["design_inputs"],
         "cad_spec": draft["cad_spec"],
-        **({"delivery": "simulation-only", "simulation_only": True,
-            "excluded_cards": draft.get("excluded_cards") or [],
-            "skip_modeling": True} if _sim else {}),
+        **no_cad,
         **({"parameter_bindings": draft["parameter_bindings"]} if draft.get("parameter_bindings") else {}),
         "registered_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "registered_by": actor or "root",
@@ -1426,8 +1427,7 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
         "scope": draft.get("scope"),
         "count": len(rooms),
         "rooms": rooms,
-        **({"delivery": "simulation-only", "simulation_only": True, "skip_modeling": True,
-            "excluded_cards": draft.get("excluded_cards") or []} if _sim else {}),
+        **no_cad,
         "seven_stage_ticket": ticket,
         "seven_stage_revision": revision,
         "analyst_session_id": analyst,
@@ -1437,8 +1437,8 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
     plan["subagent_config"] = {
         "rooms": _snap,
         "total_rooms": len(_snap),
-        "rooms_source": ("工程分析 read_design（纯仿真交付：总控已整卡排除制造级 CAD 交接，不建建模房间）"
-                         if _sim else "工程分析 read_design（已批准的建模编制）"),
+        "rooms_source": ("工程分析 read_design（已排除 CAD 交接，不建建模房间）"
+                         if no_cad else "工程分析 read_design（已批准的建模编制）"),
         "rooms_rationale": str(draft.get("rationale")).strip(),
         "room_parts": {r["name"]: r.get("parts") or [] for r in rooms},
         "room_types_normalized": [{"room": r["name"], "raw": r.get("type_raw"),
@@ -1447,7 +1447,7 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
         "synced_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "synced_from": "expert_cards",
         "task_id": _tid,
-        **({"simulation_only": True, "delivery": "simulation-only"} if _sim else {}),
+        **no_cad,
     }
     save_plan(plan, work_dir)
     if include_records and draft.get("design_record") is not None:
@@ -1473,11 +1473,11 @@ def register_design_plan(work_dir=None, include_records=False, actor=None):
             "rooms_snapshot": _snap,
             "auto_added_final_rooms": _norm.get("auto_added_final_rooms"),
             "plan_file": plan_path(work_dir),
-            **({"simulation_only": True, "delivery": "simulation-only", "skip_modeling": True,
-                "excluded_cards": draft.get("excluded_cards") or []} if _sim else {}),
-            "note": (("本任务为纯仿真交付（已整卡排除 dsh-cad-handoff）：编制已登记为 0 个建模房间，"
+            **no_cad,
+            "note": ("方案分析已登记，无建模房间。执行 workflow_gate.py select 取得报告要求。" if no_cad.get("analysis_only") else
+                     ("本任务为纯仿真交付（已整卡排除 dsh-cad-handoff）：编制已登记为 0 个建模房间，"
                       "不创建任何建模小屋、不调用 SW 建模；请按已批准的仿真规格生成并交付可运行仿真程序。")
-                     if _sim else
+                     if no_cad else
                      ("编制已落盘并登记工程分析凭证（ticket/revision/analyst）。"
                       "建模小屋必须严格按此编制创建，数量不得固定。"))}
 
@@ -1608,12 +1608,34 @@ def plan_matches_design(plan, design, task_id):
             and plan.get("seven_stage_ticket") == design["ticket"]
             and plan.get("seven_stage_revision") == design.get("revision")):
         return False
-    if design.get("simulation_only") is True:
-        return (plan.get("simulation_only") is True and design.get("delivery") == "simulation-only"
+    if design.get("analysis_only") or design.get("simulation_only"):
+        kind = "analysis_only" if design.get("analysis_only") else "simulation_only"
+        return (plan.get(kind) is True and design.get(kind) is True and design.get("delivery") == kind.replace("_", "-")
+                and plan.get("delivery", "simulation-only") == design["delivery"]
+                and not (plan.get("analysis_only") and plan.get("simulation_only"))
                 and plan.get("rooms") == design.get("rooms") == [] and plan.get("count") == 0)
     norm = _normalize_rooms_from_design(design.get("rooms"), design.get("rationale"))
-    return (norm.get("ok") and not plan.get("simulation_only")
+    return (norm.get("ok") and not plan.get("simulation_only") and not plan.get("analysis_only")
             and plan.get("rooms") == norm["rooms"] and plan.get("count") == len(norm["rooms"]))
+
+
+def analysis_report_header(design):
+    return "# 工程方案分析\n\n任务 " + design["task_id"] + "\n批准版本 " + design["ticket"] + "\n"
+
+
+def _analysis_blocker(work_dir, design):
+    base = os.path.realpath(_plan_dir(work_dir))
+    path = os.path.realpath(os.path.join(base, "reports", "analysis.md"))
+    try:
+        if os.path.commonpath([base, path]) == base and os.path.isfile(path):
+            with open(path, encoding="utf-8-sig") as f:
+                report = f.read()
+            header = analysis_report_header(design)
+            if report.startswith(header) and report[len(header):].strip():
+                return None
+    except (OSError, ValueError) as exc:
+        return "无法读取方案报告：%s" % exc
+    return "请在任务目录 reports/analysis.md 保留本版标题并补充方案、计算和待核说明：\n" + analysis_report_header(design)
 
 
 def _simulation_blocker(work_dir, design):
@@ -1707,14 +1729,15 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
     # 每次【重算】，不采信任何落盘结论：验收之后若模型/凭据/台账被改动，
     # 这里必须立刻变 stale 并拒绝交付。
     simulation = bool(_ss.get("ok") and _ss.get("simulation_only") is True)
+    analysis = bool(_ss.get("ok") and _ss.get("analysis_only") is True)
     if _ss.get("ok") and sp and not plan_matches_design(sp, _ss, current_task_id(work_dir)):
         blockers.append("编制与当前任务或批准的房间不符，请重新登记。")
-    if simulation:
-        blocker = _simulation_blocker(work_dir, _ss)
+    if simulation or analysis:
+        blocker = _analysis_blocker(work_dir, _ss) if analysis else _simulation_blocker(work_dir, _ss)
         if blocker:
             blockers.append(blocker)
     _pv = None
-    if require_monitor and not simulation:
+    if require_monitor and not (simulation or analysis):
         try:
             import sw_monitor_client as _mc_vt
             _pv = _mc_vt.call("verify-task", {})
@@ -1730,7 +1753,7 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
 
     # ── ④ ★ 交付前必须有一份汇总 docx ───────────────────────────────
     _docx = None
-    if require_monitor and not simulation and not supplied:
+    if require_monitor and not (simulation or analysis) and not supplied:
         _docx = _check_docx_deliverable(work_dir=work_dir,
                                         registry_work_dir=registry_work_dir)
         if not _docx.get("ok"):
@@ -1751,6 +1774,7 @@ def pre_delivery_check(work_dir=None, registry_work_dir=None, require_monitor=Tr
     _banned = ["三防线全部签发", "三防线均已签发", "全部签发", "三道防线全部通过"]
     return {"ok": not blockers, "blockers": blockers, "checked": True,
             "simulation_only": bool(simulation),
+            "analysis_only": analysis,
             "analysis_engine": None if supplied else ANALYSIS_ENGINE,
             # ── 【A8】强放行披露（交付文案的强制输入）──────────────────────
             "bypass": _bypass,

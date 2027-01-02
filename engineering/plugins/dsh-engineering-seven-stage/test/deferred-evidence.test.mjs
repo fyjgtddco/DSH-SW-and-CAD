@@ -4,7 +4,8 @@ import {createHash} from 'node:crypto';
 import {mkdtempSync,rmdirSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {trustedDepthDecision,deferredCheckIds,deferredCheckState} from '../lib/deferred-evidence.js';
+import {trustedDepthDecision,deferredCheckIds,deferredCheckState,pendingReviewChecks} from '../lib/deferred-evidence.js';
+import {routeConsistencyGaps} from '../lib/route-consistency.js';
 
 function approved(t,scope={}){
   const dir=mkdtempSync(join(tmpdir(),'dsh-depth-'));
@@ -37,6 +38,25 @@ test('原签发跨重排及总控接替仍有效，旧审批只恢复有题号�
   assert.deepEqual(deferredCheckIds(empty,empty.cards[0]),[]);
   const current=approved(t,{excludedChecks:['fan-A.temperature']});
   assert.deepEqual(deferredCheckIds(current,current.cards[0]),['temperature']);
+});
+
+test('补充确认只提议独立的外证，保留失败、比较和设计校核',t=>{
+  const id='fan-A.c-sound-1',ref={target:'fan-A',checkId:'c-sound-1',status:'unverified',fields:[]};
+  const s=approved(t,{excludedChecks:[id],reviewChecks:[{id,criterion:'原设计噪声与外证待核'}]});
+  const card=s.cards[0],check=card.checks[0];
+  s.route={parameters:{reviewScope:{sourceIssues:[ref,{...ref,checkId:'temperature',fields:['temperature']}]}}};
+  assert.deepEqual(pendingReviewChecks(s).map(c=>c.id),[id]);
+  const state=row=>deferredCheckState(s,card,check,{id:check.id,evidence:'仅按设计初值核对，试验待核',...row});
+  assert.equal(state({passed:true}),'invalid');
+  assert.equal(state({passed:false,status:'unverified'}),'deferred');
+  assert.deepEqual(routeConsistencyGaps(s.cards,null,s.baseline.depthDecision),[]);
+  card.checks=[check];
+  assert.match(routeConsistencyGaps(s.cards,null,s.baseline.depthDecision)[0].hint,/独立设计校核/);
+  check.comparison={actual:'noise',operator:'<=',limit:50};
+  assert.deepEqual(pendingReviewChecks(s),[]);
+  delete check.comparison;
+  s.referrals=[{parameters:{assessment:[{...ref,status:'failed'}]}}];
+  assert.deepEqual(pendingReviewChecks(s),[]);
 });
 
 test('不采信自报降深、已改审批、跨任务凭证、变造的原始文件',t=>{

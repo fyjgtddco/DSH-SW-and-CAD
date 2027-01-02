@@ -3,6 +3,20 @@
 // These never grant a card, imply a design condition or supply a parameter.
 // Keep a search slot for an explicit condition even when three longer
 // equipment names would otherwise push it out of the query.
+// 资料情况三选一：流程开始前先问，答案写入基线 scopeMaterials。
+// 选项原文固定，不能改写或增删；用于决定主对话是否获准联网搜索。
+export const MATERIAL_OPTIONS=['我有，但是部分需要你联网搜索','我没有，都需要你联网搜索','我有，无需你联网搜索'];
+export const MATERIAL_PARTIAL=MATERIAL_OPTIONS[0], MATERIAL_NONE=MATERIAL_OPTIONS[1], MATERIAL_OWNED=MATERIAL_OPTIONS[2];
+export function materialStatus(inputs){
+  const v=inputs?.scopeMaterials;
+  if(!v?.source?.messageId||typeof v.value!=='string')return null;
+  if(v.value===MATERIAL_PARTIAL)return 'partial';
+  if(v.value===MATERIAL_NONE)return 'none';
+  if(v.value===MATERIAL_OWNED)return 'owned';
+  return null;
+}
+export const onlineSearchAllowed=inputs=>['partial','none'].includes(materialStatus(inputs));
+
 export const publicContext=new Set((
   '超高压 高压 低压 超低温 低温 高温 真空 防爆 辐照 腐蚀 洁净 深海 水下 海底 极地 高空 月面 月球 深空 火山 '+
   '雨雪 降雨 降雪 防雨 防雪 防水 防尘 高湿 结冰 防冰 载人 续航 航程 '+
@@ -149,7 +163,7 @@ function outdoorScope(known,add){
 }
 
 export function refineScope(raw,inputs,add){
-  const known=[raw,...Object.values(inputs).filter(v=>v.source?.messageId && v.unit==='text').map(v=>scopeText(v.value))].join('，');
+  const known=[raw,...Object.values(inputs).filter(v=>v.source?.messageId && v.unit==='text' && v.group!=='materials').map(v=>scopeText(v.value))].join('，');
   if(/仅仿真|只做仿真|纯仿真|无需建模|仅计算|仅校核|仅选购|只查|只做程序/.test(known))return;
   const partOnly=/仅.*(?:安装|支承|夹具|接口|平台)|单个零件|单件建模|只做.*零件/.test(known);
   if(retainedInterface(raw,inputs))

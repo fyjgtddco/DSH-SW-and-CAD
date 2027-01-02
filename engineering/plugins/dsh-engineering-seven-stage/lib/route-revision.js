@@ -54,7 +54,7 @@ export function routePayload(data) {
     row[key]=parameters[key];delete parameters[key];
   }
   if(Object.hasOwn(row,'draftId')&&Object.hasOwn(row,'previewId'))
-    reject('ROUTE_PATCH_INVALID','previewId 与 draftId 二选一。');
+    reject('ROUTE_PATCH_INVALID','previewId 与 draftId 二选一。只传最新 previewId 即可，系统按本次预检内容重新核验并归档；不要再带 draftId。');
   for(const key of fields)if(Object.hasOwn(row,key)){
     if(Object.hasOwn(parameters,key))reject('ROUTE_PATCH_INVALID',key+' 重复，请只提交 parameters.'+key+'。');
     parameters[key]=row[key];delete row[key];
@@ -237,7 +237,9 @@ export function revisionScope(before,after,targets,named=[]) {
 export function repairGaps(s,after,revision){
   const {cards:before,routeRequest:request}=s;
   const failed=request?.sourceIssues?.filter(i=>i.status==='failed'||i.requiresProof)??[];
-  if(!failed.length)return [];
+  const pending=request?.sourceIssues?.filter(i=>i.status==='unverified'&&i.fingerprint&&!i.fields?.length&&
+    !i.arithmeticCorrection&&!i.requiresProof)??[];
+  if(!failed.length&&!pending.length)return [];
   const errors=[],old=new Map(before.map(c=>[c.id,c])),next=new Map(after.map(c=>[c.id,c]));
   const inputs=c=>(c.inputs??[]).map(({key,unit,value})=>[key,unit,value]);
   const changes=revision.changed.filter(id=>{
@@ -248,6 +250,17 @@ export function repairGaps(s,after,revision){
     return !method(b).startsWith(method(a))||!same(a.outputs,b.outputs);
   });
   const affected=downstream(after,changes);
+  // A missing external basis will not appear by dispatching the same check again.
+  // Compare the persisted revision, not optional undefined fields in a draft.
+  for(const {target:id,checkId} of pending){
+    const row=next.get(id),check=c=>c?.checks?.find(k=>k.id===checkId);
+    if(!row||!check(old.get(id))||affected.has(id))continue;
+    const prior=check(old.get(id)),current=check(row);
+    if(!prior.comparison&&current&&!current.comparison&&prior.criterion!==current.criterion&&
+      row.checks.some(c=>!old.get(id).checks.some(k=>c.id===k.id)))continue;
+    errors.push({error:'PROJECT_REPAIR_UNCHANGED',problemId:id,fields:['inputs','dependencies','method','checks'],
+      hint:id+'.'+checkId+' 仍是原题。补入真正的依据或修正方法。按已批范围拆开设计校核与待核验收，保留原约束和未核说明，不能原样重派。'});
+  }
   for(const issue of failed){
     const {target:id,checkId,originalComparison:from}=issue;
     const card=next.get(id);
@@ -275,20 +288,39 @@ export function executionGaps(s,gaps){
   const pending=new Set((s.cards??[]).filter(c=>!s.results?.[c.id]).flatMap(c=>
     (c.outputs??[]).map(o=>c.id+'.'+o.key)));
   return gaps.filter(g=>{
-    if(typeof g!=='string'||!/已核定输出|实际输出(?:文本|记录|结果)?|(?:推导|计算|求解|签发|执行)记录|未签发|签发结果/.test(g))return false;
+    if(typeof g!=='string'||!/已核定输出|实际输出(?:文本|记录|结果)?|(?:推导|计算|求解|签发|执行)记录|未签发|签发结果|待\s*3\.[xX]\s*(?:执行|签发|计算)/.test(g))return false;
     if(!/所缺依据|缺少|缺失|尚无|没有|未见|未提供|未签发|尚未|无法核对|须提供|【验收缺证】/.test(g)||
-       /原厂|厂家|厂商|供应商|原图|实测|试验|测试报告|检测报告|样本|曲线|手册|标准|条文|外部|出处|(?:无|缺少|缺乏)来源|输入|依赖|前提|超限|冒充|当作|宣称|不一致|矛盾|不符|不得|不满足|不达标|错误|违规|用作|代替|缺少上游/.test(g))return false;
+       /原厂|厂家|厂商|供应商|原图|实测|试验|测试报告|检测报告|样本|曲线|手册|标准|条文|外部|出处|(?:无|缺少|缺乏)来源|输入|依赖(?!题完成后)|前提|超限|冒充|当作|宣称|不一致|矛盾|不符|不得|不满足|不达标|错误|违规|用作|代替|缺少上游/.test(g))return false;
     const refs=g.match(/\b[A-Za-z][\w-]*\.[A-Za-z][\w-]*\b/g);
     return refs?.length&&refs.every(ref=>pending.has(ref));
   });
 }
 
+// orderProblems 已按依赖排序。仅当逐条引用的消费题、来源和字段都匹配才拦截，混合缺口留给审核岗。
+function alreadyOrdered(cards,gap){
+  if(!/重排|缺少依赖|未登记依赖/.test(gap))return false;
+  const rows=gap.replace(/^【[^】]+】/,'').split(/[，,；;。\n]/).map(t=>t.trim()).filter(Boolean);
+  let found=false;
+  for(const row of rows){
+    if(/^(?:须|需|应|请)?按依赖(?:排序|顺序)?重排(?:并在上游(?:输出)?(?:落定|完成|签发)后再?派工)?$/.test(row))continue;
+    const match=row.match(/^([\w-]+)\s*(?:缺少|未登记)?依赖\s*(.+)$/);
+    if(!match)return false;
+    const deps=cards.find(c=>c.id===match[1])?.dependencies;
+    if(!deps||!match[2].split('、').every(ref=>deps.some(d=>d.cardId+'.'+d.field===ref.trim())))return false;
+    found=true;
+  }
+  return found;
+}
+
 export function reviewConflicts(s,gaps){
   const a=s.active,scope=s.route?.parameters?.reviewScope;
-  if(scope?.mode!=='delta')return [];
+  const errors=new Set();
+  for(const gap of gaps)if(alreadyOrdered(s.cards,gap))
+    errors.add('「'+gap.slice(0,45)+'」所列依赖已登记，派工按上游签发顺序执行。请核实消费题、来源题和字段，只退回实际缺失或错误的接口，保留其他缺证。');
+  if(scope?.mode!=='delta')return [...errors];
   const current=new Set([...(scope.targets??[]),...(scope.changed??[]),...(scope.affected??[])]);
   const prior=a.packet.priorReview?.priorGaps??scope.priorGaps??[];
-  const ids=new Set(s.cards.map(c=>c.id)),errors=new Set();
+  const ids=new Set(s.cards.map(c=>c.id));
   const pending=new Set(Object.keys(a.packet.pendingSignatures??{}));
   for(const id of current)if(!s.results[id])pending.add(id);
   for(const gap of gaps){

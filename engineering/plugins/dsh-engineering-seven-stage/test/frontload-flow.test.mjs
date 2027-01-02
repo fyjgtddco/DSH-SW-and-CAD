@@ -63,9 +63,9 @@ function fixture(t,web,onStart){
   const state={schema:'dsh-expert-cards@1',analysisKind:'project',routingVersion:2,libraryVersion:1,taskId,root,
     baselineVersion:'1',cards:[],workers:{planner:'planner'},results:{},flowVersion:3,fourRoles:true,scopeFirst:true,
     phase:'solving',baseline:{requirement:{id:'raw',text:'机械臂'},frozen:{},inputs:{}},history:[]};
-  return {call,state,write,read,messages,searches,workflowFile,interrupted,make,researchEvents,guard:(id,name)=>guard({agent:agents.get(id),name})};
+  const finish=id=>hooks.get('agent/turn-stopping')({agent:agents.get(id)});
+  return {call,state,write,read,messages,searches,workflowFile,interrupted,make,finish,researchEvents,guard:(id,name)=>guard({agent:agents.get(id),name})};
 }
-
 function hostForm(messages,items,wrong=false){
   const questions=items.map(i=>({id:i.key,question:i.question,options:i.options}));
   if(wrong)questions[0]={...questions[0],options:[...questions[0].options].reverse()};
@@ -125,12 +125,14 @@ test('1.1 确认新整机后直接进入基线，不生成接口回执',{skip:!r
   const {call,messages,read}=fixture(t);
   messages[0].content[0].text='请设计一台净水设备';
   const first=await call('root','start');
-  const [item]=first.question.items;
-  assert.equal(item.options[0].label,'新整机');
-  hostForm(messages,[item]);
+  assert.deepEqual(first.question.items.map(i=>i.key),['scopeMaterials']);
+  hostForm(messages,first.question.items);
+  const second=await call('root','capture');
+  const [item]=second.question.items;
+  assert.equal(item.options[0].label,'新整机');  hostForm(messages,[item]);
   const reply=await call('root','capture');
   assert.equal(reply.active?.cardId,'baseline');
-  assert.deepEqual(Object.keys(read().baseline.inputs),['scopePurpose']);
+  assert.deepEqual(Object.keys(read().baseline.inputs),['scopeMaterials','scopePurpose']);
   assert.equal(read().active.packet.interfaceEvidence,undefined);
 });
 
@@ -181,10 +183,14 @@ test('沿用外部接口先确认资料状态，改为全新仅重开接口，�
 test('1.1 误答可改，重开只认新回执，换原文后重新确认范围',{skip:!resolveCardPackageDir()},async t=>{
   const {call,messages,read,write}=fixture(t);
   const first=await call('root','start');
+  assert.deepEqual(first.question.items.map(i=>i.key),['scopeMaterials']);
   hostForm(messages,first.question.items);
-  await call('root','capture');
+  const second=await call('root','capture');
+  assert.deepEqual(second.question.items.map(i=>i.key),['scopePurpose','scopeSite','scopeMotion']);
+  hostForm(messages,second.question.items);
+  const third=await call('root','capture');
+  assert.ok(third.ok,JSON.stringify(third).slice(-300));
   const before=read();
-  assert.equal(before.question.items[0].key,'scopeInterface');
   const revised=await call('root','revise',{keys:['scopePurpose']});
   assert.equal(revised.question.stepId,'1.1');
   assert.equal(revised.question.receiptMissing,true);
@@ -203,6 +209,76 @@ test('1.1 误答可改，重开只认新回执，换原文后重新确认范围'
   assert.equal(fixed.baseline.requirement.id,'raw');
   assert.deepEqual(read().baseline.inputs,{});
   assert.equal(fixed.question.receiptMissing,true);
+});
+
+test('2.1 已签范围排除 cadSpec，旧草稿和显式排除均可交付方案，未签不可排除',{skip:!resolveCardPackageDir()},async t=>{
+  const {call,state:s,write,read,workflowFile,make,finish}=fixture(t);
+  make('design','planner');
+  s.workers.design='design';
+  s.modelScope=true;
+  const depth='交付方案层分析与关键尺寸推导，排除完整 CAD 零件规格 dsh-cad-handoff.cadSpec';
+  const depthDecision={messageId:'scope',humanConfirmed:true,verified:false,depth,
+    scope:['【验收缺证】dsh-cad-handoff.cadSpec 缺原厂试验记录'],excludedOutputs:['dsh-cad-handoff.cadSpec']};
+  const identity={taskId:s.taskId,cardId:'route',stepId:'2.1',baselineVersion:'1'};
+  const record={identity:{...identity,cardId:'baseline',stepId:'1.1'},worker:'planner',parameters:{depth,depthDecision}};
+  const path=workflowFile+'.result',bytes=JSON.stringify(record),sha256=createHash('sha256').update(bytes).digest('hex');
+  writeFileSync(path,bytes);
+  s.baselineAssessment={...record,receipt:{result:{path,sha256}}};
+  Object.assign(s.baseline,{depth,depthDecision,frozen:record.parameters});
+  s.startupApproval={actor:'root',question:'startup',messageId:'signed',planner:'planner',result:sha256};
+  s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+  const problems=[{...card('frame'),inputs:[{key:'stock',value:20,unit:'mm',question:'按初选毛坯直径'}],
+    outputs:[{key:'width',unit:'mm'}]}];
+  const draft={id:'kept',worker:'planner',identity,data:{...submit,checks:[],parameters:{problems,modelParts:[{}],modelChecks:[{}]}}};
+  s.active={identity,worker:'planner',role:'planner',packet:{cardPlan:s.cardPlan,previousModel:{}},routeDraft:draft,dependencies:[]};
+  s.rounds={identity,role:'planner',used:0,limit:3};
+  const act=(action,data)=>call('planner',action,data,identity);
+  const excluded={cardDecisions:{excluded:[{cardId:'dsh-cad-handoff',reason:'不交付 CAD'}]}};
+  write(s);
+  for(const parameters of [{},excluded]){
+    const v=await act('validate_route',{draftId:'kept',parameters,basis:submit.basis});
+    assert.ok(v.valid,JSON.stringify(v).slice(0,450));
+    assert.equal(v.modelParts,0);
+  }
+  writeFileSync(path,bytes+' ');
+  assert.equal((await act('validate_route',{draftId:'kept',parameters:excluded})).error,'PROJECT_DELIVERY_CONFIRMATION_REQUIRED');
+  writeFileSync(path,bytes);
+  const retry=await act('validate_route',{draftId:'kept',basis:submit.basis});
+  assert.ok(retry.valid,JSON.stringify(retry).slice(0,450));
+  const result=await act('submit',{previewId:retry.previewId});
+  assert.ok(result.ok,JSON.stringify(result).slice(0,450));
+  assert.equal(read().analysisOnly,true);
+  assert.deepEqual(read().cards.map(c=>c.id),['frame']);
+  await finish('planner');
+  const status=await call('root','status');
+  assert.equal(status.active?.stepId,'2.4',JSON.stringify(status).slice(0,300));
+  assert.equal(status.simulationOnly,false);
+  assert.match(read().active.packet.scopeRule,/完整 CAD 交接已排除/);
+});
+
+test('2.1 人货分计只补问人员边界，禁止零占位、代答和询问设计尺寸',async t=>{
+  const {call,state:s,write,read,messages}=fixture(t);
+  const identity={taskId:s.taskId,cardId:'route',stepId:'2.1',baselineVersion:'1'};
+  s.active={identity,role:'planner',worker:'planner',packet:{},dependencies:[]};
+  s.rounds={identity,role:'planner',used:0,limit:3};
+  const ask=(options,key='passengerMassKG')=>call('planner','request',{group:'boundaries',fields:[{key,unit:'kg',options}]},identity);
+  const options=['75 kg','100 kg'];
+  write(s);
+  assert.equal((await ask(options)).error,'PROJECT_SCOPE_ONLY');
+  s.baseline.inputs.scopeLoad={value:'只指货物，人员另计',unit:'text',source:{messageId:'cargo'}};
+  write(s);
+  assert.equal((await ask(options,'frameWidth')).error,'PROJECT_SCOPE_ONLY');
+  assert.equal((await ask(['0 kg','100 kg'])).ok,false);
+  write(s);
+  const requested=await ask(options);
+  assert.equal(requested.phase,'blocked',JSON.stringify(requested));
+  assert.equal((await call('root','capture',{answers:[{key:'passengerMassKG',value:100}]})).error,'EXPERT_HOST_ANSWER_REQUIRED');
+  hostForm(messages,read().question.items.map(i=>({...i,key:i.id})));
+  const done=await call('root','capture');
+  assert.ok(done.ok,JSON.stringify(done).slice(0,240));
+  assert.equal(read().baseline.inputs.passengerMassKG.value,75);
+  assert.equal(read().active.packet.confirmedInputs.passengerMassKG.value,75);
+  assert.equal(read().baseline.inputs.passengerMassKG.source.messageId,messages.at(-1).id);
 });
 
 test('2.4 改答中断审核并撤销旧路线，迟交不能扣新版本配额',async t=>{
@@ -405,6 +481,41 @@ test('脚本独立占一个名额，编程退回和收尾不占用前台预算�
   assert.equal(next.coding.length,1);
   assert.equal(Object.keys(next.parallel.tasks).length,2);
   assert.equal(next.active.worker,first.active.worker);
+});
+
+test('2.1 旧基线重排不能把已澄清的货重再从原文取作人重，独立来源或单独确认可同值',async t=>{
+  const {call,state:s,write}=fixture(t);
+  const identity={taskId:s.taskId,cardId:'route',stepId:'2.1',baselineVersion:'1'};
+  s.startupApproval={planner:'planner'};
+  s.baseline.requirement.text='救援无人机可以搭载物质运送，和可以载人大概在200kg的范围内';
+  s.baseline.inputs.scopeLoad={value:'只指货物，人员另计',unit:'text',source:{messageId:'load'}};
+  s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+  s.active={identity,role:'planner',worker:'planner',packet:{cardPlan:s.cardPlan},dependencies:[]};
+  s.rounds={identity,role:'planner',used:0,limit:3};
+  const person={key:'designPassengerMassKG',unit:'kg',value:200,question:'依据原始需求“可以载人大概在200kg的范围之内”，取单人设计质量'};
+  const cargo={key:'designCargoMassKG',unit:'kg',value:200,question:'依据原始需求和 scopeLoad 取货物质量'};
+  const load={...card('payloadCombined'),role:'math',rule:'sum',inputs:[person,cargo],outputs:[{key:'load',unit:'kg'}]};
+  const frame={...card('frame'),inputs:[{key:'seatPitch',unit:'mm',value:900,question:'按样机座椅间距'}],
+    dependencies:[{cardId:load.id,field:'load',unit:'kg'}],outputs:[{key:'length',unit:'mm'}]};
+  const send=async(action='validate_route')=>{
+    write(s);
+    return call('planner',action,{...submit,checks:[],parameters:{problems:[load,frame]}},identity);
+  };
+  for(const action of ['validate_route','submit']){
+    const bad=await send(action);
+    assert.equal(bad.error,'PROJECT_SCOPE_CONFLICT',JSON.stringify(bad).slice(0,450));
+    assert.equal(bad.missingPath,'parameters.problems[id=payloadCombined].inputs[0]');
+  }
+  const accepted=async()=>{
+    const result=await send();
+    if(!resolveCardPackageDir())assert.match(result.error,/^CARD_INDEX_NOT_FOUND/);
+    else assert.ok(result.valid,JSON.stringify(result).slice(0,800));
+  };
+  person.question='按独立座椅承载试验记录的实测上限选取单人设计质量';
+  await accepted();
+  s.baseline.inputs[person.key]={value:200,unit:'kg',source:{messageId:'passenger'}};
+  load.inputs[0]={key:person.key,unit:'kg'};
+  await accepted();
 });
 
 test('反向必选依赖明确给出待删引用和可用来源，修补时保留无关前置',async t=>{
@@ -993,8 +1104,12 @@ test('预检同时定位计算规则、依赖、模型、初值，预检回执�
   const second=await act('validate_route',patch);
   assert.notEqual(first.previewId,second.previewId);
   assert.deepEqual(read(),s);
-  assert.equal((await act('validate_route',{previewId:first.previewId})).error,'ROUTE_DRAFT_STALE');
+  const stalePreview=await act('validate_route',{previewId:first.previewId});
+  assert.equal(stalePreview.error,'ROUTE_DRAFT_STALE');
+  assert.equal(stalePreview.retryFrom.previewId,second.previewId);
   assert.equal((await act('validate_route',{previewId:second.previewId,draftId:'wrong'})).error,'ROUTE_PATCH_INVALID');
+  // 校验只读：预检与混用被拒都不改题目草稿，也不消耗提交次数。
+  assert.deepEqual(read(),s);
   const next=structuredClone(s);
   next.active.identity.baselineVersion=next.baselineVersion='2';
   write(next);
@@ -1166,6 +1281,34 @@ test('建模缺口可选联网，只发公开词，同基线复用且外部线�
   assert.deepEqual(again.webReceipt,resumed.webReceipt);
   assert.equal(queries.length,3);
 });
+test('题录退审后先确认正文方向，旧档重新分离设计缺口，跳过后不追问',{skip:!resolveCardPackageDir()},async t=>{
+  const {call,state:s,read,write,searches,messages}=fixture(t);
+  const gaps=['无对应校核题，可靠性数据另取证，后续无承接题','【验收缺证】pump.answer：低温性能缺原厂曲线'];
+  s.phase='returned';s.startupApproval={planner:'planner'};s.cards=[card('pump')];
+  s.baseline.requirement.text='设计低温离心泵';
+  s.route={parameters:{problems:s.cards},receipt:{result:{sha256:'route'}}};
+  const decision={terms:['离心泵'],declinedTerms:['低温'],baselineVersion:'1',messageId:'catalog'};
+  s.designAudit={identity:{cardId:'dsh-design-audit',baselineVersion:'1'},parameters:{route:'route',verdict:'return',gaps,standardDecision:decision}};
+  s.evidenceUnavailable={terms:[],required:gaps.slice(1),gaps,blockingGaps:0};
+  write(s);
+  const view=await call('root','status');
+  assert.deepEqual(read(),s);
+  assert.equal(view.nextAction,'research');
+  assert.deepEqual(view.evidenceUnavailable.gaps,gaps.slice(1));
+  assert.deepEqual(view.gaps.map(g=>g.action),['replan','research']);
+  const ask=await call('root','research');
+  assert.deepEqual(read().question.web,['离心泵']);
+  assert.deepEqual(searches,[]);
+  const questions=ask.question.items,id='skip-all';
+  const answers=questions.map(q=>({id:q.id,selected:['不查此项']}));
+  messages.push({role:'assistant',content:[{type:'tool-call',id,name:'ask_user_question',arguments:{questions}}]},
+    {role:'tool',id:'answer',toolCallId:id,source:{kind:'tool',callId:id},content:[{type:'text',text:JSON.stringify({answers})}]});
+  assert.equal((await call('root','capture')).nextAction,'decide_evidence');
+  assert.equal((await call('root','status')).nextAction,'decide_evidence');
+  assert.deepEqual(searches,[]);
+  assert.equal((await call('root','decide_evidence',{choice:'relax'})).error,'EVIDENCE_ACCEPTANCE_REQUIRED');
+});
+
 test('旧任务缺工况时拒绝重复补证，按原需求补问，草稿不继承签核',{skip:!resolveCardPackageDir()},async t=>{
   const {call,state:s,write,read,messages}=fixture(t);
   const gap='【验收缺证】boat.reserve：返程余量尚未确认',url='https://example.org/sheet?v=2';
@@ -1247,6 +1390,29 @@ test('同一签发范围只隔离原缺证。设计错误、新工况与失效�
   assert.deepEqual(read().designAudit,s.designAudit);
   s.designAudit.parameters.gaps=[gap];write(s);
   assert.equal((await call('root','status')).nextAction,'reaudit');
+  const both='【验收缺证】fan.noise、fan.speed：工况为低速；所缺依据为原厂噪声测试 900 rpm';
+  const reordered=both.replace('fan.noise、fan.speed','fan.speed、fan.noise');
+  const logged='【验收缺证】fan.sound：工况为夜间额定转速；所缺依据为噪声试验正文，standardReceipts仅题录待核且webReceipt FETCH_FAILED(retrievedCount=0)，ISO 9999-2020其他产品不适用。';
+  depthDecision.scope.push(both,logged);
+  const current=JSON.stringify(initial);
+  writeFileSync(path,current);
+  s.startupApproval.result=s.baselineAssessment.receipt.result.sha256=createHash('sha256').update(current).digest('hex');
+  const modified=[reordered.replace('900','950'),reordered.replace('低速','高速'),reordered.replace('fan.speed','fan.power')];
+  s.designAudit.parameters.gaps=[reordered,...modified];write(s);
+  const next=await call('root','status');
+  assert.deepEqual(next.deferredEvidence.gaps,[reordered]);
+  assert.deepEqual(next.evidenceUnavailable.required,modified);
+  assert.equal(next.evidenceUnavailable.scopeUpdate,undefined);
+  const retry=logged.replace('仅题录待核且','为空、').replace('其他产品','').replace('。','；与上轮v7同因未闭合。');
+  const changed=[retry.replace('2020','2021'),retry.replace('噪声试验','振动试验'),retry.replace('Count=0','Count=1'),
+    retry.replace('夜间','白天'),retry.replace('不适用','且方案错误不适用'),retry+'还缺高温工况的声学数据。',retry+'设计校核未计冲击。'];
+  s.designAudit.parameters.gaps=[retry,...changed,fault];write(s);
+  const again=await call('root','status');
+  assert.deepEqual(again.deferredEvidence.gaps,[retry]);
+  assert.equal(again.deferredEvidence.verified,false);
+  assert.deepEqual(again.gaps.map(r=>r.gap),[...changed,fault]);
+  assert.deepEqual(read().designAudit,s.designAudit);
+  s.designAudit.parameters.gaps=[gap];
   const other=gap.replace('低速','高速');
   s.designAudit.parameters.gaps.push(other);write(s);
   assert.deepEqual((await call('root','status')).evidenceUnavailable.required,[other]);
@@ -1276,11 +1442,16 @@ test('摘要匹配不能代替正文，零正文只在再次确认后按主题�
   const proposal=await ask({});
   assert.ok(proposal.ok,JSON.stringify([proposal.error,proposal.hint]));
   const original=proposal.question;
+  assert.deepEqual((await ask({})).question,original);
   assert.equal(queries.length,0);
   const first=await confirm(original);
   assert.deepEqual(first.sources,[]);
   assert.equal(first.evidenceGap.reason,'BODY_TOPIC_MISMATCH');
-  assert.equal((await ask({})).webReceipt.retrievedCount,0);
+  const cached=await ask({});
+  assert.equal(cached.webReceipt.retrievedCount,0);
+  assert.equal(cached.searched,false);
+  assert.equal(cached.reused,true);
+  assert.match(cached.researchNext,/retry:true/);
   const redo=await ask({retry:true});
   assert.equal(queries.length,1);
   assert.equal((await call('root','capture')).error,'EXPERT_HOST_ANSWER_REQUIRED');
@@ -1293,6 +1464,48 @@ test('摘要匹配不能代替正文，零正文只在再次确认后按主题�
   assert.doesNotMatch(queries.join(' '),/客户|X903836/);
   assert.equal(read().phase,'returned');
   assert.equal(read().executionPlan,undefined);
+});
+
+test('2.4 分词后正文偏题，换版或显式重试须重新确认并更换查询，不能无限重查',{skip:!resolveCardPackageDir()},async t=>{
+  const terms=['无人机','低温','电池'],queries=[],fetched=[];
+  const old='https://ieeexplore.ieee.org/document/123';
+  const {call,state:s,messages,write,read}=fixture(t,{
+    search:async({query})=>{
+      queries.push(query);
+      return {sources:[{url:old,title:'Battery'},{url:'https://ntrs.nasa.gov/citations/456',title:'UAV test report'}]};
+    },
+    fetch:async({url})=>{fetched.push(url);return {url,statusCode:200,body:{content:'未匹配正文'}};}
+  });
+  s.baseline.requirement.text='客户 X903836 的低温无人机电池';
+  s.phase='returned';s.designAudit={parameters:{verdict:'return'}};
+  s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+  s.webReceipt={terms,requestedTerms:terms,focused:true,finished:true,baselineVersion:'1',messageId:'prior',
+    retrievedCount:0,fetchIssues:['BODY_TOPIC_MISMATCH'],sources:[{url:old,host:'ieeexplore.ieee.org',fetchStatus:'BODY_TOPIC_MISMATCH'}]};
+  write(s);
+  const ask=data=>call('root','research',data);
+  const invalid=await ask({webTerms:['无人机 结冰 防冰 试验方法','客户 X903836']});
+  assert.match(invalid.hint,/示例.*完整词库/);
+  assert.ok(invalid.allowed.includes('结冰'));
+  assert.doesNotMatch(JSON.stringify(invalid),/X903836/);
+  assert.match((await ask({webTerms:terms})).researchNext,/retry:true/);
+  for(const version of ['1','2']){
+    s.baselineVersion=version;write(s);
+    const proposal=await ask(version==='1'?{retry:true}:{webTerms:terms});
+    assert.match(proposal.question.items[0].question,/上次/);
+    assert.equal(queries.length,0);
+    hostForm(messages,proposal.question.items.map(i=>({...i,key:i.id})));
+    const result=await call('root','capture');
+    assert.equal(result.webReceipt.alternate,true);
+    assert.equal(result.webReceipt.retrievedCount,0);
+    assert.equal(queries.length,3);
+    assert.match(queries[0],/UAV/);
+    assert.doesNotMatch(queries.join(' '),/客户|X903836|ieeexplore/);
+    assert.deepEqual(fetched,['https://ntrs.nasa.gov/citations/456']);
+    assert.equal((await ask({retry:true})).error,'RESEARCH_RETRY_DENIED');
+    assert.equal((await ask({webTerms:terms})).reused,true);
+    assert.equal(read().phase,'returned');
+    queries.length=fetched.length=0;
+  }
 });
 
 test('旧方案改用确认工况提问，跳过或自填不外发，换范围须新回执',{skip:!resolveCardPackageDir()},async t=>{
@@ -1460,4 +1673,58 @@ test('离线检索另起 caller，在线复用，只消费已绑定总控的检�
   assert.ok(sessionId&&sessionId!=='cold');
   assert.equal((await run()).sessionId,sessionId);
   assert.deepEqual(started,['caller']);assert.deepEqual(resumed,[sessionId]);
+});
+
+test('BUG-01 通过预检后同时误带 draftId 与 previewId 仍按预检内容归档；错号或过期仍拒绝',{skip:!resolveCardPackageDir()},async t=>{
+  const {send,read,call,draftId}=await repairDraft(t,false);
+  const first=await send({draftId,problems:[{id:'geometry',method:'按实测底座尺寸与安装间距复核'}]},'validate_route');
+  assert.equal(first.valid,true,JSON.stringify(first).slice(0,300));
+  // 预检号与当前底稿号同时出现时，按预检内容归档，回执明确采用了 previewId，不扣额外次数。
+  const committed=await send({previewId:first.previewId,draftId});
+  assert.equal(committed.phase,'closing',JSON.stringify(committed).slice(0,300));
+  assert.equal(committed.previewIdUsed,true);
+  const done=read();
+  assert.equal(done.routeMetrics.submits,1);
+  assert.equal(done.history[0].rounds,1);
+  assert.equal(done.cards.find(c=>c.id==='geometry').method,'按实测底座尺寸与安装间距复核');
+});
+
+test('BUG-01 预检混用错号不污染草稿，正式提交按错误原因分类且退还格式次数',{skip:!resolveCardPackageDir()},async t=>{
+  const {send,read,draftId}=await repairDraft(t,false);
+  const first=await send({draftId,problems:[{id:'geometry',method:'按实测底座尺寸复核'}]},'validate_route');
+  assert.ok(first.valid,JSON.stringify(first).slice(0,300));
+  const wrong=await send({previewId:first.previewId,draftId:'wrong'});
+  assert.equal(wrong.error,'ROUTE_PATCH_INVALID');
+  assert.match(wrong.hint,/previewId 与 draftId 二选一/);
+  assert.match(wrong.hint,/只传最新 previewId/);
+  const s=read();
+  assert.equal(s.rounds.used,0);
+  // 错号正式提交：同时带 previewId 与不匹配的 draftId 时仍拒绝并退还格式次数，不改写当前预检。
+  const rej=await send({previewId:first.previewId,draftId:'wrong'});
+  assert.equal(rej.error,'ROUTE_PATCH_INVALID');
+  assert.equal(rej.quotaRefunded,true);
+  assert.equal(read().rounds.used,0);
+  // 同一次错误之后仍能按原 previewId 正确归档。
+  const ok=await send({previewId:first.previewId});
+  assert.equal(ok.phase,'closing',JSON.stringify(ok).slice(0,300));
+  const done=read();
+  assert.equal(done.routeMetrics.submits,3,'submits 统计全部正式调用（含格式拒收）；内容计次仍为 1');
+  assert.equal(done.history[0].rounds,1);
+});
+
+test('BUG-01 单位不匹配报错带量纲说明，错误单位不会被静默换算或放行',async t=>{
+  const {call,read,write,state:s}=fixture(t);
+  const identity={taskId:s.taskId,cardId:'route',stepId:'2.1',baselineVersion:'1'};
+  s.modelScope=true;s.startupApproval={planner:'planner'};
+  s.cardPlan={selected:[],pending:[],excluded:[],alternatives:[],questions:[],relations:[]};
+  s.active={identity,role:'planner',worker:'planner',packet:{cardPlan:s.cardPlan},dependencies:[]};
+  s.rounds={identity,role:'planner',used:0,limit:3};
+  write(s);
+  const bad={id:'missionTimeCalc',role:'math',rule:'sum',problem:'累计分阶段任务时间',
+    inputs:[{key:'takeoffDurationS',unit:'s',value:30,question:'设计初值：按任务剖面取30s'}],
+    outputs:[{key:'missionTimeS',unit:'m'}],dependencies:[],checks:[{id:'check',criterion:'单位与求和复核'}]};
+  const r=await call('planner','validate_route',{problems:[bad],basis:['合成工况'],calculations:'按任务剖面求和'},identity);
+  assert.equal(r.valid,false);
+  assert.ok(r.errors?.length||r.error,JSON.stringify(r).slice(0,300));
+  assert.equal(read().routeMetrics?.submits??0,0,'预检只读不计正式提交');
 });

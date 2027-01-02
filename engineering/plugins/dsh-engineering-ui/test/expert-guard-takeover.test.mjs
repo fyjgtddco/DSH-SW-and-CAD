@@ -28,6 +28,14 @@ test('未终结专家卡任务的 root/workers/active.worker 判定为接管', (
   assert.equal(expertCardsOwnSession(undefined, 'root-1'), false);
 });
 
+test('分析岗位接替后，旧会话应能按停止回执收尾，不触发建模守卫', () => {
+  const state = { schema: 'dsh-expert-cards@1', phase: 'blocked', workers: { design: 'new' },
+    workerSessions: { old: { id: 'old', role: 'design', retired: true } } };
+  assert.equal(expertCardsOwnSession([state], 'old'), true);
+  assert.equal(expertCardsOwnSession([state], 'new'), true);
+  assert.equal(expertCardsOwnSession([state], 'modeler'), false);
+});
+
 test('并行分析中未作为当前代表的其他 Worker 也由专家卡守卫接管', () => {
   const state = { schema: 'dsh-expert-cards@1', phase: 'solving', active: { worker: 'first' },
     parallel: { tasks: { b: { worker: 'second', status: 'running' } } } };

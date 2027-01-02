@@ -217,6 +217,11 @@ def main():
         analysis.write_text(json.dumps({"schema": "dsh-expert-cards@1", "taskId": design["task_id"],
                                         "root": "main", "active": {"worker": "old-planner"}}))
         previous = wf.read_bytes()
+        view = run("status", **other)
+        assert view["gate"] == "TASK_OWNED_BY_OTHER_SESSION" and "gate-summary" in view["next_action"], view
+        assert not view["ready"] and not view["can_resume_automatically"]
+        assert not {"task_id", "task", "owner", "deliverables", "work_dir"}.intersection(view)
+        assert wf.read_bytes() == previous and run("status")["task_id"] == design["task_id"]
         for command in (("init", "新任务"), ("reset",)):
             denied = run(*command, **other)
             assert denied["gate"] == "TASK_OWNED_BY_OTHER_SESSION" and "reset --force" in denied["error"]
@@ -258,6 +263,8 @@ def main():
             marker.write_text(json.dumps({**receipt, **invalid}))
             assert run("init", "滑块", **other)["gate"] == "TASK_OWNED_BY_OTHER_SESSION"
         marker.write_text(json.dumps(receipt))
+        paused = run("status", **other)
+        assert paused["stoppedByUser"] and paused["next_action"] == "stop" and "gate-summary" in paused["message"]
         assert run("init", "机械臂")["task_id"] == stopped["task_id"]
         assert run("init", "滑块", session="child")["gate"] == "ROOT_SESSION_REQUIRED"
         clean_mode = mode_file.read_bytes()

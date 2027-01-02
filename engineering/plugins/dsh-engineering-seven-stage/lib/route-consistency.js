@@ -6,6 +6,24 @@ const inertia=/\bm(?:_\w+|\d+)?[*×·]?\[(\d+)\(D²\+d²\)\+(\d*)L(?:_\w+|\d+)?�
 const array=value=>Array.isArray(value)?value:[];
 const differs=(value,token)=>Number.isFinite(value)&&Math.abs(token-value)>0.5*10**-(token.split('.')[1]?.length??0)+1e-9;
 
+// A draft estimate is a review hint, never a new acceptance threshold.
+export function projectionNotes(rows){
+  const notes=[];
+  for(const row of rows)for(const check of array(row.checks)){
+    const text=String(check.criterion).replace(/\s+/g,'').replace(/[−－]/g,'-');
+    for(const clause of text.split(/[；;。，,]/)){
+      if(/错误|原稿|作废|反例|不成立/.test(clause))continue;
+      const m=clause.match(/(?:^|[=＝:：])((?:[+-]?\d+(?:\.\d+)?[×*·])*)(sin|cos)\(([+-]?\d+(?:\.\d+)?)°\)[=≈]([+-]?\d+(?:\.\d+)?)(mm|cm|m|kN|N)?$/i);
+      if(!m)continue;
+      const [,factors,fn,angle,result,unit='']=m;
+      const value=factors.split(/[×*·]/).filter(Boolean).reduce((n,x)=>n*x,Math[fn.toLowerCase()](angle*Math.PI/180));
+      if(differs(value,result))notes.push({id:row.id,check:check.id,
+        hint:result+unit+' 与原式复算约 '+Number(value.toPrecision(9))+unit+' 不一致。请核对初算及后续引用，不能据此认定达标。'});
+    }
+  }
+  return notes;
+}
+
 // verifyResult takes inputs first, then dependencies. Check only an explicit
 // leading formula, never a later example, intermediate value or alternate case.
 function checkSubtraction(row,report){
@@ -159,7 +177,9 @@ export function excludedEvidence(s,gaps,{qualifiedOnly=false}={}){
   return {excludedOutputs:[...outputs],excludedChecks:[...checks]};
 }
 
-const denial=/(?:不作(?:为)?|不得|不予|不签发|不代表|不构成|不承诺|不纳入|不用于|不能|不可|暂不|禁止)[^但却仍]{0,18}?(?:放行|验收|达标|通过|合格|满足)(?:[或及与、/]?(?:放行|验收|达标|通过|合格))*|(?:未|不)(?:通过|满足|合格|达标|放行)/g;
+const denial=/(?:不作(?:为)?|不得(?!超过|低于|大于|小于)|不予|不签发|不代表|不构成|不承诺|不纳入|不用于|不能|不可|暂不|禁止)[^但却仍]{0,18}?(?:放行|验收|达标|通过|合格|满足)(?:[或及与、/]?(?:放行|验收|达标|通过|合格))*|(?:未|不)(?:通过|满足|合格|达标|放行)/g;
+// Only strip the named document or conclusion, never a following release claim.
+const noStatement=/(?:不列出?|未列出?|不出具|未出具|不提供)(?:(?:数值|定量|性能)?验收(?:判据|标准|条件|依据|结论)[或及与、/])?(?:验收)?放行(?:结论|依据|声明)/g;
 const pending=/是否(?:达标|通过|合格|放行)|(?:达标|合格|放行)(?:依据|结论|证据|条件|与否)?(?:待核|待补|待审|待定|尚未确认)/g;
 const release=/达标|合格|放行|(?:符合|满足)(?:要求|指标|条件|目标|规范|限值|标准|验收|$)|(?:验收|校核|核验|验证|复核|测试|已|判定|判为)通过|通过验收|^通过$|(?:按此|允许|可以|可直接|已完成|保证|作为)验收|验收(?:值|指标|限值)[取为=:：]?[+-]?\d/;
 export function assertsAcceptance(check,{evidence=false}={}){
@@ -169,12 +189,12 @@ export function assertsAcceptance(check,{evidence=false}={}){
   const text=check.criterion.replace(/\s+/g,'');
   const deferred=/(?:不作|不予|不得作为|不用于|不纳入)[^；;。，,]{0,18}(?:验收|放行)/.test(text);
   for(const clause of text.split(/[；;。，,]/)){
-    const claim=clause.replace(denial,'').replace(pending,'');
+    const claim=clause.replace(noStatement,'').replace(denial,'').replace(pending,'');
     if(release.test(claim))return true;
     if(evidence)continue; // Arithmetic checks are independent of performance acceptance.
     const provisional=/初值|初估|预估|仅供参考/.test(claim)||deferred&&/设计|初选|估算/.test(claim);
     if(provisional&&!/验收|保证|必须|要求/.test(claim))continue;
-    if(/(?:[<>≤≥]=?|不低于|不高于|不得低于|不得超过|不超过|不大于|不小于|至少|至多)[+-]?\d/.test(claim))return true;
+    if(/(?:[<>≤≥]=?|不低于|不高于|不得低于|不得超过|不超过|不大于|不小于|至少|至多)[+-]?\d/.test(clause))return true;
   }
   return false;
 }
@@ -190,6 +210,13 @@ export function routeConsistencyGaps(rows,model,depthDecision){
   for(const row of byId.values()){
     const report=field=>hint=>errors.push({error:'PROJECT_ROUTE_INCONSISTENT: '+row.id,problemId:row.id,
       missingPath:'parameters.problems[id='+row.id+'].'+field,fields:[field],hint});
+    for(const held of array(depthDecision?.reviewChecks)){
+      if(!held.id.startsWith(row.id+'.'))continue;
+      const checks=array(row.checks);
+      if(!checks.some(c=>row.id+'.'+c.id===held.id&&/待核|未核|待补|暂缓|待实测|不作验收/.test(c.criterion))||
+         !checks.some(c=>!excludedChecks.has(row.id+'.'+c.id)))
+        report('checks')(held.id+' 原编号须保留外证待核说明，另列独立设计校核，保留原工况、限值与计算。');
+    }
     for(const out of array(row.outputs)){
       const id=row.id+'.'+out?.key;
       if(out?.unit!=='text'&&excluded.has(id))

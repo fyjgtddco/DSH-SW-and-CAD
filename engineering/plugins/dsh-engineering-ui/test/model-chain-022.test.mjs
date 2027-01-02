@@ -131,32 +131,31 @@ function fakeAgent(id, withSelect, selected, resumed) {
 
 const nextFn = () => Promise.resolve(undefined);
 
-test('0.2.2：agent/request 不再覆盖路由（原样放行）', async () => {
-  const { all, dispose } = harness();
-  const selected = [];
-  const agent = fakeAgent('a-022-req', true, selected);
-  const reqHook = all('agent/request')[0];
-  const errHook = all('agent/request-error')[0];
-  assert.ok(reqHook && errHook, '两个钩子都必须注册');
+/**
+ * 【DSH 0.4.0-rc.2】构造 agent/request-finish 的失败 payload。
+ * 新接口：reason 为 FinishReason；失败时 reason.kind 为 'error'/'aborted'，
+ *   且 reason.failure 带 { code, message, ... }；provider/model 在 payload.config 里。
+ * （旧接口的 payload.failure / payload.provider 已被移除。）
+ */
+function finishFail(agent, turn, provider, code, model, extra = {}) {
+  return {
+    agent, turn, step: 1,
+    config: { provider, model: model || 'm1' },
+    reason: { kind: 'error', failure: { code, message: code } },
+    ...extra,
+  };
+}
 
-  // 先制造一次额度失败（内部会把 switched 置位、并 select 下一个候选）
-  await errHook({ agent, provider: 'p1', turn: 1, failure: { code: 'QUOTA_EXCEEDED', model: 'm1' } }, nextFn);
-
-  // 再模拟下一轮请求：resolved 仍是失败那个模型
-  const resolved = { provider: 'p1', model: 'm1' };
-  const out = await reqHook({ agent, turn: 1 }, async () => resolved);
-  assert.deepEqual(out, resolved, '0.2.2 下 agent/request 绝不能改 provider/model');
-  dispose();
-});
-
-test('0.2.2：request-error 走 select，且不返回 retry', async () => {
+test('0.4：agent/request-finish 失败时走 select，且不返回 retry（旧 request-error 已移除）', async () => {
   const { all, dispose } = harness();
   const selected = [];
   const agent = fakeAgent('a-022-err', true, selected);
-  const errHook = all('agent/request-error')[0];
+  assert.equal(all('agent/request-error').length, 0, '0.4 下不得再注册已被移除的 agent/request-error');
+  const errHook = all('agent/request-finish')[0];
+  assert.ok(errHook, '必须注册 agent/request-finish');
 
   const out = await errHook(
-    { agent, provider: 'p1', turn: 1, failure: { code: 'QUOTA_EXCEEDED', model: 'm1' } },
+    finishFail(agent, 1, 'p1', 'QUOTA_EXCEEDED', 'm1'),
     nextFn,
   );
   assert.equal(out, undefined, '必须交还下游，不能返回 {kind:"retry"}（重试会复用旧路由）');
@@ -165,32 +164,49 @@ test('0.2.2：request-error 走 select，且不返回 retry', async () => {
   dispose();
 });
 
-test('0.2.1 兼容：没有 agent.model.select 时保留覆盖 + retry', async () => {
+test('0.4：成功结束的请求一律放行，绝不返回 retry', async () => {
   const { all, dispose } = harness();
-  const agent = fakeAgent('a-021', false, []);
-  const reqHook = all('agent/request')[0];
-  const errHook = all('agent/request-error')[0];
+  const selected = [];
+  const agent = fakeAgent('a-022-ok', true, selected);
+  const finishHook = all('agent/request-finish')[0];
+  assert.ok(finishHook);
 
-  const out = await errHook(
-    { agent, provider: 'p1', turn: 1, failure: { code: 'QUOTA_EXCEEDED', model: 'm1' } },
-    nextFn,
-  );
-  assert.deepEqual(out, { kind: 'retry' }, '老宿主仍应返回 retry');
-
-  const out2 = await reqHook({ agent, turn: 1 }, async () => ({ provider: 'p1', model: 'm1' }));
-  assert.equal(out2.provider, 'p2', '老宿主仍应把请求改到候选');
-  assert.equal(out2.model, 'm2');
+  for (const reason of [{ kind: 'stop' }, { kind: 'tool-calls' }, { kind: 'max-tokens', maxTokens: 4096 }]) {
+    let nextCalled = 0;
+    const out = await finishHook(
+      { agent, turn: 1, step: 1, config: { provider: 'p1', model: 'm1' }, reason },
+      async () => { nextCalled += 1; return undefined; },
+    );
+    assert.equal(out, undefined, '成功请求必须原样交还（reason.kind=' + reason.kind + '）');
+    assert.equal(nextCalled, 1);
+  }
+  assert.deepEqual(selected, [], '成功的请求不得触发任何模型切换');
   dispose();
 });
 
-test('0.2.2：失败后自动续跑（不需要用户手动重发）', async () => {
+test('0.4：aborted 且无可用候选时交还下游，不误切', async () => {
+  const { all, dispose } = harness();
+  const selected = [];
+  const agent = fakeAgent('a-022-abort', true, selected);
+  const finishHook = all('agent/request-finish')[0];
+  // aborted 且 failure.code 不是故障类（例如用户主动停止）→ 仍交给宿主处理
+  const out = await finishHook(
+    { agent, turn: 1, step: 1, config: { provider: 'p1', model: 'm1' },
+      reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'user aborted' } } },
+    nextFn,
+  );
+  assert.equal(out, undefined);
+  dispose();
+});
+
+test('0.4：失败后自动续跑（不需要用户手动重发）', async () => {
   const { all, dispose } = harness();
   const selected = [], resumed = [];
   const agent = fakeAgent('a-022-auto', true, selected, resumed);
-  const errHook = all('agent/request-error')[0];
+  const errHook = all('agent/request-finish')[0];
 
   await errHook(
-    { agent, provider: 'p1', turn: 1, failure: { code: 'QUOTA_EXCEEDED', model: 'm1' } },
+    finishFail(agent, 1, 'p1', 'QUOTA_EXCEEDED', 'm1'),
     nextFn,
   );
   assert.equal(resumed.length, 0, '同步阶段不能立刻投递（驱动器还在 running，followup 不会唤醒）');
@@ -202,15 +218,15 @@ test('0.2.2：失败后自动续跑（不需要用户手动重发）', async () 
   dispose();
 });
 
-test('0.2.2：自动续跑有上限，不会无限重试', async () => {
+test('0.4：自动续跑有上限，不会无限重试', async () => {
   const { all, dispose } = harness();
   const selected = [], resumed = [];
   const agent = fakeAgent('a-022-cap', true, selected, resumed);
-  const errHook = all('agent/request-error')[0];
+  const errHook = all('agent/request-finish')[0];
 
   for (let turn = 1; turn <= 4; turn += 1) {
     await errHook(
-      { agent, provider: 'p' + turn, turn, failure: { code: 'QUOTA_EXCEEDED', model: 'm1' } },
+      finishFail(agent, turn, 'p' + turn, 'QUOTA_EXCEEDED', 'm1'),
       nextFn,
     );
     await new Promise((r) => setTimeout(r, 30));
@@ -219,15 +235,15 @@ test('0.2.2：自动续跑有上限，不会无限重试', async () => {
   dispose();
 });
 
-test('0.2.2：用户手动发新消息 → 续跑计数清零', async () => {
+test('0.4：用户手动发新消息 → 续跑计数清零', async () => {
   const { all, dispose } = harness();
   const selected = [], resumed = [];
   const agent = fakeAgent('a-022-reset', true, selected, resumed);
-  const errHook = all('agent/request-error')[0];
+  const errHook = all('agent/request-finish')[0];
   const preHook = all('agent/pre-step')[0];
 
   for (let turn = 1; turn <= 3; turn += 1) {
-    await errHook({ agent, provider: 'p' + turn, turn, failure: { code: 'QUOTA_EXCEEDED', model: 'm1' } }, nextFn);
+    await errHook(finishFail(agent, turn, 'p' + turn, 'QUOTA_EXCEEDED', 'm1'), nextFn);
     await new Promise((r) => setTimeout(r, 30));
   }
   assert.equal(resumed.length, 2);
@@ -239,7 +255,7 @@ test('0.2.2：用户手动发新消息 → 续跑计数清零', async () => {
     modelSelection: { provider: 'p4', model: 'm4' },
   }, async () => ({ kind: 'enter', messages: [] }));
 
-  await errHook({ agent, provider: 'p4', turn: 5, failure: { code: 'QUOTA_EXCEEDED', model: 'm1' } }, nextFn);
+  await errHook(finishFail(agent, 5, 'p4', 'QUOTA_EXCEEDED', 'm1'), nextFn);
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(resumed.length, 3, '清零后应该又能续一次');
   dispose();
@@ -250,8 +266,8 @@ test('接管目标按会话恢复，手动改用第三个模型时取消恢复',
   const selected = [];
   const agent = fakeAgent('a-old', true, selected);
   agent.session.id = 'session-stable';
-  const fail = { agent, provider: 'p1', turn: 1, failure: { code: 'RATE_LIMIT', model: 'm1' } };
-  await all('agent/request-error')[0](fail, nextFn);
+  const fail = finishFail(agent, 1, 'p1', 'RATE_LIMIT', 'm1');
+  await all('agent/request-finish')[0](fail, nextFn);
   await all('agent/disposed')[0]({ agent });
   dispose();
 
@@ -272,7 +288,7 @@ test('同一子代理会话反复重建时保留续跑次数', async () => {
   const { all, dispose } = harness();
   const resumed = [];
   const pre = all('agent/pre-step')[0];
-  const onError = all('agent/request-error')[0];
+  const onError = all('agent/request-finish')[0];
   const onDisposed = all('agent/disposed')[0];
   for (let turn = 1; turn <= 3; turn++) {
     const agent = fakeAgent('recreated-' + turn, true, [], resumed);
@@ -280,8 +296,7 @@ test('同一子代理会话反复重建时保留续跑次数', async () => {
     const modelSelection = { provider: 'p' + turn, model: 'm' + turn };
     agent.model.current = () => modelSelection;
     await pre({ agent, turn, modelSelection }, nextFn);
-    await onError({ agent, turn, provider: modelSelection.provider,
-      failure: { code: 'RATE_LIMIT', model: modelSelection.model } }, nextFn);
+    await onError(finishFail(agent, turn, modelSelection.provider, 'RATE_LIMIT', modelSelection.model), nextFn);
     // 预算统计的是实际投递，释放前让本轮续跑完成。
     await new Promise(resolve => setTimeout(resolve, 35));
     await onDisposed({ agent });
@@ -295,8 +310,8 @@ test('关闭接管时保留候选配置，压缩超限时能跳过窗口偏小�
   const original = readFileSync(file, 'utf8');
   const selected = [];
   const agent = fakeAgent('a-window', true, selected);
-  const request = { agent, provider: 'p1', turn: 1, failure: {
-    model: 'm1', message: 'compaction still above threshold (50,578 >= 40000)',
+  const request = { agent, config: { provider: 'p1', model: 'm1' }, turn: 1, reason: {
+    kind: 'error', failure: { code: '', message: 'compaction still above threshold (50,578 >= 40000)' },
   } };
   const config = { autoResume: false, models: [
     { provider: 'p1', model: 'small', contextWindow: 40000 },
@@ -305,13 +320,13 @@ test('关闭接管时保留候选配置，压缩超限时能跳过窗口偏小�
   try {
     writeFileSync(file, JSON.stringify({ ...config, enabled: false }));
     const off = harness();
-    await off.all('agent/request-error')[0](request, nextFn);
+    await off.all('agent/request-finish')[0](request, nextFn);
     assert.deepEqual(selected, []);
     off.dispose();
 
     writeFileSync(file, JSON.stringify({ ...config, enabled: true }));
     const on = harness();
-    await on.all('agent/request-error')[0](request, nextFn);
+    await on.all('agent/request-finish')[0](request, nextFn);
     assert.deepEqual(selected, [{ provider: 'p1', model: 'large' }]);
     on.dispose();
   } finally {
@@ -323,8 +338,7 @@ test('若会话在续跑前已释放，不向旧代理投递', async () => {
   const { all, dispose } = harness();
   const resumed = [], selected = [];
   const agent = fakeAgent('disposed-before-resume', true, selected, resumed);
-  await all('agent/request-error')[0]({agent, turn:1, provider:'p1',
-    failure:{code:'RATE_LIMIT',model:'m1'}}, nextFn);
+  await all('agent/request-finish')[0](finishFail(agent, 1, 'p1', 'RATE_LIMIT', 'm1'), nextFn);
   assert.equal(selected.length,1);
   await all('agent/disposed')[0]({agent});
   dispose();

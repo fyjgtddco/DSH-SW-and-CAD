@@ -140,6 +140,20 @@ for(const parallel of [false,true])test('按机械范围选卡并由 AI 回填�
     assert.equal(!!state().parallel?.requested,parallel);
     assert.ok(!state().parallel?.enabled,'2.5 前不得开始并行求解');
     assert.ok(st.question,JSON.stringify(st));
+    // 流程前先问资料情况（三选一原文），未答只问这一题。
+    {
+      const m=st.question.items;
+      assert.deepEqual(m.map(q=>q.key),['scopeMaterials']);
+      expectChoices(m,'资料情况');
+      assert.equal(m[0].question,'您是否有相关的材料');
+      assert.deepEqual(m[0].options.map(o=>o.label),['我有，但是部分需要你联网搜索','我没有，都需要你联网搜索','我有，无需你联网搜索']);
+      assert.equal((await call(root,'capture',{answers:m.map(q=>({id:q.id,selected:[q.options[0].label]}))})).error,'EXPERT_HOST_ANSWER_REQUIRED');
+      assert.equal(spawned.length,0);
+      st=await reply(q=>q.key==='scopeMaterials'?2:0);
+      assert.equal(state().baseline.inputs.scopeMaterials.value,'我有，无需你联网搜索');
+      assert.ok(st.question,JSON.stringify(st).slice(-300));
+      assert.deepEqual(st.question.items.map(q=>q.key),['scopePurpose','scopeSite','scopeMotion']);
+    }
     const items=st.question.items;
     assert.equal((await call(root,'capture',{answers:items.map(q=>({id:q.id,selected:[q.options[0].label]}))})).error,'EXPERT_HOST_ANSWER_REQUIRED');
     expectChoices(items,'范围');

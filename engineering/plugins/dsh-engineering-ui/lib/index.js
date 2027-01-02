@@ -225,7 +225,8 @@ const GUARD_PRESET = 'engineering';
 //     把"能接替"变成"更早地 turn/end error"。
 // 现在两条通道并存，按宿主能力自动选：
 //   · 0.2.2+（agent.model.select 存在）：
-//       agent/request-error → 隔离该 provider + select(下一个候选)
+//       agent/request-finish（0.4.0-rc.2 起取代 agent/request-error）→
+//       隔离该 provider + select(下一个候选)
 //       → 本步仍以该错误结束，【下一次尝试】直接落到新路由（新的一步 / 下一轮 /
 //         新建的子代理都会用新路由）。select 语义就是这样：只对"下一个还没
 //         开始准备的步骤"生效，本步连重试都改不动。
@@ -2226,7 +2227,8 @@ export function apply(ctx) {
       const delay = Number.isFinite(cfg.autoResumeDelayMs) ? cfg.autoResumeDelayMs : 1200;
       const before = agent.model.current();
       const beforeKey = before?.provider ? modelKey(before.provider, before.model) : '';
-      const code = String((payload && payload.failure && payload.failure.code) || '错误');
+      const code = String((payload && ((payload.reason && payload.reason.failure && payload.reason.failure.code)
+        || (payload.failure && payload.failure.code))) || '错误');
       const text = '（模型自动接替：上一个模型返回 ' + code
         + '，已切到 ' + cand.provider + '/' + cand.model
         + '。请从上次中断处继续；已经完成的步骤、已经成功的工具调用不要重做。）';
@@ -2422,10 +2424,24 @@ export function apply(ctx) {
     }
   }));
 
-  // ── ② 请求失败后：额度/限流类错误 → 换下一个候选并让本轮重试 ────────
-  disposers.push(ctx.on('agent/request-error', async (payload, next) => {
+  // ── ② 请求结束后：额度/限流类错误 → 换下一个候选并让本轮重试 ────────
+  // 【DSH 0.4.0-rc.2 适配】agent/request-error 已移除；现由 agent/request-finish
+  //   在【每一次】模型请求尝试结束后派发（无论成功、失败还是中止）。
+  //   旧接口：payload.failure / payload.provider / payload.model
+  //   新接口：payload.reason —— 成功为 {kind:'stop'|'tool-calls'|'max-tokens'}，
+  //           失败/中止为 {kind:'error'|'aborted', failure:{code,message,...}}；
+  //           payload.config —— 本次调用配置 {provider, model, reasoningEffort?, ...}。
+  //   ⚠️ 必须先看 reason.kind：成功的尝试直接 next() 放行，绝不能返回 {kind:'retry'}
+  //      （否则会把已经成功的请求无限重发）。
+  disposers.push(ctx.on('agent/request-finish', async (payload, next) => {
     try {
-      const { agent, failure, turn } = payload;
+      const { agent, turn } = payload || {};
+      const reason = payload && payload.reason;
+      const failure = (reason && reason.failure) || (payload && payload.failure) || null;
+      const failed = reason
+        ? (reason.kind === 'error' || reason.kind === 'aborted')
+        : !!failure;
+      if (!failed) return next();   // 成功 / 其它结束原因：一律交还宿主
       const initialCfg = readModelChainConfig();
       const _diag = (event, detail = '') => {
         if (!/^(1|true|yes)$/i.test(process.env.DSH_ENG_MODEL_DIAG || '')) return;
@@ -2444,8 +2460,10 @@ export function apply(ctx) {
       const st = modelChainStateOf(agent, turn);
       const modern = supportsModelSelect(agent);
       const selection = modern ? agent.model.current() : null;
-      const provider = String(payload.provider || failure?.provider || selection?.provider || '');
-      const model = String(failure?.model || payload.model
+      const callConfig = (payload && payload.config) || {};
+      const provider = String(callConfig.provider || payload.provider
+        || failure?.provider || selection?.provider || '');
+      const model = String(callConfig.model || failure?.model || payload.model
         || (provider === selection?.provider ? selection.model : '') || '');
       if (!provider) return next();
       const current = modelKey(provider, model);

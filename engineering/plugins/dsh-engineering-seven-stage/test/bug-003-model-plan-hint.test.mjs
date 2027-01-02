@@ -11,6 +11,31 @@ const tasks = [
 const parts = [{ id: 'pin', shape: 'cylinder', to: 'ground', datum: '底面中心', dimensions: { 直径: 'shaft.d', 长度: 'shaft.l' } }];
 const goodCheck = { part: 'pin', basis: 'decision.rule', criterion: '核实安装配合间隙' };
 
+test('预检同时报告不合格基准和未接入题，任一缺口未修仍拦截',()=>{
+  const unlocated=[{...parts[0],datum:'轴心'}];
+  assert.throws(()=>modelPlan(unlocated,[],tasks,false),e=>{
+    assert.match(e.message,/定位基准缺失/);
+    assert.deepEqual(e.errors.map(v=>v.missingPath),['parameters.modelParts[0]','parameters.modelChecks']);
+    assert.match(e.errors[1].error,/没有接入尺寸或校核的题 decision$/);
+    return true;
+  });
+  assert.throws(()=>modelPlan(unlocated,[goodCheck],tasks,false),/定位基准缺失/);
+  assert.throws(()=>modelPlan(parts,[],tasks,false),/没有接入尺寸或校核的题 decision$/);
+  assert.deepEqual(modelPlan(parts,[goodCheck],tasks,false),{parts,checks:[goodCheck]});
+});
+
+test('坏引用和格式错误同时定位，缺失字段不引发额外悬空误报',()=>{
+  const wrong=[{...parts[0],to:'pin'}];
+  assert.throws(()=>modelPlan(wrong,[{...goodCheck,basis:'ghost.rule',criterion:'待定'}],tasks,false),e=>{
+    assert.match(e.message,/装配参照缺失或循环/);
+    assert.deepEqual(e.errors.map(v=>v.missingPath),['parameters.modelParts[0].to',
+      'parameters.modelChecks[0].criterion','parameters.modelChecks[0].basis']);
+    assert.ok(e.errors[2].allowedValues.includes('decision.rule'));
+    return true;
+  });
+  assert.throws(()=>modelPlan([null],[null],tasks,false),/PROJECT_MODEL_PLAN_INVALID/);
+});
+
 test('BUG-003 后续：criterion 的否定句/规则声明不被占位禁词误伤', () => {
   // 现场原文：V5-A05-036 的「缺证不采购不填占位」与 geometryAssumptions2 的「占位禁止验收：…」
   const checks = [

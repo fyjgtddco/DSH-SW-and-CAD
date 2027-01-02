@@ -1,4 +1,4 @@
-import {fieldNeeds,refineScope,scopeText,spaceEnvironment,modelSearchTerms,wheelRail,wholeTerm,serviceTool} from './fields.js';
+import {fieldNeeds,refineScope,scopeText,spaceEnvironment,modelSearchTerms,wheelRail,wholeTerm,serviceTool,MATERIAL_OPTIONS} from './fields.js';
 import {cardEligibility,cardInputGuide,planEngineeringCoverage,scopeFacts} from './engineering-coverage.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -439,7 +439,7 @@ function scopeTerms(text){
 
 // 每个已确认问题独立提取检索词，词只用于发现候选，不能替代适用性证据。
 function answerGroups(inputs){
-  return Object.entries(inputs).filter(([key,v])=>key.startsWith('scope')&&key!=='scopeInterfaceData'&&v.source?.messageId&&v.unit==='text')
+  return Object.entries(inputs).filter(([key,v])=>key.startsWith('scope')&&key!=='scopeInterfaceData'&&key!=='scopeMaterials'&&v.source?.messageId&&v.unit==='text')
     .map(([key,v])=>{
       const answer=positiveFacts(scopeText(v.value));
       const keywords=expandTerms([answer],catalog());
@@ -467,9 +467,15 @@ export function scopeDetails(baseline) {
   const spaceArm=arm&&fields.find(f=>spaceEnvironment.test(f.subject));
   const field=spaceArm||fields[0];
   const questions=[];
-  const add=(key,question,options)=>{
-    if (!inputs[key]?.source?.messageId && !questions.some(q=>q.key===key)) questions.push({key,question,unit:'text',group:'functions',options});
+  const add=(key,question,options,group='functions')=>{
+    if (!inputs[key]?.source?.messageId && !questions.some(q=>q.key===key)) questions.push({key,question,unit:'text',group,options});
   };
+  // 流程前先问资料情况（三选一原文）。用户未答时只问这一题，不提前抛出其它范围题。
+  // 旧任务补录缺失工况（skipMaterialsQuestion）不强制补答资料题，避免阻塞工况修复。
+  if(baseline.scopeFirst&&baseline.modelScope&&!baseline.skipMaterialsQuestion){
+    add('scopeMaterials','您是否有相关的材料',MATERIAL_OPTIONS,'materials');
+    if(questions.some(q=>q.key==='scopeMaterials'))return {arm,questions,groups:baseline.modelScope?answerGroups(inputs):[],terms:[raw]};
+  }
   if (arm) {
     if(spaceArm && !/抓取|搬运|采样|展开|对接|检修/.test(raw))
       add('scopePurpose','机械臂主要完成什么任务？',['采样与抓取','展开与对接','观测或检修']);
@@ -481,7 +487,7 @@ export function scopeDetails(baseline) {
     if (!/平面|空间轨迹|姿态|三维|垂直升降/.test(raw))
       add('scopeMotion','末端需要怎样运动？这会影响自由度和构型选择。',['平面内移动','空间定位，工具方向固定','空间定位并改变工具姿态']);
   }
-  const terms=[raw,...Object.values(inputs).filter(r=>r.source?.messageId).map(r=>scopeText(r.value))];
+  const terms=[raw,...Object.values(inputs).filter(r=>r.source?.messageId&&r.group!=='materials').map(r=>scopeText(r.value))];
   if(baseline.expandCards){
     const explicit=positiveFacts(terms.join('，'));
     if(!arm && /液压缸|液压油缸/.test(explicit) && /同步/.test(explicit) && !/同步速度|速度同步|同步位移|位移同步|位置同步|行程同步/.test(explicit))
@@ -490,7 +496,7 @@ export function scopeDetails(baseline) {
       add('scopeConstraints','停电或停车时物料是否允许短时回退？这会影响逆止和制动方案。',['不允许回退','允许少量回退','按既有制动规范']);
     if(baseline.modelScope && /仿真|模拟程序/.test(raw) && !/仅仿真|只做仿真|纯仿真|无需建模|不需要建模/.test(raw))
       add('scopeDelivery','仿真之外需要交付实体建模规格吗？',['需要实体建模和仿真','仅仿真，无需建模']);
-    if(!arm && !Object.values(inputs).some(r=>r.source?.messageId) && (raw.trim().length<=16||serviceTool.test(explicit)) &&
+    if(!arm && !Object.values(inputs).some(r=>r.source?.messageId&&r.group!=='materials') && (raw.trim().length<=16||serviceTool.test(explicit)) &&
        !/仅|只做|已有|仿真|计算|校核|选型|齿轮|轴毂|怎么|如何|[0-9]|主从式|被动持镜|非接触搬运|行走与操作|完整液压系统|整机布局|固定支承|接触式测量/.test(raw)){
       if(field)add('scopePurpose',field.question,field.options);
       else {
@@ -500,7 +506,9 @@ export function scopeDetails(baseline) {
     }
   }
   if(baseline.modelScope && !questions.length){
-    refineScope(raw,inputs,add);
+    // refineScope 只接收需求与工况回答，不把「是否有资料」误当技术范围；先剔除资料题标记。
+    const known=Object.fromEntries(Object.entries(inputs).filter(([k])=>k!=='scopeMaterials'));
+    refineScope(raw,known,add);
     questions.splice(3);
   }
   const groups=baseline.modelScope ? answerGroups(inputs) : [];

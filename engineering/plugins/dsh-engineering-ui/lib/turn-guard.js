@@ -292,6 +292,8 @@ export function expertCardsOwnSession(states, sid) {
     // 人工批准 = 分析已终结 → 插件不再管这批会话
     if (st.phase === 'approved') continue;
     if (String(st.root || '') === id) return true;
+    // 接替后旧岗位已移出 workers，收到停止回执时仍属分析会话。
+    if (st.workerSessions?.[id]?.id === id) return true;
     if (st.active && String(st.active.worker || '') === id) return true;
     if (Object.values(st.parallel?.tasks ?? {}).some(task =>
         task?.worker === id && ['running', 'closing', 'staged'].includes(task.status))) return true;

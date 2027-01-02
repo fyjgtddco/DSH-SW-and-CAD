@@ -34,15 +34,21 @@ except Exception:
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ── 宿主 @deepseek-ai/dsh-compaction-basic 的严格白名单（逐字核对）──────────
-# 出处：dsh-compaction-basic/lib/index.js:31-41
-#   POLICY_CONFIG_KEYS = thresholdRatio / headroomTokens / retainRatio /
-#     retainTokens / summarizationProvider / summarizationModel / maxTokens /
-#     compactionRetries / maxOverflowRetries
+# 出处：DSH 0.4.0-rc.2 的 dsh-compaction-basic/src/config.ts:52-77
+#   POLICY_CONFIG_KEYS = thresholdRatio / headroomTokens / retainTail /
+#     retainRatio / retainTokens / quoteRatio / quoteTokens /
+#     quoteBeforeSummary / includeFailedToolCalls /
+#     summarizationProvider / summarizationModel / maxTokens /
+#     minSummaryTokens / maxSummaryOmissions / summaryToolResultLimits /
+#     maxPressureFailures / maxOverflowRetries
 #   BASIC_COMPACT_CONFIG_KEYS = POLICY_CONFIG_KEYS + modelPolicies + auto
+# 注意：0.3/0.4 起 compactionRetries 已被移除并会让插件加载失败，不再属于白名单。
 HOST_ALLOWED_KEYS = {
-    'thresholdRatio', 'headroomTokens', 'retainRatio', 'retainTokens',
-    'summarizationProvider', 'summarizationModel', 'maxTokens',
-    'compactionRetries', 'maxOverflowRetries',
+    'thresholdRatio', 'headroomTokens', 'retainTail', 'retainRatio', 'retainTokens',
+    'quoteRatio', 'quoteTokens', 'quoteBeforeSummary', 'includeFailedToolCalls',
+    'summarizationProvider', 'summarizationModel', 'maxTokens', 'minSummaryTokens',
+    'maxSummaryOmissions', 'summaryToolResultLimits', 'maxPressureFailures',
+    'maxOverflowRetries',
     'modelPolicies', 'auto',
 }
 
@@ -154,7 +160,7 @@ def main():
         for key, ln in bad:
             print('   %s  (L%d)' % (key, ln))
         print()
-        print('宿主 dsh-compaction-basic/lib/index.js:60 会执行：')
+        print('宿主 dsh-compaction-basic 的 config.ts 会执行：')
         print('  validateKeys(config, BASIC_COMPACT_CONFIG_KEYS, "BasicCompactionConfig")')
         print('严格白名单只有：')
         print('  ' + ', '.join(sorted(HOST_ALLOWED_KEYS)))
